@@ -99,7 +99,8 @@ def build_server(settings: Settings, *, vault_reader=None, companies_store=None,
     filings indexer then refuses calls), so run (or enter as a client) each returned server once, and
     call ``build_server`` again for another run.
 
-    ``market_adapter``: a ``source_code -> Adapter`` factory for market_prices' live fetches (tests)."""
+    ``market_adapter``: a ``(source_code, budget) -> Adapter`` factory for market_prices' live fetches
+    (tests)."""
     owned: list = []
     try:
         return _build_server(settings, owned, vault_reader=vault_reader, companies_store=companies_store,
