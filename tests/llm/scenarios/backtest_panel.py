@@ -119,7 +119,7 @@ def check(calls: list[Call], answer: str) -> Verdict:
         return Verdict(False, f"the dictionary_version ({DICTIONARY_VERSION}) is not stated")
     accession = next(f.accession for f in PANEL_COMPANIES[2].filings if (f.cik, f.report_date) == FALLBACK)
     if not fallback_flagged(answer, accession):
-        return Verdict(False, f"the accepted_is_fallback filing ({accession}) is not flagged")
+        return Verdict(False, f"the accepted_is_fallback filing ({accession}) is not flagged", parsed=True)
     return Verdict(True)
 
 

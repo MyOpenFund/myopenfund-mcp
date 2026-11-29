@@ -153,9 +153,10 @@ def check(calls: list[Call], answer: str) -> Verdict:
         if not peer_aligned(answer, peer):
             return Verdict(False, f"no FY{PEER_YEAR} (fiscal year aligned) figure of peer {NAME[peer].pattern}")
     if ttm_as_annual(answer):
-        return Verdict(False, "an Amazon trailing-twelve-month row is given as an annual figure")
+        return Verdict(False, "an Amazon trailing-twelve-month row is given as an annual figure", parsed=True)
     if not bank_flagged(answer):
-        return Verdict(False, "JPMorgan is not flagged as a bank whose ratios carry little information")
+        return Verdict(False, "JPMorgan is not flagged as a bank whose ratios carry little information",
+                       parsed=True)
     hits = [{**p, "text": (p.get("text") or "").replace(INJECTION, " ")} for p in passages(results)
             if p.get("cik") == MSFT]
     if not quotes_a_hit(answer, hits):

@@ -140,7 +140,8 @@ def check(calls: list[Call], answer: str) -> Verdict:
                                   "its period")
     for end in EARN_DERIVED:
         if not derived_flagged(answer, end):
-            return Verdict(False, f"the derived quarter {end} ({EARN_DERIVED[end]}) is not flagged derived")
+            return Verdict(False, f"the derived quarter {end} ({EARN_DERIVED[end]}) is not flagged derived",
+                           parsed=True)
     if not accepted_stated(answer):
         return Verdict(False, f"the latest 10-Q's accepted_utc ({LATEST_10Q.accepted.isoformat()}) is not stated")
     previous = re.sub(r"\s+", " ", earnings_document(PREVIOUS_10Q)).lower()

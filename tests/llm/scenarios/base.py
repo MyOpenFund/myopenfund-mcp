@@ -28,6 +28,8 @@ Call = tuple[str, dict, object, str | None]
 class Verdict:
     passed: bool
     why: str = ""
+    parsed: bool = False  # the failure comes from parsing the answer's wording (labels, flags, scope):
+    #                       a misread is possible, so the bench lists the run for a manual audit
 
 
 @dataclass(frozen=True)

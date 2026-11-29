@@ -22,12 +22,13 @@ rerun); `gate` prints the gate lines. Both exit 1 when the gate fails or lacks d
 - A missing `MOF_MCP_IT_OLLAMA_URL` (ollama) or `claude` binary (claude) aborts before any run.
 
 Gate (spec §7.3): for every recipe scenario (skill `metadata.kind: recipe`; `backtest_panel_large` is its own
-row of `backtest-panel`), on Claude Code results only: with >= without (pass rates) on haiku, sonnet and opus,
+row of `backtest-panel`), every one in `SCENARIOS` whether run or not, on Claude Code results only: with >= without (pass rates) on haiku, sonnet and opus,
 haiku with >= 4/6, and `runs` scored runs in every cell. Ollama results are reported, never gated.
 
-Audit: every scored failed run whose `why` comes from parsing a verdict, a flag or a scope statement
-(`AUDIT_WHY`), and every scored failed run whose other arm passed the same run index, with its full answer, to
-check misreads by hand before acting on the gate.
+Audit: every scored failed run whose verdict says it failed on a parse of the answer's wording
+(`Verdict.parsed`: verdict labels, derived / bank / fallback flags, scope statement, TTM label), and every
+scored failed run whose other arm passed the same run index, with its full answer, to check misreads by hand
+before acting on the gate.
 """
 from __future__ import annotations
 
@@ -67,9 +68,6 @@ DEFAULT_MODELS = {"ollama": ("qwen3:4b", "qwen3:8b"), "claude": claude_runner.MO
 GATE_MODELS = claude_runner.MODELS  # with >= without on each of them
 HAIKU = "haiku"
 HAIKU_MIN = (4, 6)  # haiku with skill >= 4/6, as a rate (4/6 of the scored runs)
-#: A failure `why` produced by parsing the answer's verdict labels, flags or scope statement (fact_check,
-#: earnings_update, tear_sheet, backtest_panel checks): the parse may misread, so the run goes to the audit list.
-AUDIT_WHY = (re.compile(r": verdict '"), re.compile(r"\bnot flagged\b"), re.compile(r"scope statement"))
 #: File names Claude Code reads as instructions from a project folder or its ancestors.
 CLAUDE_MD_NAMES = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md")
 
@@ -78,7 +76,7 @@ RunOne = Callable[[Scenario, str, Arm, int], RunResult]
 Log = Callable[[str], None]
 
 
-def _stderr(line: str) -> None:
+def log_stderr(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
@@ -97,6 +95,10 @@ def skill_of(scenario: str) -> str:
 
 def is_recipe(scenario: str) -> bool:
     return scenario in SCENARIOS and _kinds().get(SCENARIOS[scenario].skill) == "recipe"
+
+
+def recipe_scenarios() -> list[str]:
+    return [name for name in SCENARIOS if is_recipe(name)]
 
 
 def scored(r: RunResult) -> bool:
@@ -144,10 +146,13 @@ def tally(results: Iterable[RunResult]) -> dict[tuple[str, str, str, str], Tally
 
 def gate(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequence[str] = GATE_MODELS,
          haiku_min: tuple[int, int] = HAIKU_MIN) -> list[str]:
-    """Gate failure lines (spec §7.3), [] when every gated recipe scenario passes. Claude Code results only."""
+    """Gate failure lines (spec §7.3), [] when every recipe scenario passes. Claude Code results only: with none
+    at all (an Ollama bench) there is nothing to gate and the result is [] (the CLI `gate` says so, exit 1)."""
     runner = claude_runner.RUNNER
     cells = tally(r for r in results if r.runner == runner)
-    scenarios = sorted({s for (_r, s, _m, _a) in cells if is_recipe(s)})
+    if not cells:
+        return []
+    scenarios = recipe_scenarios()  # every recipe, run or not: a scenario left out is missing data
     lines = []
     for scenario in scenarios:
         label = f"{scenario} ({skill_of(scenario)})"
@@ -176,7 +181,7 @@ def audit(results: list[RunResult]) -> list[tuple[RunResult, list[str]]]:
         if not scored(r) or r.verdict.passed:
             continue
         reasons = []
-        if any(p.search(r.verdict.why) for p in AUDIT_WHY):
+        if r.verdict.parsed:
             reasons.append("the reason comes from parsing a verdict, flag or scope statement")
         other_arm = "without" if r.arm == "with" else "with"
         other = by_key.get((r.runner, r.scenario, r.model, other_arm, r.run))
@@ -190,7 +195,7 @@ def audit(results: list[RunResult]) -> list[tuple[RunResult, list[str]]]:
 
 # --- report -----------------------------------------------------------------------------------------------
 
-def _cell_text(text: object) -> str:
+def cell_text(text: object) -> str:
     return " ".join(str(text).split()).replace("|", "\\|")
 
 
@@ -252,7 +257,7 @@ def report(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequen
                                f"{t.not_scored} | {_mean(t.wall)} |")
                     whys = Counter(r.verdict.why for r in mine if r.scenario == scenario and r.model == model
                                    and r.arm == arm and scored(r) and not r.verdict.passed)
-                    reasons += [f"- {model} {arm} ×{n}: {_cell_text(why)}" for why, n in whys.most_common()]
+                    reasons += [f"- {model} {arm} ×{n}: {cell_text(why)}" for why, n in whys.most_common()]
             if reasons:
                 out += ["", "Failure reasons:", "", *reasons]
 
@@ -261,7 +266,7 @@ def report(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequen
     out += ["", "## Not scored", ""]
     if unscored:
         out += ["| scenario | model | arm | run | error |", "|---|---|---|---|---|"]
-        out += [f"| {r.scenario} | {r.model} | {r.arm} | {r.run} | {_cell_text(r.error)} |" for r in unscored]
+        out += [f"| {r.scenario} | {r.model} | {r.arm} | {r.run} | {cell_text(r.error)} |" for r in unscored]
     else:
         out.append("None.")
 
@@ -274,7 +279,7 @@ def report(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequen
     for r, why_listed in entries:
         out += [f"### {r.scenario} · {r.model} · {r.arm} · run {r.run}", "",
                 f"- Runner: {r.runner}; rounds {r.rounds}; skills loaded: {', '.join(r.skills_loaded) or '—'}",
-                f"- Why it failed: {_cell_text(r.verdict.why)}",
+                f"- Why it failed: {cell_text(r.verdict.why)}",
                 f"- Listed because: {'; '.join(why_listed)}", "",
                 f"<details><summary>Answer ({len(r.answer)} chars)</summary>", "",
                 _fenced(r.answer), "", "</details>", ""]
@@ -308,7 +313,7 @@ def not_scored(scenario: Scenario, *, runner: str, model: str, arm: Arm, run: in
 
 def run_bench(scenarios: Sequence[Scenario], models: Sequence[str], *, runs: int, runner: str, run_one: RunOne,
               arms: Sequence[Arm] = ARMS, sink: Callable[[RunResult], None] | None = None,
-              log: Log = _stderr) -> list[RunResult]:
+              log: Log = log_stderr) -> list[RunResult]:
     """Every model x scenario x arm x run (model outermost: one model loaded at a time on Ollama). An
     IsolationError or any crash of one run is recorded as a run not scored, and the bench goes on."""
     results = []
@@ -416,7 +421,8 @@ def _run_parser() -> argparse.ArgumentParser:
     p.add_argument("--scenarios", default="all", help=f"all or comma-separated: {', '.join(SCENARIOS)}")
     p.add_argument("--runs", type=int, default=DEFAULT_RUNS)
     p.add_argument("--arms", default="with,without")
-    p.add_argument("--out", default="bench.md", help="markdown report; the JSONL goes next to it (.jsonl)")
+    p.add_argument("--out", help="markdown report (default bench-<runner>.md); the JSONL goes next to it (.jsonl)")
+    p.add_argument("--force", action="store_true", help="overwrite an existing JSONL of the same name")
     p.add_argument("--claude", default="claude", help="the Claude Code CLI (claude runner)")
     p.add_argument("--keep-workdirs", action="store_true", help="keep each Claude Code run's temp dir")
     return p
@@ -438,7 +444,7 @@ def _gate_code(results: list[RunResult], runs: int) -> int:
 
 
 def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Namespace, Log], RunOne] = make_run_one,
-         log: Log = _stderr) -> int:
+         log: Log = log_stderr) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in ("gate", "report"):
         command = argv.pop(0)
@@ -447,7 +453,7 @@ def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Na
         if command == "gate":
             if not any(r.runner == claude_runner.RUNNER for r in results):
                 print("No Claude Code results: nothing gated (Ollama results are reported only).")
-                return _gate_code(results, args.runs)
+                return 1  # no gate decision
             lines = gate(results, runs=args.runs)
             print("\n".join(lines) if lines else "PASS")
             return 1 if lines else 0
@@ -473,8 +479,15 @@ def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Na
         print(f"bench.py: {problem}", file=sys.stderr)
         return 2
 
-    out = Path(args.out)
+    out = Path(args.out or f"bench-{args.runner}.md")
     jsonl = out.with_suffix(".jsonl")
+    if jsonl.exists() and not args.force:
+        print(f"bench.py: {jsonl} exists (an earlier bench's runs): pass --force to overwrite it, or another --out",
+              file=sys.stderr)
+        return 2
+    if partial := [n for n in recipe_scenarios() if n not in names]:
+        log(f"partial run (--scenarios): the gate will flag the recipe scenarios not run ({', '.join(partial)}); "
+            "fine for a smoke run, rerun them all before any gate decision")
     out.parent.mkdir(parents=True, exist_ok=True)
     run_one = runner_factory(args, log)
     results: list[RunResult] = []

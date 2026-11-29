@@ -18,11 +18,12 @@ RECIPES = ("tear_sheet", "earnings_update", "backtest_panel", "backtest_panel_la
 
 
 def result(scenario="tear_sheet", *, model="haiku", arm="with", run=0, passed=True, why="", runner="claude",
-           error=None, rounds=3, calls=None, skills=None, answer="an answer") -> RunResult:
+           error=None, rounds=3, calls=None, skills=None, answer="an answer", parsed=False) -> RunResult:
     if error is not None:
         passed, why = False, f"error: {error}"
     return RunResult(scenario=scenario, runner=runner, model=model, arm=arm, run=run,
-                     verdict=Verdict(passed, why or ("" if passed else "a check failed")), rounds=rounds,
+                     verdict=Verdict(passed, why or ("" if passed else "a check failed"), parsed=parsed),
+                     rounds=rounds,
                      calls=calls if calls is not None else [], skills_loaded=skills if skills is not None else [],
                      error=error, answer=answer)
 
@@ -44,6 +45,11 @@ def matrix(scenario="tear_sheet", *, with_=6, without=3, haiku_with=None) -> lis
     return out
 
 
+def rest(*but: str) -> list[RunResult]:
+    """Complete passing matrices of every recipe scenario except `but`: the gate covers every recipe."""
+    return [r for s in RECIPES if s not in but for r in matrix(s)]
+
+
 # --- gate -------------------------------------------------------------------------------------------------
 
 def test_gate_passes_a_complete_matrix():
@@ -54,17 +60,17 @@ def test_gate_flags_with_below_without_on_claude():
     results = matrix(with_=5, without=3)
     results = [r for r in results if not (r.model == "sonnet" and r.arm == "with")]
     results += cell(2, model="sonnet", arm="with")  # sonnet: with 2/6 < without 3/6
-    lines = bench.gate(results)
+    lines = bench.gate(results + rest("tear_sheet"))
     assert len(lines) == 1, lines
     assert "tear_sheet" in lines[0] and "company-tear-sheet" in lines[0] and "sonnet" in lines[0]
     assert "2/6" in lines[0] and "3/6" in lines[0]
 
 
 def test_gate_flags_haiku_below_four():
-    lines = bench.gate(matrix(with_=6, without=0, haiku_with=3))
+    lines = bench.gate(matrix(with_=6, without=0, haiku_with=3) + rest("tear_sheet"))
     assert len(lines) == 1, lines
     assert "haiku" in lines[0] and "3/6" in lines[0] and "4/6" in lines[0]
-    assert bench.gate(matrix(with_=6, without=0, haiku_with=4)) == []  # 4/6 is enough
+    assert bench.gate(matrix(with_=6, without=0, haiku_with=4) + rest("tear_sheet")) == []  # 4/6 is enough
 
 
 def test_gate_ignores_ollama():
@@ -79,7 +85,7 @@ def test_gate_ignores_ollama():
 def test_gate_gates_recipe_scenarios_only_and_the_large_panel_on_its_own():
     results = matrix("backtest_panel") + matrix("backtest_panel_large", haiku_with=1)
     results += matrix("capex", with_=0, without=6)  # company-figures is a base skill: never gated
-    lines = bench.gate(results)
+    lines = bench.gate(results + rest("backtest_panel", "backtest_panel_large"))
     assert len(lines) == 2 and all(line.startswith("backtest_panel_large (backtest-panel) haiku")
                                    for line in lines), lines
 
@@ -90,15 +96,21 @@ def test_gate_flags_a_cell_with_fewer_scored_runs_than_requested():
     results = [r for r in results if not (r.model == "opus" and r.arm == "without" and r.run >= 4)]
     results += [result(model="opus", arm="without", run=4, error="claude exit 1: boom"),
                 result(model="opus", arm="without", run=5, error="IsolationError: plugins: x")]
-    lines = bench.gate(results)
+    lines = bench.gate(results + rest("tear_sheet"))
     assert len(lines) == 1 and "opus without" in lines[0] and "4 scored runs of 6" in lines[0], lines
     # a model missing altogether is missing data, not a pass
     no_opus = [r for r in matrix() if r.model != "opus"]
-    lines = bench.gate(no_opus)
+    lines = bench.gate(no_opus + rest("tear_sheet"))
     assert any("opus with: 0 scored" in line for line in lines), lines
     assert any("opus without: 0 scored" in line for line in lines), lines
     # requested runs are configurable
-    assert bench.gate([r for r in matrix() if r.run < 3], runs=3) == []
+    assert bench.gate([r for r in matrix() + rest("tear_sheet") if r.run < 3], runs=3) == []
+
+
+def test_gate_flags_a_recipe_scenario_never_run():
+    lines = bench.gate(rest("fact_check"))
+    assert lines and all(line.startswith("fact_check (fact-check)") for line in lines), lines
+    assert len(lines) == 6 and all("0 scored runs of 6" in line for line in lines)  # 3 models x 2 arms
 
 
 def test_errors_are_excluded_from_n():
@@ -140,9 +152,9 @@ def test_report_lists_runs_not_scored_with_their_error():
 
 
 def test_audit_lists_parse_failures_and_disagreeing_arms_with_the_answer():
-    parse = result("fact_check", arm="without", run=2, passed=False,
-                   why="revenue: verdict 'differs', expected 'verified'", answer="Revenue | verified ```x```")
-    flag = result("earnings_update", arm="with", run=0, passed=False,
+    parse = result("fact_check", arm="without", run=2, passed=False, parsed=True,
+                   why="revenue: verdict None, expected 'verified'", answer="Revenue | verified ```x```")
+    flag = result("earnings_update", arm="with", run=0, passed=False, parsed=True,
                   why="the derived quarter 2026-06-30 (Q2 2026) is not flagged derived", answer="Q2 derived")
     plain_alone = result("tear_sheet", arm="with", run=1, passed=False, why="no companies_fundamentals call")
     # tear_sheet run 1: the without arm failed as well -> no disagreement, not a parse reason: not audited
@@ -158,7 +170,7 @@ def test_audit_lists_parse_failures_and_disagreeing_arms_with_the_answer():
     text = bench.report([parse, flag, plain_alone, plain_alone_other, disagree, disagree_other], runs=6)
     audit = text.split("## Audit", 1)[1]
     assert "### fact_check · haiku · without · run 2" in audit
-    assert "revenue: verdict 'differs', expected 'verified'" in audit
+    assert "revenue: verdict None, expected 'verified'" in audit
     assert "<details>" in audit and "````text\nRevenue | verified ```x```\n````" in audit
 
 
@@ -193,7 +205,11 @@ def test_jsonl_round_trip_keeps_answers_calls_and_wall_time(tmp_path):
     path.write_text(bench.to_json(original) + "\n")
     record = json.loads(path.read_text())
     assert record["answer"] == "the whole answer" and record["wall_s"] == 12.5
-    assert record["verdict"] == {"passed": True, "why": ""}
+    assert record["verdict"] == {"passed": True, "why": "", "parsed": False}
+    assert bench.load_jsonl([path]) == [original]
+    # a JSONL written before Verdict.parsed existed still loads (parsed False)
+    del record["verdict"]["parsed"]
+    path.write_text(json.dumps(record) + "\n")
     assert bench.load_jsonl([path]) == [original]
 
 
@@ -350,3 +366,72 @@ async def test_ollama_trigger_run_stops_after_the_first_skill_load(tmp_path):
     assert len(seen) == 1  # the model was not asked again once the skill was loaded
     load = next(t for t in seen[0] if t["function"]["name"] == "load_skill")
     assert sorted(load["function"]["parameters"]["properties"]["name"]["enum"]) == sorted(packaged_skills())
+
+
+# --- fix round 1: the audit reads Verdict.parsed from the real checks; CLI output names; trigger retry ------
+
+@pytest.mark.anyio
+async def test_audit_selects_real_parse_failures_and_not_other_failures(tmp_path):
+    import test_recipe_scenarios as rs
+    from scenarios import SCRIPTED, run_scripted
+
+    cases = [  # (scenario, transform of the scripted good answer, the failure comes from a parse)
+        ("fact_check", lambda a: "I could not check anything.", True),
+        ("fact_check", rs.FACT_MISSES["verified on the wrong figure"], True),
+        ("earnings_update", rs.EARN_MISSES["does not flag the derived quarters"], True),
+        ("earnings_update", rs.EARN_MISSES["omits the latest 10-Q's url"], False),
+        ("tear_sheet", rs.TEAR_MISSES["does not flag the bank"], True),
+        ("tear_sheet", rs.TEAR_MISSES["quotes no passage"], False),
+        ("backtest_panel", rs.PANEL_MISSES["does not flag the fallback time"], True),
+        ("backtest_panel", rs.PANEL_MISSES["does not state the as_of"], False),
+    ]
+    good: dict[str, tuple] = {}
+    runs = []
+    for n, (name, transform, parsed) in enumerate(cases):
+        scenario = SCENARIOS[name]
+        if name not in good:
+            good[name] = await run_scripted(scenario, SCRIPTED[name], skills=True, tmp_path=tmp_path / name)
+        calls, answer = good[name]
+        verdict = scenario.check(calls, transform(answer))
+        assert not verdict.passed and verdict.parsed is parsed, (name, verdict)
+        runs.append(RunResult(scenario=name, runner="claude", model="haiku", arm="with", run=n, verdict=verdict,
+                              rounds=1, calls=calls, skills_loaded=[], error=None, answer=transform(answer)))
+    audited = {r.run for r, _reasons in bench.audit(runs)}
+    assert audited == {n for n, (_s, _t, parsed) in enumerate(cases) if parsed}
+    no_label = next(r for r in runs if r.answer == "I could not check anything.")
+    assert "verdict None" in no_label.verdict.why  # the case a why-regex on "verdict '" missed
+
+
+def test_cli_default_names_per_runner_and_refuses_to_overwrite_a_jsonl(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(bench.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+    monkeypatch.chdir(tmp_path)
+
+    def factory(args, log):
+        return lambda scenario, model, arm, run: result(scenario.name, model=model, arm=arm, run=run)
+
+    logged = []
+    argv = ["--runner", "claude", "--models", "haiku", "--scenarios", "tear_sheet", "--runs", "1"]
+    bench.main(argv, runner_factory=factory, log=logged.append)
+    assert (tmp_path / "bench-claude.md").exists() and (tmp_path / "bench-claude.jsonl").exists()
+    assert any("partial run" in line and "fact_check" in line for line in logged), logged
+    before = (tmp_path / "bench-claude.jsonl").read_text()
+    assert bench.main(argv, runner_factory=factory, log=logged.append) == 2
+    assert "--force" in capsys.readouterr().err and (tmp_path / "bench-claude.jsonl").read_text() == before
+    assert bench.main([*argv, "--force"], runner_factory=factory, log=logged.append) == 1  # partial: gate fails
+
+
+def test_stop_after_skill_lets_the_model_retry_an_unknown_name():
+    asked = []
+
+    def chat(messages, tools):
+        asked.append(len(messages))
+        return {"role": "assistant", "content": "model"}
+
+    stop = trigger_eval.stop_after_skill(chat)
+    call = {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "load_skill",
+                                                                          "arguments": {"name": "nope"}}}]}
+    unknown = {"role": "tool", "tool_name": "load_skill", "content": "[not_found] unknown skill 'nope'; valid: x"}
+    assert stop([{"role": "user", "content": "q"}, call, unknown], [])["content"] == "model"
+    loaded = {"role": "tool", "tool_name": "load_skill", "content": "---\nname: fact-check\n---\n..."}
+    assert stop([{"role": "user", "content": "q"}, call, unknown, call, loaded], [])["content"] == trigger_eval.STOPPED
+    assert len(asked) == 1

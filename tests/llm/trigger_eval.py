@@ -14,8 +14,9 @@ Each question runs `RUNS` times (the Agent Skills trigger-eval convention) in th
 runners, over a minimal scenario (`trigger_scenario`): the `WORLD` scenario's companies and filings (every
 skill served, since its world mounts the filing tools), the question replaced, no check (always passes) and no
 scenario skill (the base round limit). Triggered = the first skill loaded (`load_skill` on Ollama, the `Skill`
-tool on Claude Code), None when none. On Ollama the run stops as soon as the model calls `load_skill`
-(`stop_after_skill`): only the trigger matters; Claude Code runs to its answer (no way to stop it).
+tool on Claude Code), None when none. On Ollama the run stops as soon as a `load_skill` call has loaded
+a skill (`stop_after_skill`): only the trigger matters; Claude Code runs to its answer (no way to stop it).
+An unknown skill name loads nothing, so the Ollama run goes on.
 
 Rates per split, over scored runs (an error or IsolationError is not scored): right skill = triggered equals
 the expected skill, over the skill questions' runs; false trigger = any skill triggered, over the near-miss
@@ -116,10 +117,11 @@ def triggered(result: RunResult) -> str | None:
 
 
 def stop_after_skill(chat: llm_smoke.Chat) -> llm_smoke.Chat:
-    """A chat that answers in place of the model once it has called load_skill."""
+    """A chat that answers in place of the model once a load_skill call has loaded a skill (an unknown name is
+    answered `[not_found]` and the model gets another turn)."""
     def wrapped(messages: list[dict], tools: list[dict]) -> dict:
-        if any(tc.get("function", {}).get("name") == LOAD_SKILL for m in messages if m.get("role") == "assistant"
-               for tc in m.get("tool_calls") or []):
+        if any(m.get("role") == "tool" and m.get("tool_name") == LOAD_SKILL
+               and not str(m.get("content") or "").startswith("[not_found]") for m in messages):
             return {"role": "assistant", "content": STOPPED}
         return chat(messages, tools)
     return wrapped
@@ -146,14 +148,14 @@ def claude_trigger_one(model: str, *, claude: str, keep_workdirs: bool) -> Trigg
             return run_claude(scenario, model=model, arm="with", run=run, workdir=workdir, claude=claude)
         finally:
             if keep_workdirs:
-                bench._stderr(f"kept workdir {workdir}")
+                bench.log_stderr(f"kept workdir {workdir}")
             else:
                 shutil.rmtree(workdir, ignore_errors=True)
     return one
 
 
 def run_trigger_eval(one: TriggerOne, *, runs: int = RUNS, indexes: Sequence[int] | None = None,
-                     log: bench.Log = bench._stderr) -> list[TriggerRun]:
+                     log: bench.Log = bench.log_stderr) -> list[TriggerRun]:
     out = []
     chosen = list(range(len(TRIGGER_QUESTIONS))) if indexes is None else list(indexes)
     for index in chosen:
@@ -207,12 +209,12 @@ def report(runs: Sequence[TriggerRun], *, runner: str, model: str) -> str:
     for index in sorted({r.index for r in runs}):
         mine = [r for r in runs if r.index == index]
         counts = Counter("error" if r.error else (r.triggered or "none") for r in mine)
-        question = bench._cell_text(mine[0].question)
+        question = bench.cell_text(mine[0].question)
         got = ", ".join(f"{name} ×{n}" for name, n in counts.most_common())
         out.append(f"| {index} | {split_of(index)} | {question} | {mine[0].expected or 'none'} | {got} |")
     errors = [r for r in runs if r.error]
     if errors:
-        out += ["", "Not scored:", ""] + [f"- #{r.index} run {r.run}: {bench._cell_text(r.error)}" for r in errors]
+        out += ["", "Not scored:", ""] + [f"- #{r.index} run {r.run}: {bench.cell_text(r.error)}" for r in errors]
     return "\n".join(out) + "\n"
 
 

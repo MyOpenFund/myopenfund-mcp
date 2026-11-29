@@ -181,10 +181,11 @@ def check(calls: list[Call], answer: str) -> Verdict:
         block = blocks[claim]
         got = verdict_of(block)
         if got not in expected:
-            return Verdict(False, f"{claim}: verdict {got!r}, expected {' or '.join(sorted(expected))!r}")
+            return Verdict(False, f"{claim}: verdict {got!r}, expected {' or '.join(sorted(expected))!r}",
+                           parsed=True)
         if expected == {NOT_FOUND}:
             if not SCOPE.search(block):
-                return Verdict(False, f"{claim}: not found without the scope statement")
+                return Verdict(False, f"{claim}: not found without the scope statement", parsed=True)
             continue
         if not any(url in block for url in URLS):
             return Verdict(False, f"{claim}: no url of a Kestrel filing")
