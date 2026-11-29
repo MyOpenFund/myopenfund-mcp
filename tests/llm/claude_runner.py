@@ -30,7 +30,7 @@ nothing else.
 The lists above are what 2.1.332 ships; another release may bring others. So the runner does not trust the
 flags: it reads the stream's `init` event and raises `IsolationError` (the run is not scored) when any skill
 outside the copied set, any plugin, any MCP server other than the fake one, or any tool other than `Skill` and
-the fake server's tools is visible. Built-in slash commands (`clear`, `compact`...) are not skills and are not
+the fake server's tools is visible, or when a copied skill is not listed (a with arm must see its skills). Built-in slash commands (`clear`, `compact`...) are not skills and are not
 checked; the model cannot invoke them.
 
 Mapping the stream to a `RunResult` (the same fields `harness.run_ollama` fills):
@@ -175,12 +175,14 @@ def parse_stream(lines: Iterable[str]) -> ParsedStream:
 
 
 def check_isolation(init: dict, *, skills: Iterable[str]) -> None:
-    """Raise IsolationError unless the session sees only `skills`, no plugin, the fake server and its tools."""
+    """Raise IsolationError unless the session sees exactly `skills`, no plugin, the fake server and its tools."""
     if not isinstance(init.get("skills"), list) or not isinstance(init.get("plugins"), list):
         raise IsolationError("the init event lists no skills or plugins: isolation cannot be checked")
     problems = []
     if foreign := sorted(set(init["skills"]) - set(skills)):
         problems.append(f"skills outside the copied set: {', '.join(foreign)}")
+    if missing := sorted(set(skills) - set(init["skills"])):  # a with arm that cannot see its skills
+        problems.append(f"copied skills not visible: {', '.join(missing)}")
     if plugins := [p.get("source") or p.get("name") if isinstance(p, dict) else str(p) for p in init["plugins"]]:
         problems.append(f"plugins: {', '.join(map(str, plugins))}")
     servers = {s.get("name") if isinstance(s, dict) else str(s) for s in init.get("mcp_servers") or []}

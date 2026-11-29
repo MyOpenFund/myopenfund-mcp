@@ -65,7 +65,7 @@ def test_parse_stream_reports_a_failed_or_missing_result():
 
 
 def test_isolation_accepts_the_copied_skills_and_the_fake_server():
-    claude_runner.check_isolation(init_event(), skills={"company-figures", "point-in-time", "fact-check"})
+    claude_runner.check_isolation(init_event(), skills={"company-figures", "point-in-time"})
     claude_runner.check_isolation(init_event(skills=[], slash_commands=["clear"]), skills=set())
 
 
@@ -77,6 +77,8 @@ def test_isolation_accepts_the_copied_skills_and_the_fake_server():
      "other"),
     ({"tools": ["Skill", "Bash", "mcp__myopenfund__server_info"]}, "Bash"),
     ({"tools": ["Skill", "mcp__other__search"]}, "mcp__other__search"),
+    ({"skills": ["company-figures"]}, "copied skills not visible: point-in-time"),
+    ({"skills": []}, "copied skills not visible: company-figures, point-in-time"),
 ])
 def test_isolation_refuses_foreign_skills(changes, named):
     with pytest.raises(claude_runner.IsolationError, match=named):
