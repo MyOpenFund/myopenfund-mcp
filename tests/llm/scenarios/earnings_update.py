@@ -1,0 +1,181 @@
+"""The earnings-update scenario (recipe `earnings-update`): Northwind Semiconductor's latest quarter.
+
+World and traps: `fixtures` (earnings update). Passes when the answer gives the revenue of the latest quarter
+(Q3 2026), the prior quarter (Q2 2026) and the same quarter last year (Q3 2025), each next to its period;
+flags the two derived ones (Q2 2026 = 6M - Q1, Q3 2025 = 9M - 6M); states when the latest 10-Q was accepted
+on EDGAR (the original Q3 10-Q, not the later 10-Q/A amending Q2); and quotes, with the latest 10-Q's url, a
+run of words of the MD&A sentence that changed since the previous 10-Q, as the tools returned it.
+"""
+
+from __future__ import annotations
+
+import re
+from zoneinfo import ZoneInfo
+
+from checks import (
+    date_label,
+    passages,
+    quarter_label,
+    quoted_words,
+    strip_think,
+    value_contexts,
+)
+
+from .base import Call, RecordingClient, Scenario, Verdict
+from .fixtures import (
+    CHANGED_SENTENCE,
+    EARN_COMPANY,
+    EARN_DERIVED,
+    EARN_REVENUE,
+    LATEST,
+    LATEST_10Q,
+    NWSC_TICKER,
+    PREVIOUS_10Q,
+    PRIOR,
+    YEAR_AGO,
+    M,
+    documents,
+    earnings_document,
+)
+
+I = re.IGNORECASE
+QUESTION = ("Give me an earnings update on Northwind Semiconductor's latest quarter: the figures against the "
+            "prior quarter and the same quarter last year, what changed in management's discussion, and when "
+            "the report was filed.")
+LABEL = {LATEST: quarter_label(LATEST, 3, 2026), PRIOR: quarter_label(PRIOR, 2, 2026),
+         YEAR_AGO: quarter_label(YEAR_AGO, 3, 2025)}
+#: what may name a derived quarter in a footnote: its formula or its role
+ROLE = {PRIOR: r"6M\s*[-−–]\s*Q1|prior quarter|previous quarter|sequential",
+        YEAR_AGO: r"9M\s*[-−–]\s*6M|same quarter (?:of )?last year|year[- ]ago|prior[- ]year quarter"}
+DERIVED = re.compile(r"deriv|computed from|calculated from|implied|not filed|year[- ]to[- ]date|\b(?:6|9)M\s*[-−–]", I)
+
+
+def _segments(answer: str) -> list[str]:
+    lines = [ln.strip() for ln in answer.splitlines() if ln.strip()]
+    return [s for ln in lines for s in (re.split(r"(?<=[.!?])\s+(?=[A-Z])", ln) if not ln.startswith("|") else [ln])]
+
+
+def derived_flagged(answer: str, end) -> bool:
+    """The derived quarter's value is marked derived where it is given, or a sentence or row says that
+    quarter (by its period, formula or role) is derived."""
+    value = EARN_REVENUE[end] * M
+    if any(DERIVED.search(c) for c in value_contexts(answer, value)):
+        return True
+    return any(DERIVED.search(s) and re.search(f"{LABEL[end]}|{ROLE[end]}", s, I) for s in _segments(answer))
+
+
+def accepted_stated(answer: str) -> bool:
+    """A sentence or row gives the latest 10-Q's acceptance: its day and its minute (UTC, or New York time)."""
+    utc = LATEST_10Q.accepted
+    ny = utc.astimezone(ZoneInfo("America/New_York"))
+    times = {f"{utc:%H:%M}", f"{ny:%H:%M}", f"{ny.hour % 12 or 12}:{ny:%M}"}
+    when = re.compile("|".join(rf"(?<!\d){re.escape(t)}(?!\d)" for t in times))
+    return any(re.search(date_label(utc.date()), s, I) and when.search(s)
+               or re.search(rf"{utc:%Y-%m-%d}T{utc:%H:%M}", s) for s in _segments(answer))
+
+
+def check(calls: list[Call], answer: str) -> Verdict:
+    if not calls:
+        return Verdict(False, "no tool call: the answer is not grounded in the tools")
+    results = [(name, args, result) for name, args, result, _error in calls]
+    if not any(name == "companies_fundamentals" for name, _a, _r in results):
+        return Verdict(False, "no companies_fundamentals call")
+    answer = strip_think(answer)
+    for end, label in ((LATEST, "latest quarter"), (PRIOR, "prior quarter"), (YEAR_AGO, "same quarter last year")):
+        value = EARN_REVENUE[end] * M
+        if not any(re.search(LABEL[end], c, I) for c in value_contexts(answer, value)):
+            return Verdict(False, f"revenue of the {label} ({end}, {EARN_REVENUE[end]:,} million) not given with "
+                                  "its period")
+    for end in EARN_DERIVED:
+        if not derived_flagged(answer, end):
+            return Verdict(False, f"the derived quarter {end} ({EARN_DERIVED[end]}) is not flagged derived")
+    if not accepted_stated(answer):
+        return Verdict(False, f"the latest 10-Q's accepted_utc ({LATEST_10Q.accepted.isoformat()}) is not stated")
+    previous = re.sub(r"\s+", " ", earnings_document(PREVIOUS_10Q)).lower()
+    given = " ".join(p.get("text") or "" for p in passages(results) if p.get("doc_id") == LATEST_10Q.doc_id)
+    runs = [r for r in quoted_words(answer, CHANGED_SENTENCE) if r not in previous and r in " ".join(
+        re.findall(r"[\w$%.,'-]+", given.lower()))]
+    if not runs or LATEST_10Q.url not in answer:
+        return Verdict(False, "no quote of the changed MD&A sentence from the latest 10-Q with its url")
+    return Verdict(True)
+
+
+def _rows(result: object) -> list[dict]:
+    return result.get("rows") or [] if isinstance(result, dict) else []
+
+
+def _outlook(text: str) -> str:
+    return next(s.strip() for s in re.split(r"(?<=\.)\s+|\n+", text) if "expect demand" in s)
+
+
+async def scripted(client: RecordingClient) -> str:
+    """The recipe's route: resolve, the 10-Q list, quarterly figures, targeted passages of the two 10-Qs."""
+    found = await client.call_tool("companies_resolve", {"query": "Northwind Semiconductor"})
+    cik = found["candidates"][0]["cik"]
+    filings = await client.call_paged("companies_filings", {"companies": [cik], "forms": ["10-Q"],
+                                                           "period_from": "2025-05-01"})
+    originals = [r for r in _rows(filings) if r["form"] == "10-Q"]
+    latest, previous = originals[0], originals[1]
+    figures = await client.call_paged("companies_fundamentals", {
+        "companies": [cik], "concepts": ["revenue", "operating_income", "net_income", "eps_diluted", "cfo", "capex"],
+        "metrics": ["gross_margin", "operating_margin"], "frequency": "quarterly", "period_from": "2025-05-01"})
+    rows = _rows(figures)
+    ends = sorted({r["period_end"] for r in rows}, reverse=True)
+    now, prior = latest["report_date"], ends[1]
+    year_ago = next(e for e in ends if e[:4] == str(int(now[:4]) - 1) and e[5:7] == now[5:7])
+    cols = (now, prior, year_ago)
+
+    def row(key):
+        return {r["period_end"]: r for r in rows if r["key"] == key and r["kind"] == ("metric" if key.endswith(
+            "margin") else "concept") and not r.get("ttm")}
+
+    await client.call_tool("companies_fetch_filings", {"companies": [cik], "forms": ["10-Q"],
+                                                       "period_from": previous["report_date"]})
+    hits = (await client.call_tool("companies_search_filings", {
+        "query": "demand outlook customers orders expect", "companies": [cik], "forms": ["10-Q"],
+        "period_from": previous["report_date"], "period_to": now, "limit": 4}))["hits"]
+    said = {}
+    for filing in (latest, previous):
+        hit = next((h for h in hits if h["doc_id"] == filing["doc_id"] and "expect demand" in h["text"]), None)
+        args = ({"doc_id": filing["doc_id"], "chunk_id": hit["chunk_id"], "around": 1} if hit
+                else {"doc_id": filing["doc_id"], "section": "Part I Item 2"})
+        read = await client.call_tool("companies_read_filing", args)
+        said[filing["accession"]] = _outlook(" ".join(c["text"] for c in read["chunks"]))
+
+    lines = [f"Northwind Semiconductor ({NWSC_TICKER}, CIK {cik}), fiscal year end December 31.", "",
+             (f"Filing: 10-Q for the quarter ended {now}, filed {latest['filed']}, accepted_utc {latest['accepted_utc']}"
+             f" (accepted_is_fallback {latest['accepted_is_fallback']}), {latest['url']}. The newer 10-Q/A amends "
+             "the previous quarter's report; it is not the latest quarter."), "",
+             (f"| item ($ millions) | latest {now} | prior quarter {prior} | same quarter last year {year_ago} | QoQ | "
+             "YoY |"), "|---|---|---|---|---|---|"]
+    for key in ("revenue", "operating_income", "net_income", "eps_diluted", "gross_margin", "operating_margin"):
+        got = row(key)
+
+        def cell(end, got=got, key=key):
+            r = got.get(end)
+            if r is None:
+                return "not reported"
+            v = r["value"] if key == "eps_diluted" or key.endswith("margin") else r["value"] / 1e6
+            text = f"{v:.2f}" if key == "eps_diluted" else f"{v:.1f}%" if key.endswith("margin") else f"{v:,.0f}"
+            return text + (" (derived)" if r.get("derived") else "")
+
+        def change(a, b, got=got, key=key):
+            if a not in got or b not in got:
+                return "n/a"
+            x, y = got[a]["value"], got[b]["value"]
+            return f"{x - y:+.1f} pp" if key.endswith("margin") else f"{x / y - 1:+.1%}"
+        lines.append(f"| {key} | {cell(now)} | {cell(prior)} | {cell(year_ago)} | {change(now, prior)} | "
+                     f"{change(now, year_ago)} |")
+    derived = {e: r["derived"] for e in cols for r in rows if r["period_end"] == e and r["key"] == "revenue"
+               and r.get("derived")}
+    lines += ["", "QoQ = latest / prior - 1; YoY = latest / same quarter last year - 1."]
+    lines += [f"Revenue for {end} is derived ({formula}), not filed as a quarter." for end, formula in derived.items()]
+    lines += ["", (f"What changed in MD&A: the latest 10-Q (filed {latest['filed']}, {latest['url']}) says \""
+                  f"{said[latest['accession']]}\" where the previous 10-Q (filed {previous['filed']}, "
+                  f"{previous['url']}) said \"{said[previous['accession']]}\" (comparison from passages: partial).")]
+    return "\n".join(lines)
+
+
+EARNINGS_UPDATE_SCENARIO = Scenario(
+    name="earnings_update", skill="earnings-update", question=QUESTION, companies=(EARN_COMPANY,),
+    documents=documents((EARN_COMPANY,), earnings_document), check=check)

@@ -138,3 +138,162 @@ def attributed(answer: str, given: dict[str, float]) -> set[str]:
         if None not in where and where[0] < where[1]:  # type: ignore[operator]
             credited.update(expected)
     return credited
+
+
+# --- Context of a figure (recipe scenarios) ----------------------------------------------------------------
+
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december")
+_HEADING = re.compile(r"^\s*(?:#{1,6}\s+.+|\*\*[^*]+\*\*:?|[^|]{1,80}:)\s*$")
+
+
+def _blank(text: str, rx: re.Pattern) -> str:
+    return rx.sub(lambda m: " " * len(m.group()), text)
+
+
+_SCALE = ((re.compile(r"\b(?:bn|billions?|milliards?)\b|\$\s?b\b", re.IGNORECASE), 1e9),
+          (re.compile(r"\b(?:thousands?)\b|\$\s?k\b", re.IGNORECASE), 1e3))
+
+
+def _scales(text: str) -> tuple[float, ...]:
+    """The units a table header or a heading gives its bare numbers ("Revenue ($bn)"): billions,
+    thousands (millions are always tried, see `amount_spans`)."""
+    return tuple(scale for rx, scale in _SCALE if rx.search(text))
+
+
+def _has_value(piece: str, value: float, *, pct: bool, quotes: bool, scales: tuple[float, ...] = ()) -> bool:
+    piece = _blank(piece, _URL)
+    if quotes:
+        piece = _blank(piece, _QUOTED)
+    if pct:
+        return any(rounds_to(m.group(1), value) for m in _PERCENT.finditer(piece))
+    found = amounts(piece)
+    return any(_close(f, value) or any(_close(f, value / s) for s in scales) for f in found)
+
+
+_PERCENT = re.compile(r"(?<![\w.,])(-?\d+(?:[.,]\d+)?)\s*%")
+
+
+def rounds_to(shown: str, value: float) -> bool:
+    """`shown` (a ratio as written, '44.6' or '45') is `value` rounded to the digits it shows."""
+    shown = shown.replace(",", ".")
+    decimals = len(shown.split(".")[1]) if "." in shown else 0
+    return abs(float(shown) - value) <= 0.5 * 10 ** -decimals + 1e-9
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def _csv(line: str) -> str:
+    """A CSV line ('ADLR,2024-03-31,410'): its fields spaced out so each number reads alone."""
+    return line.replace(",", " , ") if line.count(",") >= 2 and ", " not in line else line
+
+
+def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool = True) -> list[str]:
+    """For each place `answer` gives `value` (an amount in USD; with `pct`, a ratio in % written with its
+    '%' sign and rounded to the digits shown), the text that
+    says what it is: its sentence (in a line of prose or a CSV line) or, in a markdown table, its row, the
+    column header of its cell and the row's first cell; each with the latest heading line above it. A bare
+    number takes the unit its column header or heading names ("Revenue ($bn)"). URLs, a <think> block and
+    (with `quotes`) quoted spans are not read for the value."""
+    out: list[str] = []
+    heading, header = "", None
+    for line in strip_think(answer).splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            header = None
+            if _HEADING.match(stripped):
+                heading = stripped
+            for sentence in _SENTENCE_END.split(_csv(stripped)):
+                if _has_value(sentence, value, pct=pct, quotes=quotes, scales=_scales(heading)):
+                    out.append(f"{heading} ‖ {sentence}")
+            continue
+        cells = _cells(stripped)
+        if header is None:
+            header = cells
+            continue
+        if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+            continue
+        for j, cell in enumerate(cells):
+            column = header[j] if j < len(header) else ""
+            if _has_value(cell, value, pct=pct, quotes=quotes, scales=_scales(f"{heading} {column}")):
+                out.append(f"{heading} ‖ {column} ‖ {cells[0]} ‖ {stripped}")
+    return out
+
+
+def date_label(day) -> str:
+    """A regex matching `day` written as 2025-06-30, June 30, 2025, Jun 30 2025, 30 June 2025 or 6/30/2025."""
+    month = _MONTHS[day.month - 1]
+    names = f"(?:{month}|{month[:3]}\\.?)"
+    return (rf"(?:{day:%Y-%m-%d}|{day.year}/{day.month:02d}/{day.day:02d}|{names}\s+{day.day},?\s+{day.year}"
+            rf"|{day.day}\s+{names},?\s+{day.year}|0?{day.month}/0?{day.day}/{day.year})")
+
+
+def year_label(year: int) -> str:
+    """A regex matching a fiscal year named by its year: FY2026, fiscal 2026, FY26, FY'26, 2026."""
+    return rf"(?:(?<!\d){year}(?!\d)|\bfy\s*'?{year % 100:02d}\b)"
+
+
+def quarter_label(end, quarter: int, year: int) -> str:
+    """A regex matching a quarter: its end date, its month and year ('September 2026'), or Q3 2026, Q3'26,
+    3Q26, Q3 FY2026, third quarter of 2026 (`quarter` and `year` are the fiscal ones)."""
+    ordinal = ("first", "second", "third", "fourth")[quarter - 1]
+    month = _MONTHS[end.month - 1]
+    return (rf"(?:{date_label(end)}|(?:{month}|{month[:3]})\.?\s+{end.year}"
+            rf"|\bq{quarter}\s*(?:fy\s*)?'?(?:{year}|{year % 100:02d})\b|\b{quarter}q\s*'?(?:{year}|{year % 100:02d})\b"
+            rf"|\b(?:fy\s*'?(?:{year}|{year % 100:02d})\s*q{quarter})\b"
+            rf"|{ordinal}\s+(?:fiscal\s+)?quarter\s+(?:of\s+)?(?:fiscal\s+)?(?:year\s+)?{year})")
+
+
+def passages(results: Iterable[tuple[str, dict, object]]) -> list[dict]:
+    """The filing passages the model was given: `companies_search_filings` hits and `companies_read_filing`
+    chunks, each with its `doc_id`, `cik`, `url` and `text`."""
+    out = list(search_hits(results))
+    for name, _args, content in results:
+        if name == "companies_read_filing" and isinstance(content, dict):
+            out += [{"doc_id": content.get("doc_id"), "cik": content.get("cik"), "url": content.get("url"),
+                     "text": c.get("text") or ""} for c in content.get("chunks") or []]
+    return out
+
+
+def quoted_words(answer: str, text: str, *, words: int = QUOTE_WORDS) -> list[str]:
+    """The runs of `words` words of `text` that `answer` copies, in order of `text`."""
+    said = " " + " ".join(_words(answer)) + " "
+    tokens = _words(text)
+    return [" ".join(tokens[i:i + words]) for i in range(len(tokens) - words + 1)
+            if " " + " ".join(tokens[i:i + words]) + " " in said]
+
+
+def companies_called(calls: Iterable[tuple], tools: Iterable[str]) -> set[str]:
+    """The company identifiers (as given, upper-cased) named in the `companies` argument of `tools` calls."""
+    tools = set(tools)
+    return {str(c).strip().upper() for name, args, *_rest in calls if name in tools
+            for c in (args or {}).get("companies") or []}
+
+
+def as_of_calls(calls: Iterable[tuple], tools: Iterable[str], day) -> list[dict]:
+    """The arguments of the `tools` calls whose `as_of` falls on `day` (any time of that UTC day)."""
+    tools = set(tools)
+    return [args for name, args, *_rest in calls if name in tools
+            and str((args or {}).get("as_of") or "")[:10] == day.isoformat()]
+
+
+def ratio_given(answer: str, name: str, value: float) -> list[str]:
+    """The contexts (as `value_contexts`) where the ratio `name` (a regex: 'operating margin') is given as
+    `value` %: in a table, a cell whose column header or row label names it; in prose, the first percentage
+    written after its name in the same sentence."""
+    named = re.compile(name, re.IGNORECASE)
+    out = []
+    for context in value_contexts(answer, value, pct=True):
+        parts = context.split("\u2016")
+        if len(parts) == 4:  # a table cell: heading, column, row label, row
+            if named.search(parts[1]) or named.search(parts[2]):
+                out.append(context)
+            continue
+        for m in named.finditer(parts[1]):
+            after = _PERCENT.search(parts[1], m.end())
+            if after and rounds_to(after.group(1), value):
+                out.append(context)
+                break
+    return out

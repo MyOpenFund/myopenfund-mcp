@@ -59,6 +59,16 @@ class RecordingClient:
         self.calls.append((name, arguments, content, text if result.is_error else None))
         return content
 
+    async def call_paged(self, name: str, arguments: dict) -> dict:
+        """Call again with `cursor=next_cursor` until it is null, as the skills say: the first page with
+        every page's rows (each page is its own recorded call)."""
+        first = await self.call_tool(name, arguments)
+        page, rows = first, list(first.get("rows") or [])
+        while page.get("next_cursor"):
+            page = await self.call_tool(name, {**arguments, "cursor": page["next_cursor"]})
+            rows += page.get("rows") or []
+        return {**first, "rows": rows, "next_cursor": None}
+
 
 def make_server(scenario: Scenario, *, skills: bool, tmp_path: Path) -> FastMCP:
     """The real server over the scenario's fake SEC, its documents already fetched and indexed (FakeEmbedder,
