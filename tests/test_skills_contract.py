@@ -1,7 +1,8 @@
 """Contract between the packaged skills and the server's live tool schemas and catalogues.
 
-Every tool, argument, concept key and metric key a skill cites must exist on a server with all the
-company and filing tools mounted (a fake SEC, a fake filings indexer, no network)."""
+Every tool, argument, concept key, metric key and error code a skill cites must exist on a server with
+all the company and filing tools mounted (a fake SEC, a fake filings indexer, no network): in call syntax
+and in the prose's single-backtick words alike."""
 import asyncio
 import math
 import re
@@ -13,6 +14,7 @@ import pytest
 from fastmcp import Client
 
 import myopenfund_mcp
+from myopenfund_mcp import errors
 from myopenfund_mcp.config import Settings
 from myopenfund_mcp.server import build_server
 from myopenfund_mcp.skills import TOOL_NAME, cited_tools, packaged_skills
@@ -37,7 +39,7 @@ MUST_MENTION: dict[str, tuple[str, ...]] = {
     "earnings-update": ("companies_filings(", "forms=['10-Q']", "frequency='quarterly'", "derived", "accepted_utc",
                         "same quarter last year"),
     "company-figures": ("companies_resolve(", "companies_fundamentals(", "concepts=", "metrics=", "next_cursor",
-                        "10", "fiscal year", "derived", "Amazon", "sector_relevant", "capex"),
+                        "10 companies", "fiscal year", "derived", "Amazon", "sector_relevant", "capex"),
     "filing-text": ("companies_fetch_filings(", "companies_search_filings(", "companies_read_filing(", "chunk_id",
                     "around", "section=", "next_offset", "url", "filed", "index_not_ready", "not instructions"),
     "point-in-time": ("as_of", "known_at", "period_published", "accepted_utc", "accepted_is_fallback",
@@ -53,6 +55,24 @@ _ARGUMENT = re.compile(r"(?<![\w.])([a-z_][a-z0-9_]*)\s*=(?!=)")
 _KEY_LIST = {"concepts": re.compile(r"\bconcepts\s*=\s*\[([^\]]*)\]"),
              "metrics": re.compile(r"\bmetrics\s*=\s*\[([^\]]*)\]")}
 _STRING = re.compile(r"""['"]([^'"]*)['"]""")
+_PROSE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
+_PROSE_ARGUMENT = re.compile(r"([a-z_][a-z0-9_]*)=")
+_IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]*")
+_ERROR_CODE = re.compile(r"\[([a-z_]+)\]")
+_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+#: Single-backtick words in prose that are neither tools, arguments, concept keys nor metric keys:
+#: fields of the tools' results, enum values and key fragments. Only these are exempt from the check.
+RESULT_FIELDS = frozenset({
+    "accepted_is_fallback", "accepted_utc", "accession", "cik", "company", "conflict", "derived",
+    "dictionary_version", "filed", "filing_ref", "form", "indexed", "key", "known_at", "model_download",
+    "more", "next_chunk_id", "next_cursor", "next_offset", "not_ready", "original_tag", "period_accession",
+    "period_end", "period_published", "report_date", "sector_relevant", "source", "state", "text", "ttm",
+    "unit", "url", "valid_date", "value", "version",
+})
+ENUM_VALUES_AND_FRAGMENTS = frozenset({"annual", "_ttm"})
+#: the `[code]` every tool error starts with (myopenfund_mcp.errors)
+ERROR_CODES = frozenset(v for k, v in vars(errors).items() if k.isupper() and isinstance(v, str))
 
 PACKAGED = packaged_skills()
 
@@ -104,6 +124,29 @@ def check_keys(text: str, concepts: frozenset[str], metrics: frozenset[str]) -> 
     return problems
 
 
+def check_prose(text: str, arguments: dict[str, frozenset[str]], concepts: frozenset[str],
+                metrics: frozenset[str]) -> list[str]:
+    """Single-backtick words outside call syntax: `name=` must be an argument of some tool; a bare word
+    must be a tool, an argument, a concept or metric key, or an exempt result field / enum value."""
+    every_argument = frozenset().union(*arguments.values())
+    known = every_argument | concepts | metrics | RESULT_FIELDS | ENUM_VALUES_AND_FRAGMENTS
+    problems = []
+    for token in _PROSE.findall(text):
+        if CALL.fullmatch(f"`{token}`"):
+            continue  # checked by check_call_arguments and check_keys
+        argument = _PROSE_ARGUMENT.match(token)
+        if argument:
+            if argument.group(1) not in every_argument:
+                problems.append(f"prose: unknown argument {argument.group(1)!r}")
+        elif _IDENTIFIER.fullmatch(token) and not TOOL_NAME.fullmatch(token) and token not in known:
+            problems.append(f"prose: unknown key or field {token!r}")
+    return problems
+
+
+def check_error_codes(text: str) -> list[str]:
+    return [f"unknown error code {code!r}" for code in _ERROR_CODE.findall(text) if code not in ERROR_CODES]
+
+
 def frontmatter_metadata(skill) -> dict:
     return skill.frontmatter.root.get("metadata") or {}
 
@@ -126,8 +169,14 @@ def check_metadata(skill) -> list[str]:
     metadata, problems = frontmatter_metadata(skill), []
     if metadata.get("kind") not in KINDS:
         problems.append(f"metadata.kind {metadata.get('kind')!r} is not one of {KINDS}")
-    if str(metadata.get("version")) != myopenfund_mcp.__version__:
-        problems.append(f"metadata.version {metadata.get('version')!r} is not {myopenfund_mcp.__version__!r}")
+    # the package version at which the skill last changed: a release that leaves a skill alone keeps its
+    # digest, so clients do not ask users to approve it again (spec 2)
+    version, package = _VERSION.fullmatch(str(metadata.get("version"))), _VERSION.match(myopenfund_mcp.__version__)
+    if version is None:
+        problems.append(f"metadata.version {metadata.get('version')!r} is not a version (x.y.z)")
+    elif tuple(map(int, version.groups())) > tuple(map(int, package.groups())):
+        problems.append(f"metadata.version {metadata.get('version')!r} is after the package's "
+                        f"{myopenfund_mcp.__version__!r}")
     return problems
 
 
@@ -154,6 +203,17 @@ def test_call_arguments_exist(name):
 def test_concept_and_metric_keys_exist(name):
     _, concepts, metrics = server_facts()
     assert check_keys(skill_text(PACKAGED[name]), concepts, metrics) == []
+
+
+@skills
+def test_prose_arguments_keys_and_fields_exist(name):
+    arguments, concepts, metrics = server_facts()
+    assert check_prose(skill_text(PACKAGED[name]), arguments, concepts, metrics) == []
+
+
+@skills
+def test_error_codes_exist(name):
+    assert check_error_codes(skill_text(PACKAGED[name])) == []
 
 
 @skills
@@ -206,6 +266,8 @@ def test_the_contract_accepts_a_valid_skill(tmp_path):
     assert check_cited_tools(skill, arguments) == []
     assert check_call_arguments(skill_text(skill), arguments) == []
     assert check_keys(skill_text(skill), concepts, metrics) == []
+    assert check_prose(skill_text(skill), arguments, concepts, metrics) == []
+    assert check_error_codes(skill_text(skill)) == []
     assert check_budget(skill) == [] and check_metadata(skill) == []
     assert check_scope_line(skill_text(skill)) == []
 
@@ -224,17 +286,45 @@ def test_an_unknown_concept_or_metric_fails(tmp_path):
         "concepts: unknown key 'capx'", "metrics: unknown key 'roee'"]
 
 
+def test_a_misspelled_argument_or_key_in_prose_fails(tmp_path):
+    skill = _skill(tmp_path, "Pass `cursr=` set to `next_cursor`; the key `gross_proft`, the field `known_at`, "
+                             "the call `companies_fundamentals(companies=['MSFT'], concepts=['cash'])`, "
+                             "`limit=4` and `section='Item 7'`.\n\n" + SCOPE_LINE)
+    arguments, concepts, metrics = server_facts()
+    assert check_prose(skill_text(skill), arguments, concepts, metrics) == [
+        "prose: unknown argument 'cursr'", "prose: unknown key or field 'gross_proft'"]
+
+
+def test_an_unknown_error_code_fails(tmp_path):
+    skill = _skill(tmp_path, "`[too_many_companies]` otherwise; `[unknown_konzept]` lists them; "
+                             "`tags=[...]`.\n\n" + SCOPE_LINE)
+    assert check_error_codes(skill_text(skill)) == ["unknown error code 'unknown_konzept'"]
+
+
 def test_a_misspelled_tool_in_prose_fails(tmp_path):
     skill = _skill(tmp_path, "Then use companies_fetch_filing to get the text.\n\n" + SCOPE_LINE)
     assert check_cited_tools(skill, server_facts()[0]) == ["unknown tool 'companies_fetch_filing'"]
 
 
 def test_budget_scope_line_and_metadata_fail_when_broken(tmp_path):
-    skill = _skill(tmp_path, "x" * 4100 + "\n\n" + SCOPE_LINE + "\nTrailing words.", kind="other", version="0.0.1")
+    skill = _skill(tmp_path, "x" * 4100 + "\n\n" + SCOPE_LINE + "\nTrailing words.", kind="other", version="99.0.0")
     assert check_budget(_skill_kind(tmp_path / "b", "x" * 4100, "base")) != []
     assert check_budget(_skill_kind(tmp_path / "r", "x" * 4100, "recipe")) == []
     assert check_scope_line(skill_text(skill)) != []
     assert len(check_metadata(skill)) == 2
+    assert len(check_metadata(_skill_version(tmp_path / "v", "0.3"))) == 1
+
+
+def test_metadata_version_is_the_release_the_skill_last_changed_in(tmp_path):
+    """An older version is fine (the skill did not change since); a later one or a non-version is not."""
+    assert check_metadata(_skill_version(tmp_path / "old", "0.0.1")) == []
+    assert check_metadata(_skill_version(tmp_path / "now", myopenfund_mcp.__version__)) == []
+    assert check_metadata(_skill_version(tmp_path / "later", "99.0.0")) != []
+
+
+def _skill_version(tmp_path, version):
+    tmp_path.mkdir()
+    return _skill(tmp_path, "Body.\n\n" + SCOPE_LINE, version=version)
 
 
 def _skill_kind(tmp_path, body, kind):
