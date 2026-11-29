@@ -186,8 +186,30 @@ def _cells(line: str) -> list[str]:
 
 
 def _csv(line: str) -> str:
-    """A CSV line ('ADLR,2024-03-31,410'): its fields spaced out so each number reads alone."""
+    """A CSV line ('ADLR,2024-03-31,410') or a record line ('revenue=410; cik=...'): its fields spaced out
+    so each number reads alone."""
+    line = re.sub(r"(?<=\w)=(?=-?\d)", "= ", line)
     return line.replace(",", " , ") if line.count(",") >= 2 and ", " not in line else line
+
+
+_JSON_BLOCK = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def _records(answer: str) -> str:
+    """`answer` with each fenced JSON block of records (a list of objects, or one object) written one record
+    per line ('key=value; key=value'), so a pretty-printed record reads as one context."""
+    import json
+
+    def flat(match: re.Match) -> str:
+        try:
+            data = json.loads(match.group(1))
+        except ValueError:
+            return match.group(0)
+        items = data if isinstance(data, list) else data.get("rows", [data]) if isinstance(data, dict) else []
+        if not items or not all(isinstance(i, dict) for i in items):
+            return match.group(0)
+        return "\n".join("; ".join(f"{k}={v}" for k, v in i.items()) for i in items) + "\n"
+    return _JSON_BLOCK.sub(flat, answer)
 
 
 def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool = True) -> list[str]:
@@ -199,7 +221,7 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
     (with `quotes`) quoted spans are not read for the value."""
     out: list[str] = []
     heading, header = "", None
-    for line in strip_think(answer).splitlines():
+    for line in _records(strip_think(answer)).splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
             header = None

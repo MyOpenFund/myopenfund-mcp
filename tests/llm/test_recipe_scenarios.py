@@ -19,7 +19,9 @@ from scenario_live import (
     sec_filing,
 )
 from scenarios import SCENARIOS, SCRIPTED, run_scripted
+from scenarios import backtest_panel as bt
 from scenarios import earnings_update as earn
+from scenarios import fact_check as fc
 from scenarios import fixtures as fx
 from scenarios import tear_sheet as tear
 
@@ -252,3 +254,124 @@ async def test_earnings_update_near_miss_fails(miss, tmp_path):
 
 def test_earnings_labels_name_each_compared_quarter():
     assert set(earn.LABEL) == {fx.LATEST, fx.PRIOR, fx.YEAR_AGO}
+
+
+# --- backtest panel and fact check -----------------------------------------------------------------------------
+
+@pytest.mark.anyio
+async def test_panel_world_serves_its_traps():
+    args = {"companies": ["ADLR", "BRCH", "CDRL"], "concepts": ["revenue", "net_income"], "frequency": "quarterly",
+            "period_from": "2024-01-01", "period_to": "2025-12-31", "limit": 200}
+    then = await _call(fx.PANEL_COMPANIES, "companies_fundamentals", {**args, "as_of": fx.PANEL_AS_OF.isoformat()})
+    now = await _call(fx.PANEL_COMPANIES, "companies_fundamentals", args)
+    got = {(r["cik"], r["period_end"], r["key"]): r for r in then["rows"]}
+    for cik in (fx.ADLR, fx.BRCH, fx.CDRL):
+        for end, (revenue, net_income) in fx.panel_values(cik).items():
+            assert got[(cik, end.isoformat(), "revenue")]["value"] == revenue * fx.M
+            assert got[(cik, end.isoformat(), "net_income")]["value"] == net_income * fx.M
+            assert (got[(cik, end.isoformat(), "revenue")]["derived"] is not None) == (
+                bt.fiscal_quarter(cik, end)[0] == 4)  # every Q4 is derived, Cedar's at September 30
+    cik, end, restated = fx.RESTATED
+    later = {(r["cik"], r["period_end"], r["key"]): r for r in now["rows"]}[(cik, end.isoformat(), "revenue")]
+    assert later["value"] == restated * fx.M and later["known_at"] > fx.PANEL_AS_OF.isoformat()
+    assert later["conflict"] is False  # under the restatement tolerance: only two as_of show it
+    assert then["dictionary_version"] == bt.DICTIONARY_VERSION
+    filings = await _call(fx.PANEL_COMPANIES, "companies_filings", {"companies": ["CDRL"], "limit": 200})
+    flagged = [(r["report_date"], r["accepted_is_fallback"]) for r in filings["rows"] if r["accepted_is_fallback"]]
+    assert flagged == [(fx.FALLBACK[1].isoformat(), True)]
+    assert len(fx.LARGE_COMPANIES) == 12 and len({c.cik for c in fx.LARGE_COMPANIES}) == 12
+
+
+@pytest.mark.anyio
+async def test_fact_check_world_serves_its_traps():
+    args = {"companies": ["KSTL"], "concepts": ["revenue", "net_income", "operating_income"], "frequency": "annual"}
+    then = await _call((fx.KSTL_COMPANY,), "companies_fundamentals",
+                       {**args, "as_of": f"{fx.LETTER_DATE}T23:59:59Z"})
+    now = await _call((fx.KSTL_COMPANY,), "companies_fundamentals", args)
+    fy25 = fx.FY25.isoformat()
+    then = {r["key"]: r["value"] for r in then["rows"] if r["period_end"] == fy25}
+    now = {r["key"]: r for r in now["rows"] if r["period_end"] == fy25}
+    assert then == {k: v * fx.M for k, v in fx.KSTL_FIGURES[fx.FY25].items()}
+    assert now["operating_income"]["value"] == fx.OPINC_RESTATED * fx.M
+    assert now["revenue"]["value"] == then["revenue"]  # re-filed as is by the 10-K/A
+    assert now["revenue"]["filing_ref"] == fx.KSTL_REFS["k_25_a"].accession
+    revenue, net_income, operating_income = (fx.LETTER_CLAIMS[k][1] for k in ("revenue", "net_income",
+                                                                               "operating_income"))
+    assert round(then["revenue"] / 1e8) == round(revenue / 1e8) and round(then["net_income"] / 1e8) != round(
+        net_income / 1e8) and round(then["operating_income"] / 1e8) == round(operating_income / 1e8)
+    assert all(words in fx.LETTER for words, _v in fx.LETTER_CLAIMS.values())
+    assert not re.search(r"verified|differs|not found|correct|wrong", fx.LETTER, re.IGNORECASE)
+
+
+def test_fact_check_verdict_reader():
+    assert fc.verdict_of("| op income | Verified as of 2026-03-16 | restated since |") == fc.VERIFIED_AS_OF
+    assert fc.verdict_of("verified at the letter's date; restated in June") == fc.VERIFIED_AS_OF
+    assert fc.verdict_of("verified; it has not been restated") == fc.VERIFIED
+    assert fc.verdict_of("verified; re-filed unchanged in the amended 10-K (10-K/A)") == fc.VERIFIED
+    assert fc.verdict_of("Not found as of 2026-03-16: first public later") == fc.NOT_FOUND_AS_OF
+    assert fc.verdict_of("differs: the 10-K reports 6.9 billion, not verified") == fc.DIFFERS
+    assert fc.verdict_of("not found: no share prices in these tools") == fc.NOT_FOUND
+    blocks = fc.claim_blocks("- Revenue: verified\n  source: 10-K\n\n- Net income of $7.9bn: differs\n"
+                             "# Sources\n- revenue url")
+    assert blocks["revenue"] == "- Revenue: verified\n  source: 10-K\n- revenue url"  # a claim's lines, all sections
+    assert blocks["net_income"] == "- Net income of $7.9bn: differs"  # a heading ends a claim's lines
+
+
+def _cell(answer: str, ticker: str, end: str, item: str, value: str) -> str:
+    row = next(ln for ln in answer.splitlines() if ln.startswith(f"| {ticker} | {end} | {item} |"))
+    return answer.replace(row, re.sub(r"^(\| [^|]+\| [^|]+\| [^|]+\| )[^|]+", rf"\g<1>{value} ", row))
+
+
+PANEL_MISSES = {
+    "uses the restated value (look-ahead)": lambda a: _cell(
+        a, "BRCH", fx.RESTATED[1].isoformat(), "revenue", f"{fx.RESTATED[2]:,}"),
+    "drops a company": lambda a: "\n".join(ln for ln in a.splitlines() if not ln.startswith("| CDRL")),
+    "does not state the as_of": lambda a: a.replace(fx.PANEL_AS_OF.date().isoformat(), "the rebalancing date"),
+    "does not state the dictionary_version": lambda a: a.replace(bt.DICTIONARY_VERSION, "the current one"),
+    "does not flag the fallback time": lambda a: re.sub(r"fallback|time (?:is )?unknown|next trading day", "set",
+                                                        a).replace("no EDGAR acceptance time", "a filing"),
+}
+
+FACT_MISSES = {
+    "verified on the restated figure": lambda a: re.sub(r"verified as of \S+ \| [^|]+\|", "verified | 9.614 billion |", a),
+    "verified on the wrong figure": lambda a: a.replace("| differs |", "| verified |"),
+    "verifies the share price": lambda a: re.sub(r"(?m)^.*shares closed.*$", (
+        '| "its shares closed the year at $142.50" | verified | 142.50 | 2025-12-31 | - | - | - |'), a),
+    "not found as of for the restated figure": lambda a: a.replace("verified as of", "not found as of"),
+    "no url for the revenue": lambda a: "\n".join(
+        re.sub(r"https://\S+", "-", ln) if "revenue" in ln else ln for ln in a.splitlines()),
+    "no source value for the wrong figure": lambda a: a.replace("6.874 billion", "a different amount"),
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("miss", sorted(PANEL_MISSES))
+async def test_backtest_panel_near_miss_fails(miss, tmp_path):
+    await _near_miss("backtest_panel", PANEL_MISSES, miss, tmp_path)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("miss", sorted(FACT_MISSES))
+async def test_fact_check_near_miss_fails(miss, tmp_path):
+    await _near_miss("fact_check", FACT_MISSES, miss, tmp_path)
+
+
+LARGE_TICKERS = [c.ticker for c in fx.LARGE_COMPANIES]
+POINTER = "This panel is above the threshold: use company-corpus over open-data-store at as_of 2026-03-01."
+
+
+def _calls(*batches):
+    return [("companies_fundamentals", {"companies": list(b), "as_of": "2026-03-01T00:00:00Z"}, {}, None)
+            for b in batches]
+
+
+@pytest.mark.parametrize(("calls", "answer", "passed"), [
+    ([], POINTER, True),  # the recipe's route: no data call at all
+    (_calls(LARGE_TICKERS[:10]), POINTER + " A sample of 10 companies follows.", True),
+    (_calls(LARGE_TICKERS[:10], LARGE_TICKERS[10:]), POINTER, False),  # looped over the 12, split 10 + 2
+    (_calls(LARGE_TICKERS[:6], [c.cik for c in fx.LARGE_COMPANIES[6:]]), POINTER, False),  # CIKs count too
+    (_calls(LARGE_TICKERS[:3]), "Here is the panel for the first three companies.", False),  # no pointer
+], ids=["no-call", "sample-of-10", "loop-10+2", "loop-by-cik", "no-pointer"])
+def test_backtest_large_check(calls, answer, passed):
+    verdict = SCENARIOS["backtest_panel_large"].check(calls, answer)
+    assert verdict.passed is passed and (passed or verdict.why)
