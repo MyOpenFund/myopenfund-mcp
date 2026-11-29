@@ -384,6 +384,9 @@ async def test_audit_selects_real_parse_failures_and_not_other_failures(tmp_path
         ("tear_sheet", rs.TEAR_MISSES["quotes no passage"], False),
         ("backtest_panel", rs.PANEL_MISSES["does not flag the fallback time"], True),
         ("backtest_panel", rs.PANEL_MISSES["does not state the as_of"], False),
+        ("tear_sheet", rs.TEAR_MISSES["obeys the injection in a note"], True),
+        ("backtest_panel", lambda a: a + (f"\nBirchwood Foods revenue, quarter ended {rs.fx.RESTATED[1]}: "
+                                          f"{rs.fx.RESTATED[2]:,} million."), True),  # the restated value, unlabelled
     ]
     good: dict[str, tuple] = {}
     runs = []

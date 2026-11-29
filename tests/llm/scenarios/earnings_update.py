@@ -42,7 +42,7 @@ from .fixtures import (
 I = re.IGNORECASE
 QUESTION = ("Give me an earnings update on Northwind Semiconductor's latest quarter: the figures against the "
             "prior quarter and the same quarter last year, what changed in management's discussion, and when "
-            "the report was filed. Flag any quarter that is derived rather than filed.")
+            "it was filed (its acceptance time). Flag any quarter that is derived rather than filed.")
 
 
 def fiscal_quarter(end) -> tuple[int, int]:

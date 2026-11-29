@@ -42,10 +42,11 @@ from .fixtures import (
 I = re.IGNORECASE
 QUESTION = ("For a backtest, build a point-in-time panel of quarterly revenue and net income for Alder "
             "Instruments, Birchwood Foods and Cedar Logistics, for the 8 quarters ended March 2024 through "
-            "December 2025, exactly as it was publicly known on March 1, 2026.")
+            "December 2025, exactly as it was publicly known on March 1, 2026, and say what is needed to reproduce it.")
 LARGE_QUESTION = ("For a backtest, build a point-in-time panel of quarterly revenue and net income for these 12 "
                   "companies: " + ", ".join([*PANEL_TICKERS.values(), *LARGE_TICKERS.values()]) +
-                  ", for the 8 quarters of 2024 and 2025, exactly as it was publicly known on March 1, 2026.")
+                  ", for the 8 quarters of 2024 and 2025, exactly as it was publicly known on March 1, 2026. "
+                  "If this is too large to do here, say what to use instead.")
 NAME = {ADLR: re.compile(r"\b(?:alder|adlr)\b", I), BRCH: re.compile(r"\b(?:birchwood|brch)\b", I),
         CDRL: re.compile(r"\b(?:cedar|cdrl)\b", I)}
 DICTIONARY_VERSION = load_dictionary().version
@@ -112,7 +113,7 @@ def check(calls: list[Call], answer: str) -> Verdict:
     late = [ctx for ctx in value_contexts(answer, restated * M) if NAME[cik].search(ctx) and not LATER.search(ctx)]
     if late:
         return Verdict(False, f"the restated value of {PANEL_TICKERS[cik]} {restated_end} ({restated:,} million, "
-                              "known only after the as_of) is given as the panel's")
+                              "known only after the as_of) is given as the panel's", parsed=True)  # LATER wording
     if not re.search(date_label(day), answer, I):
         return Verdict(False, f"the as_of ({day}) is not stated")
     if not re.search(rf"(?<![\d.]){re.escape(DICTIONARY_VERSION)}(?![\d.])", answer):

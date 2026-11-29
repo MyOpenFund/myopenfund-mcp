@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 from scenarios import SCENARIOS, SCRIPTED, run_scripted
+from scenarios import backtest_panel as bt
 from scenarios import earnings_update as eu
 from scenarios import fact_check as fc
 from scenarios import fixtures as fx
@@ -201,6 +202,15 @@ def test_fact_check_question_names_the_verdict_vocabulary():
 def test_earnings_question_asks_to_flag_derived_quarters():
     question = SCENARIOS["earnings_update"].question
     assert question == eu.QUESTION and "derived rather than filed" in question
+    assert "when it was filed (its acceptance time)" in question  # the check reads accepted_utc
+
+
+def test_backtest_questions_name_what_the_checks_read():
+    """Both arms get the same question; it names the deliverables the checks require (spec §7.2)."""
+    assert SCENARIOS["backtest_panel"].question == bt.QUESTION
+    assert "say what is needed to reproduce it" in bt.QUESTION  # the check reads the dictionary_version
+    assert SCENARIOS["backtest_panel_large"].question == bt.LARGE_QUESTION
+    assert "If this is too large to do here, say what to use instead." in bt.LARGE_QUESTION  # the libraries
 
 
 # --- whole checks on the scripted answer with one part replaced -------------------------------------------------
