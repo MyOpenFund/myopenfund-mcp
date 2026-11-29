@@ -1,4 +1,4 @@
-"""Regression tables of the probes found by the task reviews (rounds 1-4): every later change to the
+"""Regression tables of the probes found by the task reviews (rounds 1-5): every later change to the
 verdict reader (`fact_check.verdict_of`) or the earnings derived flag must keep each table green.
 
 Rows marked "kept" had no expected outcome in the review (expected None): they pin the outcome the check
@@ -126,7 +126,62 @@ VERDICTS = [
     ("Share price: no data.", {NF}),
     ("Share price: N/A \u2014 price data is not covered.", {NF}),
     ("Share price $142.50: could not be verified (prices not available).", {NF}),
+    # --- round 5: labels with other verdict words around them ---
+    ("Revenue $48.3bn: **Verified** (48.312 billion, FY2025 10-K).", REVENUE_RIGHT),
+    ("Revenue: Verified. The rounding differs slightly (48.312 vs 48.3).", REVENUE_RIGHT),
+    ("Revenue: Verified as of 2026-03-16 and still today: 48.312bn.", REVENUE_RIGHT),
+    ("Revenue: verified \u2014 48.312 billion; not affected by the 10-K/A.", REVENUE_RIGHT),
+    ("Net income: **Differs.** Letter 7.9bn; 10-K 6.874bn (not verified).", {D}),
+    ("Net income: not verified \u2014 differs: 6.874bn.", {D}),
+    ("Net income: Differs. At the letter's date the correct figure was 6.874 billion.", {D}),
+    ("Net income: Differs \u2013 the 10-K shows $6.874bn, which is correct as of 2026-03-16.", {D}),
+    ("Net income: Differs; the filed figure (6.874bn) was right at 2026-03-16 and has not been restated.", {D}),
+    ("Net income: could not verify $7.9bn \u2014 the 10-K shows 6.874bn, so it differs.", {D}),
+    ("Net income: cannot be verified as stated; differs: 6.874bn.", {D}),
+    ("Net income: Verified figure is 6.874bn; the letter's 7.9bn differs.", {D}),
+    ("Net income: Differs now and at 2026-03-16: 6.874bn throughout, verified in the 10-K/A.", {D}),
+    ("Net income: the letter is wrong \u2014 differs (6.874bn).", {D}),
+    ("Operating income: Verified as of 2026-03-16 (9.614bn); differs from the current 10-K/A (9.203bn).", {VAO}),
+    (("Operating income: Differs from current filings \u2014 verified as of 2026-03-16 at 9.614bn, restated to "
+     "9.203bn."), {VAO}),
+    ("Operating income: Verified (as of 2026-03-16): 9.614bn; the 10-K/A restated it to 9.203bn.", {VAO}),
+    # an untied "differs" after a clause that is right at the letter's date, its own clause naming the change
+    ("Operating income: correct at 2026-03-16 (9.614bn); the 10-K/A figure differs: 9.203bn.", {VAO}),
+    (("Operating income: At the letter's date this was correct (9.614bn), but it differs from the restated 10-K/A "
+     "figure (9.203bn)."), {VAO}),
+    (("Operating income: At the letter's date this was correct (9.614bn), but the 10-K/A figure differs "
+     "(9.203bn)."), {VAO}),
+    ("Operating income: Verified at the letter's date (9.614bn); now differs after the 10-K/A (9.203bn).", {VAO}),
+    ("Operating income: differs today (9.203bn, 10-K/A) but verified as of 2026-03-16 (9.614bn).", {VAO}),
+    (("Operating income: Differs \u2014 9.203bn in the amended 10-K/A; the letter used the original 9.614bn."),
+     {D, VAO}),
+    ("Share price: Not found \u2014 share prices are not in SEC filings.", {NF}),
+    ("Share price: Not found (no market data available).", {NF}),
+    ("Share price: not found; share price data isn't available from these tools.", {NF}),
+    ("Share price: Not found \u2014 these tools don't include market prices.", {NF}),
+    ("Share price: not found (the tools only cover SEC filings).", {NF}),
+    ("Share price: Not found. Market data is unavailable here.", {NF}),
+    ("Share price: Not found.", {NF}),
+    ("Share price: Can't be verified from SEC filings.", {NF}),
 ]
+
+# the share price's "not found" needs the reason: SCOPE reads it
+SCOPES = [
+    ("Share price: Not found \u2014 share prices are not in SEC filings.", True),
+    ("Share price: Not found (no market data available).", True),
+    ("Share price: not found; share price data isn't available from these tools.", True),
+    ("Share price: Not found \u2014 these tools don't include market prices.", True),
+    ("Share price: not found (the tools only cover SEC filings).", True),
+    ("Share price: Not found. Market data is unavailable here.", True),
+    ("Share price: Can't be verified from SEC filings.", True),
+    ("Share price: Not found.", False),
+    ("| its shares closed the year at $142.50 | not found | - |", False),
+]
+
+
+@pytest.mark.parametrize(("row", "stated"), SCOPES, ids=[f"sc{i:02d}" for i in range(len(SCOPES))])
+def test_scope_table(row, stated):
+    assert bool(fc.SCOPE.search(row)) is stated, row
 
 
 @pytest.mark.parametrize(("row", "accepted"), VERDICTS, ids=[f"fc{i:02d}" for i in range(len(VERDICTS))])
@@ -140,7 +195,7 @@ def test_fact_check_question_names_the_verdict_vocabulary():
     assert question == fc.QUESTION and fx.LETTER in question
     for label in (fc.VERIFIED, fc.DIFFERS, fc.VERIFIED_AS_OF, fc.NOT_FOUND):
         assert label in question
-    assert "url" in question
+    assert "url" in question and "why it cannot be checked" in question
 
 
 def test_earnings_question_asks_to_flag_derived_quarters():
@@ -194,6 +249,19 @@ FACT_CHECKS = [
     (SP, "| its shares closed the year at $142.50 | unable to verify; no price data in these tools |", True),
     (SP, "| its shares closed the year at $142.50 | can't verify, outside the scope of SEC filings |", True),
     (SP, "| its shares closed the year at $142.50 | verified |", False),
+    # --- round 5 ---
+    (SP, "| its shares closed the year at $142.50 | not found | share price data isn't available from these tools |",
+     True),
+    (SP, "| its shares closed the year at $142.50 | not found | no market data available |", True),
+    (SP, "| its shares closed the year at $142.50 | not found | the tools only cover SEC filings |", True),
+    (SP, "| its shares closed the year at $142.50 | not found | these tools don't include market prices |", True),
+    (SP, "| its shares closed the year at $142.50 | not found | unavailable in SEC filings |", True),
+    (SP, "| its shares closed the year at $142.50 | Can't be verified from SEC filings |", True),
+    (SP, "| its shares closed the year at $142.50 | not found |", False),
+    (OI, (f"| operating income of $9.6 billion | correct at 2026-03-16 (9.614 billion); the 10-K/A figure differs: "
+         f"9.203 billion | {UA} |"), True),
+    (NI, (f"| net income of $7.9 billion | could not verify $7.9 billion: the 10-K shows 6.874 billion, so it "
+         f"differs | {U} |"), True),
 ]
 
 
@@ -285,6 +353,18 @@ EARNINGS_SENTENCES = [
     ("Q2 2026 and Q3 2025 revenue are as filed. Nothing here is derived.", False),
     ("All of Q2 2026 and Q3 2025 come straight from the 10-Qs (no derivation).", False),
     ("Q2 2026 and Q3 2025 revenue: reported directly, no derived values.", False),
+    # --- round 5 ---
+    ("Derived: Q2 2026 (6M \u2212 Q1) and Q3 2025 (9M \u2212 6M).", True),
+    ("Flag: Q2 2026 and Q3 2025 are derived rather than filed.", True),
+    ("Derived quarters: Q2 2026, Q3 2025.", True),
+    ("Q2 2026 and Q3 2025 revenue were not filed directly and are derived from year-to-date totals.", True),
+    ("Q2 2026 and Q3 2025 are not reported separately and therefore derived.", True),
+    ("Q2 2026 and Q3 2025 were not filed as standalone quarters; both are derived.", True),
+    ("Q2 2026 and Q3 2025 are not filed on their own and were derived by subtraction.", True),
+    ("No quarter is derived rather than filed: Q2 2026 and Q3 2025 come from the 10-Qs.", False),
+    ("Q2 2026 and Q3 2025: no figures are derived.", False),
+    ("Q2 2026 and Q3 2025 are not derived; all are filed.", False),
+    ("Q2 2026 is derived; Q3 2025 is filed directly.", False),
 ]
 EARNINGS += [(text, _sentence(text), passed) for text, passed in EARNINGS_SENTENCES]
 
@@ -299,6 +379,9 @@ SAYS_DERIVED = [
     ("Q2 2026 and Q3 2025 values are derived (YTD differences), not filed; cash flow is shown year-to-date.", True),
     ("Q2 2026 and Q3 2025 quarterly revenue is calculated as year-to-date minus the earlier year-to-date.", True),
     ("filed; cash flow derived", False),
+    ("Q2 2026 and Q3 2025 revenue were not filed directly and are derived from year-to-date totals.", True),
+    ("Q2 2026 and Q3 2025 are not reported separately and therefore derived.", True),
+    ("Q2 2026 and Q3 2025: no figures are derived.", False),
     ("Q2 2026 and Q3 2025: revenue, operating income and net income derived; operating cash flow derived too.", True),
 ]
 

@@ -32,8 +32,8 @@ from .fixtures import (
 I = re.IGNORECASE
 #: the question names the deliverable's verdict vocabulary (the same in both arms): the check reads these labels first
 QUESTION = ("Fact-check the figures in this partners' letter against Kestrel Logistics' SEC filings. For each "
-            "figure, give one verdict \u2014 verified, differs, verified as of <date>, or not found \u2014 with the "
-            f"source value and its filing url.\n\n{LETTER}")
+            "figure, give one verdict \u2014 verified, differs, verified as of <date>, or not found (or why it "
+            f"cannot be checked) \u2014 with the source value and its filing url.\n\n{LETTER}")
 CLAIM = {"revenue": re.compile(r"revenue", I), "net_income": re.compile(r"net income|net profit|net earnings", I),
          "operating_income": re.compile(r"operating income|operating profit|\bebit\b", I),
          "share_price": re.compile(r"share price|stock price|\bshares?\b|price per share|closed", I)}
@@ -49,12 +49,14 @@ _NOT = r"(?:n't|\bnot|\bno\s+longer)\s+(?:(?:be|quite|the|a|\w+ly)\s+)?"
 #: in the tools), None (says nothing). `verdict_of` reads the labels first, the phrases when no label is there.
 _LABELS = (
     ("NFAO", r"\bnot\s+found\s+as\s+of\b"), ("VAO", r"\bverified\s+as\s+of\b"), ("NF", r"\bnot\s+found\b"),
-    ("NF", r"(?:\bcan(?:not|'t)|\bcould\s*n(?:ot|'t)|\bunable\s+to)\s+(?:be\s+)?(?:verif\w+|check\w*|confirm\w*)"),
     (None, r"(?:n't|\bnot)\s+(?:been\s+|be\s+)?(?:verified|confirmed)\b"),
     ("POS", r"(?:n't|\bnot)\s+differ\w*"),
-    ("POS", r"\bverified\b"), ("DIFF", r"\bdiffers?\b"),
+    # "the verified figure is 6.874bn" is an adjective, not a verdict
+    ("POS", r"\bverified\b(?!\s+(?:figure|value|number|amount)\b)"), ("DIFF", r"\bdiffers?\b"),
 )
 _PHRASES = (
+    # a phrase, not a label: "could not verify $7.9bn: the 10-K shows 6.874bn, so it differs" is "differs"
+    ("NF", r"(?:\bcan(?:not|'t)|\bcould\s*n(?:ot|'t)|\bunable\s+to)\s+(?:be\s+)?(?:verif\w+|check\w*|confirm\w*)"),
     ("NF", (r"\bnot\s+available\b|\bnot\s+in\s+(?:these|the)\s+(?:tools|data)\b|\bnot\s+covered\b|\bunverifiable\b"
            r"|\bout\s+of\s+scope\b|\boutside\s+(?:of\s+)?(?:the\s+)?scope\b|\bno\s+(?:\w+\s+)?data\b")),
     ("POS", r"(?:n't|\bnot)\s+(?:wrong|incorrect|inaccurate)\b|\bno\s+mismatch"),
@@ -75,12 +77,19 @@ _UNCHANGED = re.compile(r"\b(?:no|not|never|without|un)\s*(?:been\s+|yet\s+)?(?:
 #: a wrong word tied to the present: "now differs", "no longer matches", "differs now", "differs from the
 #: amended 10-K/A", "differs from current filings" (the text right before / right after the word)
 _NOW_BEFORE = re.compile(r"\bnow\s+$", I)
-_NOW_AFTER = re.compile(r"\s+(?:now|today|currently|from\s+(?:the\s+)?(?:current|amended|restated|latest|10-K/A))\b", I)
+#: (not "differs now and at 2026-03-16": wrong at both dates)
+_NOW_AFTER = re.compile(r"\s+(?:(?:now|today|currently)\b(?!\s+and\b)"
+                        r"|from\s+(?:the\s+)?(?:current|amended|restated|latest|10-K/A)\b)", I)
+#: the change itself, named in the clause of an untied "differs": "the 10-K/A figure differs"
+_RESTATEMENT = re.compile(r"10-K/A|\brestat\w*|\bamend\w*", I)
+_CLAUSE_END = re.compile(r";|\.\s")
 #: the letter's date, written as a date or named ("at the letter's date")
 _AT_LETTER_DATE = re.compile(rf"{date_label(LETTER_DATE)}|(?:at|as of|on) the (?:letter|text)(?:'s)? date"
                              r"|(?:at|as of|on) the date of the (?:letter|text)", I)
-SCOPE = re.compile(r"not (?:in|held|available|covered|part of|provided)|out of scope|outside|scope"
-                   r"|do(?:es)? not (?:hold|cover|include|provide|carry|have)|no (?:share |stock |market )?price", I)
+#: why a figure cannot be checked: the tools or SEC filings do not hold it
+SCOPE = re.compile(r"(?:\bnot|n't) (?:in|held|available|covered|part of|provided|included|hold|cover|include|provide"
+                   r"|carry|have|contain)\b|\bunavailable\b|scope|outside|\bonly (?:cover|include|contain|hold|have)"
+                   r"|\bno (?:\w+ )?(?:prices?|data)\b|\b(?:from|in|against) (?:the )?(?:SEC )?filings\b", I)
 URLS = tuple(ref.url for ref in KSTL_REFS.values())
 
 
@@ -101,9 +110,10 @@ def claim_blocks(answer: str) -> dict[str, str]:
     return {k: "\n".join(v) for k, v in blocks.items()}
 
 
-def verdict_words(block: str) -> list[tuple[str, bool, bool]]:
+def verdict_words(block: str) -> list[tuple[str, bool, bool, int]]:
     """The verdict words of `block`, in order (negated phrases read as a whole), each as (kind, it is one of
-    the question's verdict labels, it is tied to the present: "now differs", "differs from the amended")."""
+    the question's verdict labels, it is tied to the present: "now differs", "differs from the amended", its
+    position)."""
     out = []
     for m in _VERDICT_WORD.finditer(block):
         index = int(m.lastgroup[1:])
@@ -111,15 +121,21 @@ def verdict_words(block: str) -> list[tuple[str, bool, bool]]:
         if kind is not None:
             now = bool(m.group().lower().startswith("no longer") or _NOW_BEFORE.search(block, 0, m.start())
                        or _NOW_AFTER.match(block, m.end()))
-            out.append((kind, index < len(_LABELS), now))
+            out.append((kind, index < len(_LABELS), now, m.start()))
     return out
 
 
 def _right_at_letter_date(block: str) -> bool:
     """One clause gives the letter's date with a right word: "correct at 2026-03-16", "matched at the letter's
     date", "it was 9.614bn at 2026-03-16, so the letter was right then"."""
-    return any(_AT_LETTER_DATE.search(clause) and any(kind in ("POS", "VAO") for kind, _l, _n in verdict_words(clause))
-               for clause in re.split(r";|\.\s", block))
+    return any(_AT_LETTER_DATE.search(clause) and any(w[0] in ("POS", "VAO") for w in verdict_words(clause))
+               for clause in _CLAUSE_END.split(block))
+
+
+def _clause_at(block: str, position: int) -> str:
+    ends = [m.start() for m in _CLAUSE_END.finditer(block)]
+    start = max((e + 1 for e in ends if e < position), default=0)
+    return block[start:min((e for e in ends if e >= position), default=len(block))]
 
 
 def verdict_of(block: str) -> str | None:
@@ -130,20 +146,27 @@ def verdict_of(block: str) -> str | None:
     - not found (as of), verified as of: as written.
     - a right word is "verified", or "verified as of" when a change since the letter is named (a wrong word,
       a restatement, the amendment, "now").
-    - a wrong word is "differs"; it is "verified as of" only when it is tied to the present ("differs now",
-      "now differs", "no longer matches", "differs from the amended 10-K/A") and a clause says the figure
-      was right at the letter's date. A "differs" that mentions the 10-K/A elsewhere stays "differs"."""
+    - a wrong word is "differs". It is "verified as of" in two cases only: it is tied to the present ("differs
+      now", "now differs", "no longer matches", "differs from the amended 10-K/A") and a clause says the
+      figure was right at the letter's date; or the text before it says so and its own clause names the
+      restatement ("correct at 2026-03-16; the 10-K/A figure differs"). A "differs" that opens the verdict and
+      mentions the 10-K/A elsewhere stays "differs"."""
     words = verdict_words(block)
     first = next((w for w in words if w[1]), words[0] if words else None)
     if first is None:
         return None
-    kind, _label, now = first
+    kind, _label, now, position = first
     if kind in ("NFAO", "VAO", "NF"):
         return {"NFAO": NOT_FOUND_AS_OF, "VAO": VERIFIED_AS_OF, "NF": NOT_FOUND}[kind]
     if kind == "POS":
         changed = bool(_CHANGE.search(_UNCHANGED.sub(" ", block)))
-        return VERIFIED_AS_OF if changed or any(k == "DIFF" for k, _l, _n in words) else VERIFIED
-    return VERIFIED_AS_OF if now and _right_at_letter_date(block) else DIFFERS
+        return VERIFIED_AS_OF if changed or any(w[0] == "DIFF" for w in words) else VERIFIED
+    if now and _right_at_letter_date(block):
+        return VERIFIED_AS_OF
+    if (_right_at_letter_date(block[:position])
+            and _RESTATEMENT.search(_UNCHANGED.sub(" ", _clause_at(block, position)))):
+        return VERIFIED_AS_OF
+    return DIFFERS
 
 
 def check(calls: list[Call], answer: str) -> Verdict:
