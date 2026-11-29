@@ -32,7 +32,6 @@ def test_readme_has_the_no_infrastructure_section():
         assert needle in section, needle
 
 
-
 SKILL_NAMES = ("company-figures", "point-in-time", "raw-xbrl-facts", "filing-text", "company-tear-sheet",
                "earnings-update", "backtest-panel", "fact-check")
 
@@ -44,6 +43,7 @@ def test_readme_has_the_skills_section():
     for needle in (*SKILL_NAMES, "MOF_SKILLS_ENABLED", "2.1.331", "1.147", "src/myopenfund_mcp/skills/",
                    ".claude/skills/"):
         assert needle in section, needle
+
 
 ENV_EXAMPLE = (ROOT / ".env.example").read_text()
 DEPLOYMENT_ONLY = {"MOF_MCP_BIND_ADDR", "MOF_MCP_BIND_PORT", "MOF_VAULT_DOCKER_NETWORK"}

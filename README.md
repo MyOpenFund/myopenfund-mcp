@@ -960,22 +960,25 @@ skills with the digest of each `SKILL.md`. `MOF_SKILLS_ENABLED=false` serves non
 sessions only (not `claude -p`, cloud sessions or the Agent SDK; Anthropic models only), as
 `/<server>:<skill>`; claude.ai and Claude Desktop connectors (a remote connector, so the HTTP deployment);
 VS Code 1.147 or later (Copilot chat; some setups need `chat.agentHost.mcpSkills.enabled`). Some other clients
-(fast-agent, MCPJam, mcpc, MCP Inspector 2.6 or later) load them in beta; clients driving local models
-(Ollama-based, LM Studio) do not yet.
+(fast-agent, MCPJam, mcpc, MCP Inspector 2.6 or later) load them in beta; for clients driving local models
+(Ollama-based, LM Studio) we found no support (November 2026).
 
-**Approval.** Clients ask you to approve a skill before using it, per version: when a `SKILL.md` changes
-(a new digest in `server_info`), the client asks again.
+**Approval.** Claude Code asks you to approve each version of a skill before using it; other clients may.
+A new version is a new digest of its `SKILL.md` in `server_info`: a skill's `metadata.version` is the
+release in which it last changed, so a release that leaves a skill alone does not ask for approval again.
 
 **Other tools.** The skills are plain folders: copy them into any tool that reads Agent Skills, e.g. a
 project's Claude Code skills folder:
 
 ```bash
 mkdir -p .claude/skills
-root="$(python -c 'import myopenfund_mcp.skills as s; print(s.SKILLS_ROOT)')"
+root="$(uvx --from myopenfund-mcp python -c 'import myopenfund_mcp.skills as s; print(s.SKILLS_ROOT)')"
 for skill in "$root"/*/SKILL.md; do cp -R "$(dirname "$skill")" .claude/skills/; done
 ```
 
-From a clone, the source is `src/myopenfund_mcp/skills/*`. A copied skill still needs this server's tools.
+Installed with pip in a virtual environment, run `python -c ...` from that environment instead of
+`uvx --from myopenfund-mcp python -c ...`. From a clone, the skill folders are `src/myopenfund_mcp/skills/*/`.
+A copied skill still needs this server's tools.
 
 ## Errors
 
