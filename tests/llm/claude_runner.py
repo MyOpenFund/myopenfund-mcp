@@ -10,7 +10,8 @@ with arm and off in the without arm, and send the scenario's question as is:
     claude -p <question> --model <haiku|sonnet|opus> --output-format stream-json --verbose
         --strict-mcp-config --mcp-config workdir/.mcp.json --setting-sources project
         --tools Skill --allowedTools "mcp__myopenfund Skill" --settings <ISOLATION_SETTINGS>
-        --no-session-persistence                                     (cwd = workdir, env + ISOLATION_ENV)
+        --no-session-persistence --max-turns <limit + margin> [--max-budget-usd <usd>]
+                                                        (cwd = workdir, child_env(): the parent env stripped)
 
 Isolation (Claude Code 2.1.332; review focus 5): the model sees the fake server's tools and the copied skills,
 nothing else.
@@ -23,28 +24,46 @@ nothing else.
   `enabledPlugins` turns off the built-in plugins (`BUILTIN_PLUGINS`, `<name>@builtin`), which also bring
   skills; `autoMemoryEnabled` off.
 - `ISOLATION_ENV`: no CLAUDE.md (the user's global one would add instructions) and no auto-memory.
+- `child_env`: the bench may itself run inside a Claude Code session, whose variables would reach the nested
+  CLI: `CLAUDECODE`, every `CLAUDE_CODE_*` and `CLAUDE_PROJECT_*` key are dropped (then `ISOLATION_ENV` is
+  set), and `ANTHROPIC_API_KEY` too unless `allow_api_key` (the bench's `--allow-api-key`): the runs bill the
+  logged-in subscription, not a key left in the shell. The init event's `apiKeySource` is recorded.
 - `--tools Skill`: the only built-in tool is `Skill` (no Bash, Read, Web or Agent tool to answer outside the
   server); `--allowedTools "mcp__myopenfund Skill"` lets them run without a permission prompt (`-p` denies an
   unapproved tool).
 - `--no-session-persistence`: nothing written to the session history.
+- `--max-turns` (accepted by 2.1.332 though `claude --help` does not list it; the stream's result then has
+  subtype `error_max_turns`) = the round limit + `max_turns_margin` (`MAX_TURNS_MARGIN`, the bench's
+  `--max-turns-margin`), or an explicit `max_turns` (the trigger eval's small cap): a cost cap, not the round
+  rule. The margin covers what Claude Code counts as turns besides data rounds: the final answer and each
+  skill load (its `Skill` call and the injected skill text). `--max-budget-usd` (listed by `--help`) only when
+  `max_budget_usd` is given: a run that hits it is not scored (`error_max_budget_usd`).
 The lists above are what 2.1.332 ships; another release may bring others. So the runner does not trust the
 flags: it reads the stream's `init` event and raises `IsolationError` (the run is not scored) when any skill
 outside the copied set, any plugin, any MCP server other than the fake one, or any tool other than `Skill` and
-the fake server's tools is visible, or when a copied skill is not listed (a with arm must see its skills). Built-in slash commands (`clear`, `compact`...) are not skills and are not
-checked; the model cannot invoke them.
+the fake server's tools is visible, when a copied skill is not listed (a with arm must see its skills), or when
+the init event does not list its skills, plugins, tools and MCP servers. It checks whenever an init event
+came, even when the CLI then exits non-zero. Built-in slash commands (`clear`, `compact`...) are not skills and
+are not checked; the model cannot invoke them.
 
 Mapping the stream to a `RunResult` (the same fields `harness.run_ollama` fills):
 - `rounds`: assistant messages (by message id: one message comes as several events) holding at least one
   tool call, `Skill` included, as the Ollama harness counts `load_skill`; not the stream's `num_turns`, which
-  counts the skill's injected text as a turn. Claude Code 2.1.332 has no documented turn limit for `-p`, so
-  the round limit (`harness.max_rounds`) is applied after the fact: a run with more tool rounds fails "out of
-  rounds" with no answer and keeps the calls of its first `limit` rounds, as an Ollama run cut at the limit.
+  counts the skill's injected text as a turn. `skill_rounds`: those whose every call is `Skill`; they do not
+  count toward the round limit (harness.RunResult). The round limit (`harness.max_rounds`) is applied after
+  the fact on data rounds (rounds - skill rounds): a run with more fails "out of rounds" with no answer and
+  keeps the calls of its first `limit` data rounds, as an Ollama run cut at the limit; `rounds` then counts
+  the skill rounds plus `limit`. A run stopped by `--max-turns` (`error_max_turns`) fails "out of rounds" the
+  same way, scored, not a harness error.
 - `calls`: each `mcp__myopenfund__<tool>` call as (tool, arguments, structured content when the result has it
   or the result text, the result text when it is an error or None), in order.
 - `skills_loaded`: each skill name passed to the `Skill` tool that the tool answered without error.
 - `answer`: the final `result` event's text.
-- a CLI that cannot start, exits non-zero, times out (`TIMEOUT_S`), prints no `init` or no successful `result`
-  event, or whose fake server did not connect: `error` set, failed verdict, empty answer.
+- a CLI that cannot start, exits non-zero (but on `error_max_turns`), times out (`TIMEOUT_S`), prints no
+  `init` or no successful `result` event, or whose fake server did not connect: `error` set, failed verdict,
+  empty answer.
+- metadata: `skill_digest` (the scenario skill's SKILL.md), and from the init event `claude_code_version`,
+  `model` (as `resolved_model`) and `apiKeySource` (as `api_key_source`).
 
 Runs are not seeded: Claude Code exposes no sampling seed, each run is an independent draw; `run` is recorded.
 """
@@ -55,11 +74,12 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from harness import Arm, RunResult, max_rounds  # sibling module: pytest puts this directory on sys.path
+# sibling module: pytest puts this directory on sys.path
+from harness import Arm, RunResult, max_rounds, skill_digest
 from scenarios import Call, Scenario, Verdict
 
 from myopenfund_mcp.skills import SKILLS_ROOT
@@ -69,6 +89,9 @@ MODELS = ("haiku", "sonnet", "opus")  # Claude Code model aliases
 SERVER = "myopenfund"  # the fake server's name in .mcp.json: its tools are mcp__myopenfund__<tool>
 SKILL_TOOL = "Skill"
 TIMEOUT_S = 900  # a recipe takes up to 16 tool rounds; a hung CLI must not hold the bench
+#: --max-turns = round limit + this: the final answer, two or so skill loads (2 turns each), one spare.
+MAX_TURNS_MARGIN = 6
+MAX_TURNS_SUBTYPE = "error_max_turns"
 FAKE_SERVER = Path(__file__).resolve().with_name("fake_server.py")
 
 #: Built-in plugins of Claude Code 2.1.332 (each brings skills or hooks): turned off.
@@ -83,6 +106,10 @@ ISOLATION_SETTINGS = {
     "autoMemoryEnabled": False,
 }
 ISOLATION_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+#: A parent Claude Code session's variables, dropped from the nested CLI's env (child_env).
+PARENT_ENV_KEYS = ("CLAUDECODE",)
+PARENT_ENV_PREFIXES = ("CLAUDE_CODE_", "CLAUDE_PROJECT_")
+API_KEY_ENV = "ANTHROPIC_API_KEY"
 
 #: Runs the CLI: (cmd, cwd=, env=, timeout=) -> CompletedProcess with text stdout and stderr.
 Execute = Callable[..., subprocess.CompletedProcess]
@@ -92,14 +119,29 @@ class IsolationError(RuntimeError):
     """The Claude Code session saw something besides the copied skills and the fake server: not scored."""
 
 
+def child_env(environ: Mapping[str, str], *, allow_api_key: bool = False) -> dict[str, str]:
+    """`environ` without a parent Claude Code session's variables (and the API key unless allowed), plus
+    ISOLATION_ENV."""
+    env = {k: v for k, v in environ.items()
+           if k not in PARENT_ENV_KEYS and not k.startswith(PARENT_ENV_PREFIXES) and (allow_api_key or k != API_KEY_ENV)}
+    return {**env, **ISOLATION_ENV}
+
+
 @dataclass
 class ParsedStream:
     init: dict | None = None
     rounds: int = 0
+    skill_rounds: int = 0  # rounds whose every tool call is Skill
     call_rounds: list[tuple[str, dict, object, str | None, int]] = field(default_factory=list)  # Call + round
+    data_round: dict[int, int] = field(default_factory=dict)  # round -> its data round (skill rounds left out)
     skills_loaded: list[str] = field(default_factory=list)
     answer: str = ""
     error: str | None = None
+    subtype: str | None = None  # the result event's subtype
+
+    @property
+    def data_rounds(self) -> int:
+        return self.rounds - self.skill_rounds
 
     @property
     def calls(self) -> list[Call]:
@@ -120,6 +162,7 @@ def parse_stream(lines: Iterable[str]) -> ParsedStream:
     prefix = f"mcp__{SERVER}__"
     pending: dict[str, tuple[str, dict, int]] = {}  # tool_use id -> (name, input, round)
     tool_rounds: dict[str, int] = {}  # assistant message id -> its round number
+    round_tools: dict[int, set[str]] = {}  # round number -> the tools it called
     done: list[tuple[str, tuple[str, dict, int], dict, dict | None]] = []  # results in stream order
     result: dict | None = None
     try:
@@ -139,6 +182,7 @@ def parse_stream(lines: Iterable[str]) -> ParsedStream:
                     if mid not in tool_rounds:
                         tool_rounds[mid] = len(tool_rounds) + 1
                     pending[block["id"]] = (block["name"], block.get("input") or {}, tool_rounds[mid])
+                    round_tools.setdefault(tool_rounds[mid], set()).add(block["name"])
             elif kind == "user":
                 content = (event.get("message") or {}).get("content")
                 for block in content if isinstance(content, list) else []:
@@ -152,6 +196,13 @@ def parse_stream(lines: Iterable[str]) -> ParsedStream:
         parsed.error = f"stream: {type(exc).__name__}: {exc}"
         return parsed
     parsed.rounds = len(tool_rounds)
+    data = 0
+    for round_no in sorted(round_tools):
+        if round_tools[round_no] <= {SKILL_TOOL}:
+            parsed.skill_rounds += 1
+        else:
+            data += 1
+        parsed.data_round[round_no] = data
     for _id, (name, args, round_no), block, meta in done:
         text = _result_text(block.get("content"))
         failed = bool(block.get("is_error"))
@@ -165,6 +216,7 @@ def parse_stream(lines: Iterable[str]) -> ParsedStream:
     for name, args, round_no in pending.values():  # a call the stream never answered
         if name.startswith(prefix):
             parsed.call_rounds.append((name.removeprefix(prefix), args, None, "no tool result", round_no))
+    parsed.subtype = result.get("subtype") if result else None
     if result is None:
         parsed.error = "no result event"
     elif result.get("subtype") != "success" or result.get("is_error"):
@@ -176,8 +228,8 @@ def parse_stream(lines: Iterable[str]) -> ParsedStream:
 
 def check_isolation(init: dict, *, skills: Iterable[str]) -> None:
     """Raise IsolationError unless the session sees exactly `skills`, no plugin, the fake server and its tools."""
-    if not isinstance(init.get("skills"), list) or not isinstance(init.get("plugins"), list):
-        raise IsolationError("the init event lists no skills or plugins: isolation cannot be checked")
+    if unlisted := [key for key in ("skills", "plugins", "tools", "mcp_servers") if not isinstance(init.get(key), list)]:
+        raise IsolationError(f"the init event lists no {', '.join(unlisted)}: isolation cannot be checked")
     problems = []
     if foreign := sorted(set(init["skills"]) - set(skills)):
         problems.append(f"skills outside the copied set: {', '.join(foreign)}")
@@ -185,10 +237,10 @@ def check_isolation(init: dict, *, skills: Iterable[str]) -> None:
         problems.append(f"copied skills not visible: {', '.join(missing)}")
     if plugins := [p.get("source") or p.get("name") if isinstance(p, dict) else str(p) for p in init["plugins"]]:
         problems.append(f"plugins: {', '.join(map(str, plugins))}")
-    servers = {s.get("name") if isinstance(s, dict) else str(s) for s in init.get("mcp_servers") or []}
+    servers = {s.get("name") if isinstance(s, dict) else str(s) for s in init["mcp_servers"]}
     if others := sorted(map(str, servers - {SERVER})):
         problems.append(f"MCP servers other than {SERVER}: {', '.join(others)}")
-    tools = [t for t in init.get("tools") or [] if t != SKILL_TOOL and not t.startswith(f"mcp__{SERVER}__")]
+    tools = [str(t) for t in init["tools"] if t != SKILL_TOOL and not str(t).startswith(f"mcp__{SERVER}__")]
     if tools:
         problems.append(f"tools besides Skill and the fake server's: {', '.join(tools)}")
     if problems:
@@ -215,11 +267,15 @@ def write_mcp_config(workdir: Path, scenario: Scenario, *, skills: bool) -> Path
     return path
 
 
-def command(question: str, *, model: str, mcp_config: Path, claude: str = "claude") -> list[str]:
-    return [claude, "-p", question, "--model", model, "--output-format", "stream-json", "--verbose",
-            "--strict-mcp-config", "--mcp-config", str(mcp_config), "--setting-sources", "project",
-            "--tools", SKILL_TOOL, "--allowedTools", f"mcp__{SERVER} {SKILL_TOOL}",
-            "--settings", json.dumps(ISOLATION_SETTINGS), "--no-session-persistence"]
+def command(question: str, *, model: str, mcp_config: Path, max_turns: int, max_budget_usd: float | None = None,
+            claude: str = "claude") -> list[str]:
+    cmd = [claude, "-p", question, "--model", model, "--output-format", "stream-json", "--verbose",
+           "--strict-mcp-config", "--mcp-config", str(mcp_config), "--setting-sources", "project",
+           "--tools", SKILL_TOOL, "--allowedTools", f"mcp__{SERVER} {SKILL_TOOL}",
+           "--settings", json.dumps(ISOLATION_SETTINGS), "--no-session-persistence", "--max-turns", str(max_turns)]
+    if max_budget_usd is not None:
+        cmd += ["--max-budget-usd", f"{max_budget_usd:g}"]
+    return cmd
 
 
 def _execute(cmd: list[str], *, cwd: Path, env: dict, timeout: float) -> subprocess.CompletedProcess:
@@ -228,44 +284,63 @@ def _execute(cmd: list[str], *, cwd: Path, env: dict, timeout: float) -> subproc
 
 
 def run_claude(scenario: Scenario, *, model: str, arm: Arm, run: int, workdir: Path, claude: str = "claude",
-               timeout: float = TIMEOUT_S, execute: Execute = _execute) -> RunResult:
+               timeout: float = TIMEOUT_S, max_turns_margin: int = MAX_TURNS_MARGIN, max_turns: int | None = None,
+               max_budget_usd: float | None = None, allow_api_key: bool = False,
+               execute: Execute = _execute) -> RunResult:
     """One run of `scenario` in `arm` through `claude -p` in `workdir`. Raises IsolationError when the session
-    saw more than the copied skills and the fake server; `execute` stands in for the CLI in tests."""
+    saw more than the copied skills and the fake server; `execute` stands in for the CLI in tests.
+    `--max-turns` is `max_turns` when given, else the round limit + `max_turns_margin`."""
     limit = max_rounds(scenario)
     with_skills = arm == "with"
+    turns = max_turns if max_turns is not None else limit + max_turns_margin
 
     def result(verdict: Verdict, *, error: str | None = None, parsed: ParsedStream | None = None,
                answer: str = "") -> RunResult:
         parsed = parsed or ParsedStream()
+        init = parsed.init or {}
         return RunResult(scenario=scenario.name, runner=RUNNER, model=model, arm=arm, run=run, verdict=verdict,
-                         rounds=min(parsed.rounds, limit), calls=parsed.calls, skills_loaded=parsed.skills_loaded,
-                         error=error, answer=answer)
+                         rounds=parsed.skill_rounds + min(parsed.data_rounds, limit), calls=parsed.calls,
+                         skills_loaded=parsed.skills_loaded, error=error, answer=answer,
+                         skill_rounds=parsed.skill_rounds, skill_digest=skill_digest(scenario.skill),
+                         claude_code_version=init.get("claude_code_version"), resolved_model=init.get("model"),
+                         api_key_source=init.get("apiKeySource"))
 
     def failed(error: str, parsed: ParsedStream | None = None) -> RunResult:
         return result(Verdict(False, f"error: {error}"), error=error, parsed=parsed)
+
+    def out_of_rounds(parsed: ParsedStream, why: str) -> RunResult:
+        parsed.call_rounds = [c for c in parsed.call_rounds if parsed.data_round.get(c[4], 0) <= limit]
+        return result(Verdict(False, f"out of rounds: {why}"), parsed=parsed)
 
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(workdir / ".claude", ignore_errors=True)  # skills of an earlier run in this workdir
     copied = copy_skills(workdir) if with_skills else []
     mcp_config = write_mcp_config(workdir, scenario, skills=with_skills)
-    cmd = command(scenario.question, model=model, mcp_config=mcp_config, claude=claude)
+    cmd = command(scenario.question, model=model, mcp_config=mcp_config, max_turns=turns,
+                  max_budget_usd=max_budget_usd, claude=claude)
     try:
-        proc = execute(cmd, cwd=workdir, env={**os.environ, **ISOLATION_ENV}, timeout=timeout)
+        proc = execute(cmd, cwd=workdir, env=child_env(os.environ, allow_api_key=allow_api_key), timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         return failed(f"{type(exc).__name__}: {exc}")
-    if proc.returncode != 0:
-        return failed(f"claude exit {proc.returncode}: {(proc.stderr or '').strip()[-500:]}")
     parsed = parse_stream((proc.stdout or "").splitlines())
+    if parsed.init is not None:
+        check_isolation(parsed.init, skills=copied)
+    stopped = parsed.subtype == MAX_TURNS_SUBTYPE
+    if proc.returncode != 0 and not stopped:
+        detail = parsed.error if parsed.error and parsed.init is not None else (proc.stderr or "").strip()[-500:]
+        return failed(f"claude exit {proc.returncode}: {detail}", parsed)
     if parsed.init is None:
         return failed(parsed.error if parsed.error and parsed.error.startswith("stream: ") else "no init event")
-    check_isolation(parsed.init, skills=copied)
-    status = {s.get("name"): s.get("status") for s in parsed.init.get("mcp_servers") or [] if isinstance(s, dict)}
+    status = {s.get("name"): s.get("status") for s in parsed.init["mcp_servers"] if isinstance(s, dict)}
     if status.get(SERVER) != "connected":
         return failed(f"fake server not connected (status {status.get(SERVER)!r})", parsed)
+    if stopped:
+        return out_of_rounds(parsed, f"claude stopped at --max-turns {turns} ({parsed.data_rounds} data rounds, "
+                                     f"{parsed.skill_rounds} skill rounds, limit {limit})")
     if parsed.error:
         return failed(parsed.error, parsed)
-    if parsed.rounds > limit:
-        parsed.call_rounds = [c for c in parsed.call_rounds if c[4] <= limit]
-        return result(Verdict(False, f"out of rounds: {parsed.rounds} tool rounds, limit {limit}"), parsed=parsed)
+    if parsed.data_rounds > limit:
+        return out_of_rounds(parsed, f"{parsed.data_rounds} data rounds ({parsed.skill_rounds} skill rounds "
+                                     f"besides), limit {limit}")
     return result(scenario.check(parsed.calls, parsed.answer), parsed=parsed, answer=parsed.answer)

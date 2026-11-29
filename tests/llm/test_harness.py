@@ -185,3 +185,26 @@ def test_recipes_get_more_rounds():
 
 def test_sampling_options_per_run():
     assert harness.sampling(5) == {"temperature": 0.7, "seed": 1005, "num_ctx": 16384}
+
+
+@pytest.mark.anyio
+async def test_skill_only_rounds_do_not_count_toward_the_round_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(harness, "MAX_ROUNDS", 2)
+    chat = Script(tool_call("load_skill", {"name": "company-figures"}),
+                  tool_call("companies_resolve", {"query": "Microsoft"}),
+                  tool_call("companies_resolve", {"query": "Alphabet"}),
+                  {"role": "assistant", "content": "done"})
+    result = await harness.run_ollama(CAPEX, model="scripted", arm="with", run=1, tmp_path=tmp_path, chat=chat)
+    assert result.answer == "done" and result.rounds == 3 and result.skill_rounds == 1
+    assert len(result.calls) == 2 and result.skills_loaded == ["company-figures"]
+    assert result.skill_digest == harness.skill_digest("company-figures") is not None
+
+
+@pytest.mark.anyio
+async def test_skill_rounds_beyond_their_cap_count_as_data_rounds(tmp_path, monkeypatch):
+    monkeypatch.setattr(harness, "MAX_ROUNDS", 1)
+    monkeypatch.setattr(harness, "MAX_SKILL_ROUNDS", 2)
+    load = tool_call("load_skill", {"name": "company-figures"})
+    chat = Script(load, load, load, load)  # 2 free skill rounds, the third counts, the fourth is past the limit
+    result = await harness.run_ollama(CAPEX, model="scripted", arm="with", run=1, tmp_path=tmp_path, chat=chat)
+    assert len(chat.seen) == 4 and result.answer == "" and result.skill_rounds == 2 and result.rounds == 3

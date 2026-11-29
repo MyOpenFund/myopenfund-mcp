@@ -11,11 +11,15 @@ leaves the skills sentence out when skills are off) and drive the model through 
 - without: the server runs with skills off; no skill tool, no skill:// resources.
 
 Sampling as the small-model test: temperature 0.7, seed 1000 + run, num_ctx 16384; MAX_ROUNDS tool rounds,
-MAX_ROUNDS_RECIPE for a scenario whose skill is a recipe (`metadata.kind: recipe`). An Ollama or transport
-error ends the run as a failed verdict carrying `error`, not an abort.
+MAX_ROUNDS_RECIPE for a scenario whose skill is a recipe (`metadata.kind: recipe`). A round whose every call
+is `load_skill` (in either arm: in the without arm the server answers it with an error) does not count toward
+that limit, for at most MAX_SKILL_ROUNDS such rounds (then they count): the with arm loses no data round to
+loading a skill. `RunResult.rounds` counts them, `skill_rounds` says how many. An Ollama or transport error
+ends the run as a failed verdict carrying `error`, not an abort.
 """
 from __future__ import annotations
 
+import hashlib
 import http.client
 import os
 from dataclasses import dataclass
@@ -41,6 +45,7 @@ SEED_BASE = 1000  # run n uses seed SEED_BASE + n: different draws, reproducible
 # would truncate the prompt silently. 16384 fits; on the Mac OLLAMA_CONTEXT_LENGTH can raise the default.
 NUM_CTX = 16384
 LOAD_SKILL = "load_skill"
+MAX_SKILL_ROUNDS = 3  # skill-only rounds left out of the round limit (not in the spec: a guard on a loop)
 
 #: What a flaky Ollama raises mid-run: HTTP errors and timeouts (OSError, URLError), malformed JSON or tool call.
 RUN_ERRORS = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError)
@@ -56,12 +61,26 @@ class RunResult:
     arm: Literal["with", "without"]
     run: int
     verdict: Verdict
-    rounds: int  # tool rounds the model took (at most the round limit)
+    rounds: int  # tool rounds the model took: skill rounds plus data rounds, these at most the round limit
     calls: list[Call]  # server tool calls only, in order; load_skill is never one
     skills_loaded: list[str]  # each load_skill answered with a skill, in order
     error: str | None  # a harness or transport error (Ollama unreachable...), not a failed check
     answer: str = ""  # the model's final answer as it said it ("" without one: error or out of rounds)
     wall_s: float | None = None  # wall time of the run in seconds, set by the bench (bench.run_bench)
+    # Rounds whose every tool call loads a skill (`load_skill`, Claude Code's `Skill`): they do not count
+    # toward the round limit, so the with arm loses no data round to loading (data rounds = rounds - this).
+    skill_rounds: int = 0
+    skill_digest: str | None = None  # sha256 of the scenario skill's packaged SKILL.md: which text was benched
+    # Claude Code runs only, from the stream's init event (None elsewhere and in a JSONL from before them):
+    claude_code_version: str | None = None
+    resolved_model: str | None = None  # the model the alias resolved to
+    api_key_source: str | None = None  # how the CLI authenticated ("none" = the logged-in subscription)
+
+
+def skill_digest(name: str) -> str | None:
+    """sha256 (hex) of the packaged SKILL.md of skill `name`; None for no such skill."""
+    skill = packaged_skills().get(name)
+    return hashlib.sha256(skill.files["SKILL.md"]).hexdigest() if skill else None
 
 
 def sampling(run: int) -> dict:
@@ -133,11 +152,13 @@ async def run_ollama(scenario: Scenario, *, model: str, arm: Arm, run: int, tmp_
     with_skills = arm == "with"
     calls: list[Call] = []
     loaded: list[str] = []
-    rounds = 0
+    rounds = skill_rounds = 0
 
     def result(verdict: Verdict, error: str | None = None, answer: str = "") -> RunResult:
         return RunResult(scenario=scenario.name, runner=RUNNER, model=model, arm=arm, run=run, verdict=verdict,
-                         rounds=min(rounds, limit), calls=calls, skills_loaded=loaded, error=error, answer=answer)
+                         rounds=skill_rounds + min(rounds - skill_rounds, limit), calls=calls, skills_loaded=loaded,
+                         error=error, answer=answer, skill_rounds=skill_rounds,
+                         skill_digest=skill_digest(scenario.skill))
 
     if chat is None:
         url = os.environ.get("MOF_MCP_IT_OLLAMA_URL")
@@ -152,6 +173,12 @@ async def run_ollama(scenario: Scenario, *, model: str, arm: Arm, run: int, tmp_
         rounds += bool(reply.get("tool_calls"))
         return reply
 
+    def skill_only(tool_calls: list[dict]) -> bool:
+        nonlocal skill_rounds
+        only = all((tc.get("function") or {}).get("name") == LOAD_SKILL for tc in tool_calls)
+        skill_rounds += only
+        return only
+
     server = None
     try:
         server = await anyio.to_thread.run_sync(
@@ -162,7 +189,8 @@ async def run_ollama(scenario: Scenario, *, model: str, arm: Arm, run: int, tmp_
             session = Session(client, skills)
             calls, loaded = session.calls, session.skills_loaded
             _names, answer = await llm_smoke.run_session(session, counted, scenario.question,
-                                                         system=client.instructions, max_rounds=limit)
+                                                         system=client.instructions, max_rounds=limit,
+                                                         uncounted=skill_only, max_uncounted=MAX_SKILL_ROUNDS)
     except RUN_ERRORS as exc:
         error = f"{type(exc).__name__}: {exc}"
         return result(Verdict(False, f"error: {error}"), error)

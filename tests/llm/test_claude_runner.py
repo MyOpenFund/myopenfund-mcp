@@ -180,12 +180,12 @@ def test_run_claude_turns_a_cli_failure_into_a_failed_verdict(tmp_path, cli, why
 
 
 def test_run_claude_fails_a_run_past_the_round_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr(claude_runner, "max_rounds", lambda scenario: 2)
+    monkeypatch.setattr(claude_runner, "max_rounds", lambda scenario: 1)  # 2 data rounds (+ 1 skill round)
     result = claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path,
                                       execute=FakeCli(stream_with([])))
     assert result.rounds == 2 and result.answer == "" and result.error is None
     assert not result.verdict.passed and "out of rounds" in result.verdict.why
-    assert [c[0] for c in result.calls] == ["companies_fundamentals", "companies_fundamentals"]  # rounds 1-2 only
+    assert [c[0] for c in result.calls] == ["companies_fundamentals", "companies_fundamentals"]  # data round 1
 
 
 def test_run_claude_says_when_the_fake_server_did_not_connect(tmp_path):
@@ -206,3 +206,99 @@ async def test_fake_server_lists_tools_over_stdio():
         skills = {s.frontmatter.name for s in await client.list_skills()}
     assert {"companies_fundamentals", "companies_search_filings", "server_info"} <= tools
     assert "company-figures" in skills
+
+
+# --- fix wave: turn cap, parent env, init lists, skill rounds, metadata ------------------------------------
+
+def stream_ending(subtype: str, skills: list[str] | None = None) -> str:
+    """The fixture's stream (init skills `skills`) with its final result event turned into `subtype`."""
+    lines = stream_with(skills or []).splitlines()
+    last = json.loads(lines[-1]) | {"subtype": subtype, "is_error": True, "result": None}
+    return "\n".join([*lines[:-1], json.dumps(last)]) + "\n"
+
+
+def test_run_claude_caps_turns_and_budget(tmp_path):
+    limit = claude_runner.max_rounds(CAPEX)
+    cli = FakeCli(stream_with([]))
+    claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path, execute=cli)
+    claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path, execute=cli,
+                             max_turns_margin=2, max_budget_usd=0.5)
+    claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path, execute=cli, max_turns=3)
+    default, margin, fixed = (seen["cmd"] for seen in cli.seen)
+    assert flag(default, "--max-turns") == str(limit + claude_runner.MAX_TURNS_MARGIN)
+    assert "--max-budget-usd" not in default
+    assert flag(margin, "--max-turns") == str(limit + 2) and flag(margin, "--max-budget-usd") == "0.5"
+    assert flag(fixed, "--max-turns") == "3"
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_a_max_turns_stop_is_a_scored_out_of_rounds_failure(tmp_path, returncode):
+    cli = FakeCli(stream_ending("error_max_turns", sorted(packaged_skills())), returncode=returncode)
+    result = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path, execute=cli)
+    assert result.error is None and result.answer == "" and not result.verdict.passed
+    assert "out of rounds" in result.verdict.why and "--max-turns" in result.verdict.why
+    assert result.skills_loaded == ["company-figures"] and len(result.calls) == 3
+
+
+def test_a_budget_stop_is_not_scored(tmp_path):
+    cli = FakeCli(stream_ending("error_max_budget_usd"), returncode=1)
+    result = claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path, execute=cli)
+    assert result.error and "error_max_budget_usd" in result.error
+
+
+def test_isolation_is_checked_even_when_the_cli_exits_non_zero(tmp_path):
+    cli = FakeCli(stream_with(["deep-research"]), returncode=1, stderr="boom")
+    with pytest.raises(claude_runner.IsolationError, match="deep-research"):
+        claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path, execute=cli)
+
+
+PARENT_ENV = {"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SSE_PORT": "1234",
+              "CLAUDE_PROJECT_DIR": "/somewhere", "ANTHROPIC_API_KEY": "<API_KEY>",
+              "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "0", "MOF_KEEP_ME": "kept"}
+
+
+@pytest.mark.parametrize("allow_api_key", [False, True])
+def test_run_claude_strips_the_parent_sessions_env(tmp_path, monkeypatch, allow_api_key):
+    for key, value in PARENT_ENV.items():
+        monkeypatch.setenv(key, value)
+    cli = FakeCli(stream_with([]))
+    claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path, execute=cli,
+                             allow_api_key=allow_api_key)
+    env = cli.seen[0]["env"]
+    assert "CLAUDECODE" not in env and env["MOF_KEEP_ME"] == "kept"
+    assert not [k for k in env if k.startswith("CLAUDE_PROJECT_")]
+    assert {k: v for k, v in env.items() if k.startswith("CLAUDE_CODE_")} == claude_runner.ISOLATION_ENV
+    assert ("ANTHROPIC_API_KEY" in env) is allow_api_key
+
+
+@pytest.mark.parametrize("changes", [{"tools": None}, {"tools": "Skill"}, {"mcp_servers": None},
+                                     {"mcp_servers": {"name": "myopenfund"}}])
+def test_isolation_refuses_an_init_whose_tools_or_servers_are_not_lists(changes):
+    init = {k: v for k, v in init_event(**changes).items() if v is not None}
+    with pytest.raises(claude_runner.IsolationError, match="isolation cannot be checked"):
+        claude_runner.check_isolation(init, skills={"company-figures", "point-in-time"})
+
+
+def test_skill_only_rounds_do_not_count_toward_the_round_limit(tmp_path, monkeypatch):
+    parsed = claude_runner.parse_stream(FIXTURE.read_text().splitlines())
+    assert parsed.rounds == 3 and parsed.skill_rounds == 1  # msg_1 only loads company-figures
+    monkeypatch.setattr(claude_runner, "max_rounds", lambda scenario: 2)  # 2 data rounds: within the limit
+    within = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path,
+                                      execute=FakeCli(stream_with(sorted(packaged_skills()))))
+    assert within.rounds == 3 and within.skill_rounds == 1 and within.answer
+    assert "out of rounds" not in within.verdict.why
+    monkeypatch.setattr(claude_runner, "max_rounds", lambda scenario: 1)
+    cut = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path,
+                                   execute=FakeCli(stream_with(sorted(packaged_skills()))))
+    assert "out of rounds" in cut.verdict.why and cut.rounds == 2 and cut.skill_rounds == 1
+    assert [c[0] for c in cut.calls] == ["companies_fundamentals", "companies_fundamentals"]  # data round 1
+
+
+def test_run_claude_records_the_session_metadata(tmp_path):
+    import hashlib
+
+    result = claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path,
+                                      execute=FakeCli(stream_with([])))
+    assert result.claude_code_version == "2.1.332" and result.resolved_model == "claude-haiku-model"
+    assert result.api_key_source == "none"
+    assert result.skill_digest == hashlib.sha256((SKILLS_ROOT / "company-figures" / "SKILL.md").read_bytes()).hexdigest()

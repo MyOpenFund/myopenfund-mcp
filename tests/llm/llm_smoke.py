@@ -77,21 +77,31 @@ def _result_text(result) -> str:
 
 
 async def run_session(client, chat: Chat, question: str = QUESTION,
-                      *, system: str | None = None, max_rounds: int = MAX_ROUNDS) -> tuple[list[tuple[str, dict]], str]:
+                      *, system: str | None = None, max_rounds: int = MAX_ROUNDS,
+                      uncounted: Callable[[list[dict]], bool] | None = None,
+                      max_uncounted: int = 0) -> tuple[list[tuple[str, dict]], str]:
     """Drive the model through the client; returns (tool calls made, final answer text).
-    `system`, when given, is sent as the first message (the server's instructions, as a real client would)."""
+    `system`, when given, is sent as the first message (the server's instructions, as a real client would).
+    A round whose tool calls `uncounted(tool_calls)` accepts (the bench: skill loads only) does not count toward
+    `max_rounds`, for at most `max_uncounted` rounds (`uncounted` is asked only while that cap allows); after
+    the cap such rounds count like any other."""
     tools = ollama_tools(await client.list_tools())
     messages: list[dict[str, Any]] = [{"role": "system", "content": system}] if system else []
     messages.append({"role": "user", "content": question})
     calls: list[tuple[str, dict]] = []
-    for round_no in range(max_rounds + 1):  # max_rounds tool rounds, then the answer
+    counted = free = 0
+    while True:  # max_rounds counted tool rounds, then the answer
         reply = chat(messages, tools)  # blocking: fine in a one-session smoke run
         messages.append(reply)
         tool_calls = reply.get("tool_calls") or []
         if not tool_calls:
             return calls, reply.get("content") or ""
-        if round_no == max_rounds:
+        if uncounted is not None and free < max_uncounted and uncounted(tool_calls):
+            free += 1
+        elif counted == max_rounds:
             break  # still calling tools after max_rounds: no answer
+        else:
+            counted += 1
         for tc in tool_calls:
             name, args = tc["function"]["name"], tc["function"].get("arguments") or {}
             if isinstance(args, str):
