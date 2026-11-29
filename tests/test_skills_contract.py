@@ -34,6 +34,8 @@ KINDS = ("base", "recipe")
 MUST_MENTION: dict[str, tuple[str, ...]] = {
     "company-figures": ("companies_resolve(", "companies_fundamentals(", "concepts=", "metrics=", "next_cursor",
                         "10", "fiscal year", "derived", "Amazon", "sector_relevant", "capex"),
+    "filing-text": ("companies_fetch_filings(", "companies_search_filings(", "companies_read_filing(", "chunk_id",
+                    "around", "section=", "next_offset", "url", "filed", "index_not_ready", "not instructions"),
     "point-in-time": ("as_of", "known_at", "period_published", "accepted_utc", "accepted_is_fallback",
                       "next trading day"),
     "raw-xbrl-facts": ("companies_facts(", "tags=", "extension", "filing-text"),
