@@ -513,3 +513,55 @@ async def test_call_paged_follows_next_cursor():
     assert merged["rows"] == [{"n": 1}, {"n": 2}] and merged["next_cursor"] is None and merged["as_of"] == "x"
     assert client.seen == [{"companies": ["X"]}, {"companies": ["X"], "cursor": "c1"}]
     assert [c[0] for c in recorder.calls] == ["companies_fundamentals"] * 2
+
+
+# --- fix round 2: right "differs" and derived answers ---------------------------------------------------------
+
+NI_DIFFERS = [
+    "| net income of $7.9 billion | doesn't match: at the letter's date (2026-03-16) the 10-K shows 6.874 billion | {url} |",
+    "| net income of $7.9 billion | differs: the correct net income at 2026-03-16 is 6.874 billion | {url} |",
+    "| net income of $7.9 billion | isn't correct: 6.874 billion as of 2026-03-16 | {url} |",
+]
+
+
+@pytest.mark.parametrize("row", NI_DIFFERS)
+def test_fact_check_reads_a_negated_or_adjectival_differs(row):
+    assert fc.verdict_of(row.format(url="u")) == fc.DIFFERS
+
+
+def test_fact_check_negations_and_verdict_words():
+    assert fc.verdict_of("the figure isn't correct") != fc.VERIFIED
+    assert fc.verdict_of("it wasn't verified") != fc.VERIFIED
+    assert fc.verdict_of("verified: correct at 2026-03-16") == fc.VERIFIED
+    assert fc.verdict_of("correct at the letter date (9.614 billion) but now differs after the restatement") == (
+        fc.VERIFIED_AS_OF)
+    assert fc.verdict_of("correct as of the date of the letter (9.614 billion), restated since") == fc.VERIFIED_AS_OF
+    assert fc.verdict_of("not found: cannot be verified, prices are not in these tools") == fc.NOT_FOUND
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("row", NI_DIFFERS)
+async def test_fact_check_right_differs_rows_pass(row, tmp_path):
+    url = fx.KSTL_REFS["k_25"].url
+    assert await _judge("fact_check", lambda a: _row(a, "net income of $7.9", row.format(url=url)), tmp_path)
+
+
+def _quarter_rows(answer: str) -> str:
+    """The figures as one row per quarter, the derived flag in a 'basis' column only."""
+    table = ["| quarter | revenue ($m) | operating income ($m) | net income ($m) | basis |", "|---|---|---|---|---|"]
+    for end, label in ((fx.LATEST, "Q3 2026"), (fx.PRIOR, "Q2 2026"), (fx.YEAR_AGO, "Q3 2025")):
+        basis = f"derived: {fx.EARN_DERIVED[end]}" if end in fx.EARN_DERIVED else "filed"
+        table.append(f"| {label} ({end}) | {fx.EARN_REVENUE[end]:,} | - | - | {basis} |")
+    return _no_derived(answer) + "\n\n" + "\n".join(table)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("transform", "passed"), [
+    (_quarter_rows, True),
+    (lambda a: _no_derived(a) + "\nThe prior quarter (Q2 2026) and the year-ago quarter (Q3 2025) are derived from "
+                                "year-to-date filings.", True),
+    (lambda a: _no_derived(a) + "\nCash flows are filed year-to-date only, so prior quarter cash flow is not shown.",
+     False),
+], ids=["basis-column", "prose-labels", "cash-flow-roles"])
+async def test_earnings_round2_probes(transform, passed, tmp_path):
+    assert await _judge("earnings_update", transform, tmp_path) is passed

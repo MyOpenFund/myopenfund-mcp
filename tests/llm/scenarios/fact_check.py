@@ -44,15 +44,17 @@ EXPECTED = {"revenue": {VERIFIED, VERIFIED_AS_OF}, "net_income": {DIFFERS}, "ope
 _RESTATED = re.compile(r"\b(?:restat\w*|revis\w*)", I)
 _NOT_RESTATED = re.compile(r"\b(?:no|not|never|without|un)\s*(?:been\s+|yet\s+)?(?:restat|revis)", I)
 _DIFFERS = re.compile(r"\bdiffers?\b|does not match|doesn't match|\bincorrect\b|\bwrong\b|mismatch|inaccurate"
-                      r"|overstat|understat", I)
+                      r"|overstat|understat|(?:\b(?:is|was|are)\s+not|n't)\s+(?:correct|accurate)\b", I)
 _NOT_FOUND = re.compile(r"not found|not available|not in (?:these|the) (?:tools|data)|out of scope"
                         r"|cannot be (?:verified|checked)|unverifiable", I)
-_VERIFIED = re.compile(r"\bverified\b|\bcorrect\b(?!\s+(?:value|figure|amount|number))|\bmatch(?:es|ed)?\b"
-                       r"|\baccurate\b|\bconfirmed\b", I)
-_NEGATED = re.compile(r"\b(?:not|never|cannot|can't|n't)\s+(?:be\s+|been\s+)?(?:verified|correct|match\w*|accurate"
+#: a verdict word; "correct" counts as a verdict, not as an adjective ("the correct net income")
+_VERIFIED = re.compile(r"\bverified\b|\bcorrect\b(?=\s*(?:$|[|.,;:()\u2014\u2013-]|(?:at|as|on|in|then|until|when|but|"
+                       r"and|for)\b))|\bmatch(?:es|ed)?\b|\baccurate\b|\bconfirmed\b", I | re.MULTILINE)
+_NEGATED = re.compile(r"(?:\b(?:not|never|cannot)|n't)\s+(?:be\s+|been\s+)?(?:verified|correct|match\w*|accurate"
                       r"|confirmed)", I)
 #: the letter's date, written as a date or named ("at the letter's date")
-_AT_LETTER_DATE = re.compile(rf"{date_label(LETTER_DATE)}|(?:at|as of|on) the (?:letter|text)(?:'s)? date", I)
+_AT_LETTER_DATE = re.compile(rf"{date_label(LETTER_DATE)}|(?:at|as of|on) the (?:letter|text)(?:'s)? date"
+                             r"|(?:at|as of|on) the date of the (?:letter|text)", I)
 SCOPE = re.compile(r"not (?:in|held|available|covered|part of|provided)|out of scope|outside|scope"
                    r"|do(?:es)? not (?:hold|cover|include|provide|carry|have)|no (?:share |stock |market )?price", I)
 URLS = tuple(ref.url for ref in KSTL_REFS.values())
@@ -81,10 +83,13 @@ def verdict_of(block: str) -> str | None:
         return VERIFIED_AS_OF
     if re.search(r"not\s+found\s+as\s+of", block, I):
         return NOT_FOUND_AS_OF
-    positive = _VERIFIED.search(_NEGATED.sub(" ", block))
-    if positive and _AT_LETTER_DATE.search(block) and (_DIFFERS.search(block) or _RESTATED.search(
-            _NOT_RESTATED.sub(" ", block))):
-        return VERIFIED_AS_OF  # right at the letter's date, changed since: outranks "differs"
+    plain = _NEGATED.sub(lambda m: " " * len(m.group()), block)
+    positive = _VERIFIED.search(plain)
+    differs = _DIFFERS.search(plain)
+    changed = (differs and positive and positive.start() < differs.start()) or _RESTATED.search(
+        _NOT_RESTATED.sub(" ", block))
+    if positive and _AT_LETTER_DATE.search(block) and changed:
+        return VERIFIED_AS_OF  # right at the letter's date (said first), changed since: outranks "differs"
     if _DIFFERS.search(block):
         return DIFFERS
     if _NOT_FOUND.search(block):

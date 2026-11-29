@@ -71,13 +71,23 @@ def _segments(answer: str) -> list[str]:
     return [s for ln in lines for s in (re.split(r"(?<=[.!?])\s+(?=[A-Z])", ln) if not ln.startswith("|") else [ln])]
 
 
+def _own(context: str, end) -> str:
+    """The value's own context; in a row-per-quarter table, whose row label names this quarter, the whole row
+    (a 'basis' column says what the row's values are)."""
+    parts = context.split(" \u2016 ")
+    if len(parts) == 5 and re.search(LABEL[end], parts[2], I):
+        return parts[3]
+    return own_context(context)
+
+
 def derived_flagged(answer: str, end) -> bool:
-    """The derived quarter's revenue is marked derived in its own cell, column or sentence; or a sentence
-    names that quarter (its period or formula) and an income-statement item, and says it is derived."""
+    """The derived quarter's revenue is marked derived in its own cell, column, quarter row or sentence; or a
+    sentence names that quarter (its period, or its formula with an income-statement item) and says it is
+    derived. Roles alone ("the prior quarter") name no quarter."""
     value = EARN_REVENUE[end] * M
-    if any(DERIVED.search(own_context(c)) for c in value_contexts(answer, value)):
+    if any(DERIVED.search(_own(c, end)) for c in value_contexts(answer, value)):
         return True
-    return any(DERIVED.search(s) and ITEM.search(s) and re.search(f"{LABEL[end]}|{FORMULA[end]}", s, I)
+    return any(DERIVED.search(s) and (re.search(LABEL[end], s, I) or (ITEM.search(s) and re.search(FORMULA[end], s)))
                for s in _segments(answer))
 
 
