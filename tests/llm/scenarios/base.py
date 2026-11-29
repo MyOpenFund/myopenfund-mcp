@@ -101,8 +101,12 @@ def make_server(scenario: Scenario, *, skills: bool, tmp_path: Path) -> FastMCP:
             indexer.close()
             raise TimeoutError(f"scenario {scenario.name}: filings not indexed in time")
         time.sleep(0.02)
-    server = build_server(settings, companies_live=ScenarioLive(scenario.companies, refs=refs),
-                          filings_indexer=indexer)
+    try:
+        server = build_server(settings, companies_live=ScenarioLive(scenario.companies, refs=refs),
+                              filings_indexer=indexer)
+    except BaseException:
+        indexer.close()
+        raise
     server._scenario_indexer = indexer  # type: ignore[attr-defined]
     return server
 

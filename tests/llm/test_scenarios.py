@@ -48,3 +48,25 @@ async def test_a_wrong_answer_fails_the_check(tmp_path):
     scenario = SCENARIOS["capex"]
     calls, _answer = await run_scripted(scenario, SCRIPTED["capex"], skills=True, tmp_path=tmp_path)
     assert not scenario.check(calls, "I do not know.").passed
+
+
+def test_make_server_closes_the_indexer_when_the_server_cannot_be_built(tmp_path, monkeypatch):
+    from scenarios import base
+
+    from myopenfund_mcp.filings.indexer import FilingsIndexer
+
+    closed = []
+    real_close = FilingsIndexer.close
+
+    def close(self):
+        closed.append(self)
+        return real_close(self)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("build failed")
+
+    monkeypatch.setattr(FilingsIndexer, "close", close)
+    monkeypatch.setattr(base, "build_server", broken)
+    with pytest.raises(RuntimeError, match="build failed"):
+        make_server(SCENARIOS["capex"], skills=False, tmp_path=tmp_path)
+    assert len(closed) == 1

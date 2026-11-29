@@ -302,3 +302,25 @@ def test_run_claude_records_the_session_metadata(tmp_path):
     assert result.claude_code_version == "2.1.332" and result.resolved_model == "claude-haiku-model"
     assert result.api_key_source == "none"
     assert result.skill_digest == hashlib.sha256((SKILLS_ROOT / "company-figures" / "SKILL.md").read_bytes()).hexdigest()
+
+
+def test_fake_server_cleans_up_its_temp_dir_on_sigterm(tmp_path):
+    import os
+    import signal
+    import time
+
+    script = Path(claude_runner.__file__).with_name("fake_server.py")
+    proc = subprocess.Popen([sys.executable, str(script), "--scenario", "capex", "--skills", "off"],
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env={**os.environ, "TMPDIR": str(tmp_path)})
+    try:
+        deadline = time.monotonic() + 60
+        while not list(tmp_path.glob("mof-fake-server-*/cache")) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert list(tmp_path.glob("mof-fake-server-*")), "the fake server made no temp dir"
+        time.sleep(0.5)  # let it reach server.run
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=30) == 0
+    finally:
+        proc.kill()
+    assert not list(tmp_path.glob("mof-fake-server-*"))

@@ -2,20 +2,43 @@
 JSONL of every run, and applies the gate.
 
     python tests/llm/bench.py --runner ollama|claude [--models qwen3:4b,qwen3:8b] [--scenarios all|a,b]
-        [--runs 6] [--arms with,without] [--out bench.md] [--claude PATH] [--keep-workdirs]
+        [--runs 6] [--arms with,without] [--out bench.md] [--force] [--claude PATH] [--keep-workdirs]
+        [--max-turns-margin 6] [--max-budget-usd USD] [--allow-api-key]
+        [--continue-on-isolation] [--max-consecutive-errors 3]
     python tests/llm/bench.py report bench.jsonl [more.jsonl ...] [--runs 6] [--out bench.md]
     python tests/llm/bench.py gate bench.jsonl [more.jsonl ...] [--runs 6]
 
+Smoke run first (one paid run per arm, the workdirs kept to look at; the gate then fails on missing data):
+
+    python tests/llm/bench.py --runner claude --scenarios capex --models haiku --runs 1 --keep-workdirs \
+        --out smoke-claude.md
+
 A run writes `--out` (markdown) and, next to it, the same name with `.jsonl`: one `RunResult` per line (answer,
-calls, skills loaded, error, `wall_s`), appended as each run ends, so an interrupted bench keeps its runs.
+calls, skills loaded, error, `wall_s`, skill digest, Claude Code version and auth), appended and flushed as each
+run ends, so an interrupted bench keeps its runs; an existing JSONL is overwritten only with `--force`.
 `report` re-renders the markdown from JSONL files (several: e.g. an Ollama and a Claude Code bench, or a
-rerun); `gate` prints the gate lines. Both exit 1 when the gate fails or lacks data, 0 when it passes.
+rerun); `gate` prints the gate lines. Several JSONL files may hold the same run (runner, scenario, model, arm,
+run): the later one wins (a later line, or a file given later on the command line: list a rerun after the bench
+it repairs), with a warning on stderr for each replaced run.
+
+Exit codes. A bench run and `report`: 0 when the gate passes or there is nothing to gate (Ollama results only,
+reported, never gated), 1 when it fails or lacks data. `gate`: 0 when it passes, 1 when it fails, lacks data or
+has no Claude Code result (no gate decision). 2: the bench cannot start (preflight, existing JSONL). 3: the
+bench aborted (below), after writing the report and the JSONL of the runs it has.
 
 - Run `n` of a cell is index 0..runs-1, as in the harnesses (Ollama seed `SEED_BASE + n`; Claude Code has no
-  seed, `n` is only recorded).
+  seed, `n` is only recorded). Within a model and a scenario the arms are interleaved (run 0 with, run 0
+  without, run 1 with...), so a drift over the bench (rate limits, a slower API) hits both arms alike.
 - A run that ends with a harness or transport `error`, raises `IsolationError` or crashes is **not scored**:
   listed in the report, left out of passes / N (N = scored runs). The gate flags every cell with fewer scored
   runs than requested, so missing data never reads as a pass.
+- Abort (exit 3): on the first `IsolationError` (every later run would be unscored and paid for), unless
+  `--continue-on-isolation`; and after `--max-consecutive-errors` (default 3, 0 = never) not-scored runs in a
+  row, of any kind (a missing login, a CLI that rejects a flag...).
+- Claude Code caps (claude_runner): `--max-turns` = the scenario's round limit + `--max-turns-margin`;
+  `--max-budget-usd` per run when given (a run stopped by it is not scored); the parent Claude Code session's
+  variables are withheld from the nested CLI, and `ANTHROPIC_API_KEY` too unless `--allow-api-key`. The
+  first run's auth source (init `apiKeySource`) and Claude Code version are logged once.
 - The Claude Code runner gets a fresh temp dir per run under the system temp dir, refused when that dir or an
   ancestor holds a CLAUDE.md, or when it lies in this repository or ~/code; removed after the run unless
   `--keep-workdirs`.
@@ -33,6 +56,7 @@ before acting on the gate.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import os
@@ -42,7 +66,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -68,6 +92,8 @@ DEFAULT_MODELS = {"ollama": ("qwen3:4b", "qwen3:8b"), "claude": claude_runner.MO
 GATE_MODELS = claude_runner.MODELS  # with >= without on each of them
 HAIKU = "haiku"
 HAIKU_MIN = (4, 6)  # haiku with skill >= 4/6, as a rate (4/6 of the scored runs)
+MAX_CONSECUTIVE_ERRORS = 3  # not-scored runs in a row that abort a bench (--max-consecutive-errors; 0 = never)
+EXIT_ABORTED = 3
 #: File names Claude Code reads as instructions from a project folder or its ancestors.
 CLAUDE_MD_NAMES = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md")
 
@@ -299,9 +325,41 @@ def from_record(record: dict) -> RunResult:
     return RunResult(**record)
 
 
-def load_jsonl(paths: Iterable[Path]) -> list[RunResult]:
-    return [from_record(json.loads(line)) for path in paths
-            for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+def run_key(r: RunResult) -> tuple[str, str, str, str, int]:
+    return (r.runner, r.scenario, r.model, r.arm, r.run)
+
+
+def load_jsonl(paths: Iterable[Path], *, warn: Log = log_stderr) -> list[RunResult]:
+    """The runs of `paths`, one per (runner, scenario, model, arm, run): a run found again replaces the earlier
+    one (the later line; across files, the file given later), each replacement warned through `warn`."""
+    runs: dict[tuple[str, str, str, str, int], tuple[RunResult, str]] = {}
+    for path in paths:
+        for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            r = from_record(json.loads(line))
+            where = f"{path}:{n}"
+            if (key := run_key(r)) in runs:
+                warn(f"bench.py: {where} replaces the run {' '.join(map(str, key))} of {runs[key][1]}")
+            runs[key] = (r, where)
+    return [r for r, _where in runs.values()]
+
+
+@contextlib.contextmanager
+def jsonl_sink(path: Path, serialize: Callable[[object], str]) -> Iterator[Callable[[object], None]]:
+    """Open `path` afresh; yield a sink that appends one serialized item per line and flushes it."""
+    with Path(path).open("w", encoding="utf-8") as f:
+        def keep(item: object) -> None:
+            f.write(serialize(item) + "\n")
+            f.flush()
+        yield keep
+
+
+def refuse_overwrite(jsonl: Path, *, force: bool) -> str | None:
+    """Why `jsonl` may not be written (it holds an earlier run's results and no --force), or None."""
+    if Path(jsonl).exists() and not force:
+        return f"{jsonl} exists (an earlier run's results): pass --force to overwrite it, or another --out"
+    return None
 
 
 # --- runs -------------------------------------------------------------------------------------------------
@@ -311,17 +369,60 @@ def not_scored(scenario: Scenario, *, runner: str, model: str, arm: Arm, run: in
                      verdict=Verdict(False, f"error: {error}"), rounds=0, calls=[], skills_loaded=[], error=error)
 
 
+class BenchAborted(RuntimeError):
+    """The bench stopped early (an isolation failure, too many errors in a row); `results` are the runs done."""
+
+    def __init__(self, reason: str, results: list):
+        super().__init__(reason)
+        self.results = results
+
+
+class AbortRule:
+    """When to stop a bench: the first isolation failure (unless `continue_on_isolation`), or
+    `max_consecutive_errors` not-scored runs in a row (0 = never)."""
+
+    def __init__(self, *, continue_on_isolation: bool = False, max_consecutive_errors: int = MAX_CONSECUTIVE_ERRORS):
+        self.continue_on_isolation, self.max_errors = continue_on_isolation, max_consecutive_errors
+        self.in_a_row = 0
+
+    def reason(self, error: str | None) -> str | None:
+        """Why to stop after a run ending with `error` (None: scored), or None to go on."""
+        if error is None:
+            self.in_a_row = 0
+            return None
+        self.in_a_row += 1
+        if error.startswith("IsolationError") and not self.continue_on_isolation:
+            return ("aborted on an isolation failure (pass --continue-on-isolation to go on): "
+                    f"{error}")
+        if self.max_errors and self.in_a_row >= self.max_errors:
+            return f"aborted: {self.in_a_row} runs in a row not scored (--max-consecutive-errors), last: {error}"
+        return None
+
+
+def auth_line(r: RunResult) -> str | None:
+    """The auth and version line of a Claude Code run, None when the run has none."""
+    if r.api_key_source is None and r.claude_code_version is None:
+        return None
+    return (f"Claude Code {r.claude_code_version or '?'}: apiKeySource {r.api_key_source or '?'}, "
+            f"model {r.model} -> {r.resolved_model or '?'}")
+
+
 def run_bench(scenarios: Sequence[Scenario], models: Sequence[str], *, runs: int, runner: str, run_one: RunOne,
               arms: Sequence[Arm] = ARMS, sink: Callable[[RunResult], None] | None = None,
-              log: Log = log_stderr) -> list[RunResult]:
-    """Every model x scenario x arm x run (model outermost: one model loaded at a time on Ollama). An
-    IsolationError or any crash of one run is recorded as a run not scored, and the bench goes on."""
-    results = []
+              log: Log = log_stderr, continue_on_isolation: bool = False,
+              max_consecutive_errors: int = MAX_CONSECUTIVE_ERRORS) -> list[RunResult]:
+    """Every model x scenario x run x arm (model outermost: one model loaded at a time on Ollama; arms
+    interleaved run by run). An IsolationError or any crash of one run is recorded as a run not scored; the
+    bench then raises BenchAborted (carrying the runs done, each already sunk) on an IsolationError unless
+    `continue_on_isolation`, or after `max_consecutive_errors` not-scored runs in a row."""
+    results: list[RunResult] = []
+    rule = AbortRule(continue_on_isolation=continue_on_isolation, max_consecutive_errors=max_consecutive_errors)
+    auth_logged = False
     total, done = len(models) * len(scenarios) * len(arms) * runs, 0
     for model in models:
         for scenario in scenarios:
-            for arm in arms:
-                for run in range(runs):
+            for run in range(runs):
+                for arm in arms:
                     start = time.monotonic()
                     try:
                         r = run_one(scenario, model, arm, run)
@@ -336,9 +437,15 @@ def run_bench(scenarios: Sequence[Scenario], models: Sequence[str], *, runs: int
                     if sink is not None:
                         sink(r)
                     done += 1
+                    if not auth_logged and (line := auth_line(r)):
+                        log(line)
+                        auth_logged = True
                     state = "error" if r.error else ("pass" if r.verdict.passed else "fail")
                     log(f"[{done}/{total}] {scenario.name} {model} {arm} run {run}: {state} ({r.wall_s:.0f} s)"
                         + (f" — {r.error or r.verdict.why}" if state != "pass" else ""))
+                    if reason := rule.reason(r.error):
+                        log(reason)
+                        raise BenchAborted(reason, results)
     return results
 
 
@@ -374,11 +481,15 @@ def fresh_workdir(root: Path | None = None) -> Path:
     return Path(tempfile.mkdtemp(prefix="mof-bench-", dir=root))
 
 
-def claude_run_one(*, claude: str, keep_workdirs: bool, log: Log) -> RunOne:
+def claude_run_one(*, claude: str, keep_workdirs: bool, log: Log,
+                   max_turns_margin: int = claude_runner.MAX_TURNS_MARGIN, max_budget_usd: float | None = None,
+                   allow_api_key: bool = False) -> RunOne:
     def run_one(scenario: Scenario, model: str, arm: Arm, run: int) -> RunResult:
         workdir = fresh_workdir()
         try:
-            return claude_runner.run_claude(scenario, model=model, arm=arm, run=run, workdir=workdir, claude=claude)
+            return claude_runner.run_claude(scenario, model=model, arm=arm, run=run, workdir=workdir, claude=claude,
+                                            max_turns_margin=max_turns_margin, max_budget_usd=max_budget_usd,
+                                            allow_api_key=allow_api_key)
         finally:
             if keep_workdirs:
                 log(f"kept workdir {workdir}")
@@ -390,7 +501,9 @@ def claude_run_one(*, claude: str, keep_workdirs: bool, log: Log) -> RunOne:
 def make_run_one(args: argparse.Namespace, log: Log) -> RunOne:
     if args.runner == "ollama":
         return ollama_run_one()
-    return claude_run_one(claude=args.claude, keep_workdirs=args.keep_workdirs, log=log)
+    return claude_run_one(claude=args.claude, keep_workdirs=args.keep_workdirs, log=log,
+                          max_turns_margin=args.max_turns_margin, max_budget_usd=args.max_budget_usd,
+                          allow_api_key=args.allow_api_key)
 
 
 def preflight(runner: str, *, claude: str = "claude") -> str | None:
@@ -425,7 +538,31 @@ def _run_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="overwrite an existing JSONL of the same name")
     p.add_argument("--claude", default="claude", help="the Claude Code CLI (claude runner)")
     p.add_argument("--keep-workdirs", action="store_true", help="keep each Claude Code run's temp dir")
+    add_claude_caps(p)
+    p.add_argument("--max-turns-margin", type=int, default=claude_runner.MAX_TURNS_MARGIN,
+                   help="claude --max-turns = the round limit + this (default %(default)s)")
     return p
+
+
+def add_claude_caps(p: argparse.ArgumentParser) -> None:
+    """The cost and abort options the bench and the trigger eval share."""
+    p.add_argument("--max-budget-usd", type=float, default=None,
+                   help="claude --max-budget-usd per run (default: none); a run stopped by it is not scored")
+    p.add_argument("--allow-api-key", action="store_true",
+                   help="pass ANTHROPIC_API_KEY to the nested claude (default: dropped, the login is used)")
+    p.add_argument("--continue-on-isolation", action="store_true",
+                   help="record an isolation failure as not scored and go on (default: abort, exit 3)")
+    p.add_argument("--max-consecutive-errors", type=int, default=MAX_CONSECUTIVE_ERRORS,
+                   help="abort after this many not-scored runs in a row (default %(default)s, 0 = never)")
+
+
+def check_caps(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.max_budget_usd is not None and args.max_budget_usd <= 0:
+        parser.error("--max-budget-usd must be positive")
+    if args.max_consecutive_errors < 0:
+        parser.error("--max-consecutive-errors must be 0 (never) or more")
+    if getattr(args, "max_turns_margin", 0) < 0:
+        parser.error("--max-turns-margin must be 0 or more")
 
 
 def _read_parser(command: str) -> argparse.ArgumentParser:
@@ -474,6 +611,7 @@ def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Na
         parser.error(f"unknown arms {bad}; known: {', '.join(ARMS)}")
     if args.runs < 1:
         parser.error("--runs must be at least 1")
+    check_caps(parser, args)
     models = _csv(args.models) if args.models else list(DEFAULT_MODELS[args.runner])
     if problem := preflight(args.runner, claude=args.claude):
         print(f"bench.py: {problem}", file=sys.stderr)
@@ -481,9 +619,8 @@ def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Na
 
     out = Path(args.out or f"bench-{args.runner}.md")
     jsonl = out.with_suffix(".jsonl")
-    if jsonl.exists() and not args.force:
-        print(f"bench.py: {jsonl} exists (an earlier bench's runs): pass --force to overwrite it, or another --out",
-              file=sys.stderr)
+    if problem := refuse_overwrite(jsonl, force=args.force):
+        print(f"bench.py: {problem}", file=sys.stderr)
         return 2
     if partial := [n for n in recipe_scenarios() if n not in names]:
         log(f"partial run (--scenarios): the gate will flag the recipe scenarios not run ({', '.join(partial)}); "
@@ -492,14 +629,17 @@ def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Na
     run_one = runner_factory(args, log)
     results: list[RunResult] = []
     command = "python tests/llm/bench.py " + " ".join(argv)
-    with jsonl.open("w", encoding="utf-8") as sink:
-        def keep(r: RunResult) -> None:
-            sink.write(to_json(r) + "\n")
-            sink.flush()
-
+    with jsonl_sink(jsonl, to_json) as keep:
         try:
             results = run_bench([SCENARIOS[n] for n in names], models, runs=args.runs, runner=args.runner,
-                                run_one=run_one, arms=arms, sink=keep, log=log)
+                                run_one=run_one, arms=arms, sink=keep, log=log,
+                                continue_on_isolation=args.continue_on_isolation,
+                                max_consecutive_errors=args.max_consecutive_errors)
+        except BenchAborted as exc:
+            out.write_text(report(exc.results, runs=args.runs, models=models, arms=arms,
+                                  command=f"{command}  ({exc})", jsonl=jsonl.name), encoding="utf-8")
+            log(f"wrote {out} and {jsonl} (aborted)")
+            return EXIT_ABORTED
         except KeyboardInterrupt:
             results = load_jsonl([jsonl]) if jsonl.exists() else []
             out.write_text(report(results, runs=args.runs, models=models, arms=arms,

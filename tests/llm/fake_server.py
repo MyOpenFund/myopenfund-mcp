@@ -5,12 +5,14 @@
 Serves `make_server(SCENARIOS[NAME], skills=..., tmp_path=<a fresh temp dir>)` (the real server over the
 scenario's fake SEC, offline) on stdin/stdout, and closes it on exit. It runs as a plain script, outside
 pytest, so it puts `tests/` and `tests/llm/` on `sys.path` itself (the scenario modules import sibling test
-modules). stdout carries the MCP protocol only: logs go to stderr.
+modules). stdout carries the MCP protocol only: logs go to stderr. SIGTERM (Claude Code stopping its MCP
+servers) exits cleanly, so the indexer is closed and the temp dir removed.
 """
 from __future__ import annotations
 
 import argparse
 import logging
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -29,6 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skills", required=True, choices=("on", "off"))
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # SystemExit runs the finally and the cleanup below
     with tempfile.TemporaryDirectory(prefix="mof-fake-server-") as tmp:
         server = make_server(SCENARIOS[args.scenario], skills=args.skills == "on", tmp_path=Path(tmp))
         try:

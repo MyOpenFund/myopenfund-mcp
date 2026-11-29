@@ -189,12 +189,15 @@ def test_run_bench_scores_isolation_and_crashes_as_not_scored_and_times_runs():
 
     records = []
     out = bench.run_bench([SCENARIOS["tear_sheet"]], ["haiku"], runs=3, runner="claude", run_one=run_one,
-                          sink=records.append, log=lambda _line: None)
-    assert seen == [("tear_sheet", "haiku", arm, n) for arm in ("with", "without") for n in range(3)]
+                          sink=records.append, log=lambda _line: None, continue_on_isolation=True,
+                          max_consecutive_errors=0)
+    # arms interleaved: run n of both arms before run n + 1, so a drift over time hits both alike
+    assert seen == [("tear_sheet", "haiku", arm, n) for n in range(3) for arm in ("with", "without")]
     assert [r.error for r in out if r.arm == "with"] == [
         None, "IsolationError: Claude Code session not isolated: plugins: x", "RuntimeError: boom"]
     assert all(r.wall_s is not None and r.wall_s >= 0 for r in out) and records == out
-    assert not out[1].verdict.passed and out[1].runner == "claude"
+    with_runs = [r for r in out if r.arm == "with"]
+    assert not with_runs[1].verdict.passed and with_runs[1].runner == "claude"
 
 
 def test_jsonl_round_trip_keeps_answers_calls_and_wall_time(tmp_path):
@@ -209,6 +212,11 @@ def test_jsonl_round_trip_keeps_answers_calls_and_wall_time(tmp_path):
     assert bench.load_jsonl([path]) == [original]
     # a JSONL written before Verdict.parsed existed still loads (parsed False)
     del record["verdict"]["parsed"]
+    path.write_text(json.dumps(record) + "\n")
+    assert bench.load_jsonl([path]) == [original]
+    # ... and one written before the run metadata existed
+    for key in ("skill_rounds", "skill_digest", "claude_code_version", "resolved_model", "api_key_source"):
+        del record[key]
     path.write_text(json.dumps(record) + "\n")
     assert bench.load_jsonl([path]) == [original]
 
@@ -275,7 +283,7 @@ def test_claude_runner_removes_its_workdir_unless_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(bench, "workdir_root", lambda: root)
     used = []
 
-    def run_claude(scenario, *, model, arm, run, workdir, claude):
+    def run_claude(scenario, *, model, arm, run, workdir, claude, **_caps):
         used.append(workdir)
         (workdir / "x").write_text("x")
         return result(scenario.name, model=model, arm=arm, run=run)
@@ -330,7 +338,7 @@ def test_trigger_rates_per_split_exclude_errors():
             skills = [expected] if run < 2 else ["point-in-time" if expected == "filing-text" else "filing-text"]
         return result(scenario.name, run=run, skills=skills)
 
-    runs = trigger_eval.run_trigger_eval(run_one, runs=3, log=lambda _l: None)
+    runs = trigger_eval.run_trigger_eval(run_one, runs=3, log=lambda _l: None, continue_on_isolation=True)
     assert len(runs) == 60 and [r.run for r in runs[:3]] == [0, 1, 2]
     assert runs[2].error and runs[2].triggered is None
     tune = trigger_eval.rates(runs, "tune")
@@ -438,3 +446,164 @@ def test_stop_after_skill_lets_the_model_retry_an_unknown_name():
     loaded = {"role": "tool", "tool_name": "load_skill", "content": "---\nname: fact-check\n---\n..."}
     assert stop([{"role": "user", "content": "q"}, call, unknown, call, loaded], [])["content"] == trigger_eval.STOPPED
     assert len(asked) == 1
+
+
+# --- fix wave: abort, dedup, interleaving, CLI caps, trigger sink ------------------------------------------
+
+def quiet(_line: str) -> None:
+    pass
+
+
+def test_run_bench_aborts_on_isolation_after_keeping_what_it_has():
+    def run_one(scenario, model, arm, run):
+        if (run, arm) == (1, "without"):
+            raise IsolationError("Claude Code session not isolated: plugins: x")
+        return result(scenario.name, model=model, arm=arm, run=run)
+
+    records = []
+    with pytest.raises(bench.BenchAborted, match="isolat") as aborted:
+        bench.run_bench([SCENARIOS["tear_sheet"]], ["haiku"], runs=3, runner="claude", run_one=run_one,
+                        sink=records.append, log=quiet)
+    assert [(r.arm, r.run) for r in records] == [("with", 0), ("without", 0), ("with", 1), ("without", 1)]
+    assert aborted.value.results == records and records[-1].error.startswith("IsolationError")
+    out = bench.run_bench([SCENARIOS["tear_sheet"]], ["haiku"], runs=3, runner="claude", run_one=run_one,
+                          log=quiet, continue_on_isolation=True)
+    assert len(out) == 6
+
+
+def test_run_bench_aborts_after_consecutive_errors_of_any_kind():
+    errors = {1, 2, 4, 5, 6}  # call order: 0 ok, 1-2 errors, 3 ok (resets), 4-6 three in a row
+
+    def run_one(scenario, model, arm, run, calls=[]):  # noqa: B006 - a counter across calls
+        calls.append(1)
+        n = len(calls) - 1
+        if n == 5:
+            raise RuntimeError("boom")
+        return result(scenario.name, model=model, arm=arm, run=run, error="claude exit 1" if n in errors else None)
+
+    with pytest.raises(bench.BenchAborted, match="3 runs in a row") as aborted:
+        bench.run_bench([SCENARIOS["tear_sheet"]], ["haiku"], runs=6, runner="claude", run_one=run_one, log=quiet)
+    assert len(aborted.value.results) == 7
+    never = bench.run_bench([SCENARIOS["tear_sheet"]], ["haiku"], runs=2, runner="claude", log=quiet,
+                            run_one=lambda s, m, a, r: result(s.name, model=m, arm=a, run=r, error="down"),
+                            max_consecutive_errors=0)
+    assert len(never) == 4
+
+
+def test_run_bench_logs_the_auth_source_once():
+    def run_one(scenario, model, arm, run):
+        r = result(scenario.name, model=model, arm=arm, run=run)
+        r.api_key_source, r.claude_code_version, r.resolved_model = "none", "2.1.332", "claude-haiku-x"
+        return r
+
+    logged = []
+    bench.run_bench([SCENARIOS["tear_sheet"]], ["haiku"], runs=2, runner="claude", run_one=run_one,
+                    log=logged.append)
+    auth = [line for line in logged if "apiKeySource" in line]
+    assert len(auth) == 1 and "none" in auth[0] and "2.1.332" in auth[0]
+
+
+def test_cli_writes_what_it_has_and_exits_3_when_aborted(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+
+    def factory(args, log):
+        def run_one(scenario, model, arm, run):
+            if arm == "without":
+                raise IsolationError("plugins: x")
+            return result(scenario.name, model=model, arm=arm, run=run)
+        return run_one
+
+    out = tmp_path / "bench.md"
+    code = bench.main(["--runner", "claude", "--models", "haiku", "--scenarios", "tear_sheet", "--runs", "2",
+                       "--out", str(out)], runner_factory=factory, log=quiet)
+    assert code == 3
+    assert len((tmp_path / "bench.jsonl").read_text().splitlines()) == 2
+    assert "aborted" in out.read_text() and "IsolationError" in out.read_text()
+
+
+def test_load_jsonl_keeps_one_run_per_cell_the_later_file_winning(tmp_path, capsys):
+    first, rerun = tmp_path / "bench.jsonl", tmp_path / "rerun.jsonl"
+    first.write_text(bench.to_json(result(run=0, passed=False)) + "\n" + bench.to_json(result(run=1)) + "\n")
+    rerun.write_text(bench.to_json(result(run=0, passed=True, answer="the rerun")) + "\n")
+    loaded = bench.load_jsonl([first, rerun])
+    assert [(r.run, r.answer) for r in loaded] == [(0, "the rerun"), (1, "an answer")]
+    err = capsys.readouterr().err
+    assert err.count("replaces") == 1 and "rerun.jsonl" in err and "bench.jsonl" in err
+    assert bench.tally(loaded)[("claude", "tear_sheet", "haiku", "with")].scored == 2
+
+
+def test_cli_passes_the_caps_to_the_claude_runner(monkeypatch):
+    seen = {}
+
+    def run_claude(scenario, **kwargs):
+        seen.update(kwargs)
+        return result(scenario.name)
+
+    monkeypatch.setattr(bench.claude_runner, "run_claude", run_claude)
+    args = bench._run_parser().parse_args(["--runner", "claude", "--max-turns-margin", "4", "--max-budget-usd",
+                                           "1.5", "--allow-api-key"])
+    bench.make_run_one(args, quiet)(SCENARIOS["capex"], "haiku", "with", 0)
+    assert (seen["max_turns_margin"], seen["max_budget_usd"], seen["allow_api_key"]) == (4, 1.5, True)
+    defaults = bench._run_parser().parse_args(["--runner", "claude"])
+    assert defaults.max_turns_margin == bench.claude_runner.MAX_TURNS_MARGIN and defaults.max_budget_usd is None
+    assert defaults.allow_api_key is False and defaults.continue_on_isolation is False
+    assert defaults.max_consecutive_errors == bench.MAX_CONSECUTIVE_ERRORS == 3
+
+
+def test_trigger_eval_aborts_on_isolation_by_default():
+    def one(scenario, run):
+        raise IsolationError("plugins: x")
+
+    with pytest.raises(bench.BenchAborted) as aborted:
+        trigger_eval.run_trigger_eval(one, runs=2, log=quiet)
+    assert len(aborted.value.results) == 1 and aborted.value.results[0].error.startswith("IsolationError")
+
+
+def test_claude_trigger_run_caps_its_turns(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(bench, "workdir_root", lambda: tmp_path)
+
+    def run_claude(scenario, **kwargs):
+        seen.update(kwargs)
+        return result(scenario.name)
+
+    monkeypatch.setattr(trigger_eval, "run_claude", run_claude)
+    trigger_eval.claude_trigger_one("haiku", claude="claude", keep_workdirs=False)(
+        trigger_eval.trigger_scenario("q"), 0)
+    assert seen["max_turns"] == trigger_eval.TRIGGER_MAX_TURNS and seen["allow_api_key"] is False
+
+
+def test_trigger_cli_streams_a_jsonl_and_refuses_to_overwrite_it(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(bench.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+    monkeypatch.chdir(tmp_path)
+    sunk = []
+
+    def factory(args):
+        def one(scenario, run):
+            sunk.append((tmp_path / "trigger-claude-haiku.jsonl").read_text().count("\n"))
+            return result(scenario.name, skills=["fact-check"])
+        return one
+
+    argv = ["--runner", "claude", "--model", "haiku", "--runs", "1", "--split", "report"]
+    assert trigger_eval.main(argv, one_factory=factory, log=quiet) == 0
+    assert sunk == list(range(8))  # each run was on disk before the next one started
+    lines = (tmp_path / "trigger-claude-haiku.jsonl").read_text().splitlines()
+    assert len(lines) == 8 and json.loads(lines[0])["triggered"] == "fact-check"
+    assert (tmp_path / "trigger-claude-haiku.md").exists()
+    capsys.readouterr()
+    assert trigger_eval.main(argv, one_factory=factory, log=quiet) == 2 and "--force" in capsys.readouterr().err
+    assert trigger_eval.main([*argv, "--force"], one_factory=factory, log=quiet) == 0
+
+
+def test_trigger_cli_exits_3_and_keeps_the_report_when_aborted(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+
+    def factory(args):
+        def one(scenario, run):
+            raise IsolationError("plugins: x")
+        return one
+
+    out = tmp_path / "t.md"
+    argv = ["--runner", "claude", "--model", "haiku", "--runs", "1", "--out", str(out)]
+    assert trigger_eval.main(argv, one_factory=factory, log=quiet) == 3
+    assert "Aborted" in out.read_text() and len((tmp_path / "t.jsonl").read_text().splitlines()) == 1

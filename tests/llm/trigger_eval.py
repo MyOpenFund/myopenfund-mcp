@@ -2,8 +2,14 @@
 near-miss?
 
     python tests/llm/trigger_eval.py --runner ollama --model qwen3:8b [--runs 3] [--split all|tune|report]
-        [--out trigger.md] [--keep-workdirs]
-    python tests/llm/trigger_eval.py --runner claude --model haiku [--claude PATH] ...
+        [--out trigger-<runner>-<model>.md] [--force] [--keep-workdirs]
+    python tests/llm/trigger_eval.py --runner claude --model haiku [--claude PATH] [--max-turns 4]
+        [--max-budget-usd USD] [--allow-api-key] [--continue-on-isolation] [--max-consecutive-errors 3] ...
+
+Writes `--out` (default `trigger-<runner>-<model>.md`, `:` in the model name as `-`) and prints it, and next
+to it the `.jsonl` of every run, appended and flushed as each run ends (bench.jsonl_sink); an existing JSONL is
+overwritten only with `--force`. Aborts (exit 3, report and JSONL written) as the bench does: on the first
+IsolationError unless `--continue-on-isolation`, after `--max-consecutive-errors` not-scored runs in a row.
 
 `TRIGGER_QUESTIONS` holds 20 labelled questions: 10 that a skill answers (every recipe at least once) and 10
 near-misses on data the server does not serve or no skill covers (share price, screening, consensus,
@@ -15,7 +21,9 @@ runners, over a minimal scenario (`trigger_scenario`): the `WORLD` scenario's co
 skill served, since its world mounts the filing tools), the question replaced, no check (always passes) and no
 scenario skill (the base round limit). Triggered = the first skill loaded (`load_skill` on Ollama, the `Skill`
 tool on Claude Code), None when none. On Ollama the run stops as soon as a `load_skill` call has loaded
-a skill (`stop_after_skill`): only the trigger matters; Claude Code runs to its answer (no way to stop it).
+a skill (`stop_after_skill`): only the trigger matters. Claude Code cannot be stopped there, so its run is
+capped at `--max-turns` (`TRIGGER_MAX_TURNS`: room for a lookup before the `Skill` call and its result); a run
+cut by the cap is scored ("out of rounds"), its skills loaded still read.
 An unknown skill name loads nothing, so the Ollama run goes on.
 
 Rates per split, over scored runs (an error or IsolationError is not scored): right skill = triggered equals
@@ -46,6 +54,7 @@ from scenarios import SCENARIOS, Scenario, Verdict
 RUNS = 3
 TARGET_RIGHT = 0.8  # right-skill rate, reported (spec §7.4, configurable)
 TARGET_FALSE = 0.2  # near-miss false-trigger rate, reported
+TRIGGER_MAX_TURNS = 4  # claude --max-turns of a trigger run (not in the spec: a cost cap, --max-turns)
 WORLD = "tear_sheet"  # the fixture world the questions run over: companies with filings, every skill served
 STOPPED = "(trigger eval: stopped after the first skill load)"
 
@@ -141,11 +150,13 @@ def ollama_trigger_one(model: str, url: str) -> TriggerOne:
     return one
 
 
-def claude_trigger_one(model: str, *, claude: str, keep_workdirs: bool) -> TriggerOne:
+def claude_trigger_one(model: str, *, claude: str, keep_workdirs: bool, max_turns: int = TRIGGER_MAX_TURNS,
+                       max_budget_usd: float | None = None, allow_api_key: bool = False) -> TriggerOne:
     def one(scenario: Scenario, run: int) -> RunResult:
         workdir = bench.fresh_workdir()
         try:
-            return run_claude(scenario, model=model, arm="with", run=run, workdir=workdir, claude=claude)
+            return run_claude(scenario, model=model, arm="with", run=run, workdir=workdir, claude=claude,
+                              max_turns=max_turns, max_budget_usd=max_budget_usd, allow_api_key=allow_api_key)
         finally:
             if keep_workdirs:
                 bench.log_stderr(f"kept workdir {workdir}")
@@ -155,13 +166,20 @@ def claude_trigger_one(model: str, *, claude: str, keep_workdirs: bool) -> Trigg
 
 
 def run_trigger_eval(one: TriggerOne, *, runs: int = RUNS, indexes: Sequence[int] | None = None,
-                     log: bench.Log = bench.log_stderr) -> list[TriggerRun]:
-    out = []
+                     log: bench.Log = bench.log_stderr, sink: Callable[[TriggerRun], None] | None = None,
+                     continue_on_isolation: bool = False,
+                     max_consecutive_errors: int = bench.MAX_CONSECUTIVE_ERRORS) -> list[TriggerRun]:
+    """Every chosen question x run. Raises bench.BenchAborted (with the runs done, each already sunk) by the
+    bench's abort rule."""
+    out: list[TriggerRun] = []
+    rule = bench.AbortRule(continue_on_isolation=continue_on_isolation, max_consecutive_errors=max_consecutive_errors)
+    auth_logged = False
     chosen = list(range(len(TRIGGER_QUESTIONS))) if indexes is None else list(indexes)
     for index in chosen:
         question, expected = TRIGGER_QUESTIONS[index]
         for run in range(runs):
             start = time.monotonic()
+            result = None
             try:
                 result = one(trigger_scenario(question), run)
                 error, loaded = result.error, list(result.skills_loaded)
@@ -172,8 +190,16 @@ def run_trigger_eval(one: TriggerOne, *, runs: int = RUNS, indexes: Sequence[int
             got = None if error else (loaded[0] if loaded else None)
             out.append(TriggerRun(index, question, expected, run, got, loaded, error,
                                   round(time.monotonic() - start, 3)))
+            if sink is not None:
+                sink(out[-1])
+            if not auth_logged and result is not None and (line := bench.auth_line(result)):
+                log(line)
+                auth_logged = True
             log(f"[{index} {split_of(index)} run {run}] expected {expected}, triggered {got}"
                 + (f" — {error}" if error else ""))
+            if reason := rule.reason(error):
+                log(reason)
+                raise bench.BenchAborted(reason, out)
     return out
 
 
@@ -218,30 +244,63 @@ def report(runs: Sequence[TriggerRun], *, runner: str, model: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def main(argv: list[str] | None = None) -> int:
+def make_trigger_one(args: argparse.Namespace) -> TriggerOne:
+    if args.runner == "ollama":
+        return ollama_trigger_one(args.model, os.environ["MOF_MCP_IT_OLLAMA_URL"])
+    return claude_trigger_one(args.model, claude=args.claude, keep_workdirs=args.keep_workdirs,
+                              max_turns=args.max_turns, max_budget_usd=args.max_budget_usd,
+                              allow_api_key=args.allow_api_key)
+
+
+def default_out(runner: str, model: str) -> Path:
+    return Path(f"trigger-{runner}-{model.replace(':', '-').replace('/', '-')}.md")
+
+
+def main(argv: list[str] | None = None, *, one_factory: Callable[[argparse.Namespace], TriggerOne] = make_trigger_one,
+         log: bench.Log = bench.log_stderr) -> int:
     p = argparse.ArgumentParser(prog="trigger_eval.py", description="Trigger eval of the skill descriptions.")
     p.add_argument("--runner", required=True, choices=("ollama", "claude"))
     p.add_argument("--model", required=True, help="e.g. qwen3:8b (ollama), haiku (claude)")
     p.add_argument("--runs", type=int, default=RUNS)
     p.add_argument("--split", default="all", choices=("all", *SPLITS))
-    p.add_argument("--out", type=Path, help="markdown report (the JSONL of runs goes next to it); default stdout")
+    p.add_argument("--out", type=Path, help="markdown report (default trigger-<runner>-<model>.md); the JSONL of "
+                                            "runs goes next to it (.jsonl)")
+    p.add_argument("--force", action="store_true", help="overwrite an existing JSONL of the same name")
     p.add_argument("--claude", default="claude")
     p.add_argument("--keep-workdirs", action="store_true")
+    p.add_argument("--max-turns", type=int, default=TRIGGER_MAX_TURNS,
+                   help="claude --max-turns of each run (default %(default)s)")
+    bench.add_claude_caps(p)
     args = p.parse_args(argv)
+    bench.check_caps(p, args)
+    if args.max_turns < 1:
+        p.error("--max-turns must be at least 1")
     if problem := bench.preflight(args.runner, claude=args.claude):
         print(f"trigger_eval.py: {problem}", file=sys.stderr)
         return 2
-    one = (ollama_trigger_one(args.model, os.environ["MOF_MCP_IT_OLLAMA_URL"]) if args.runner == "ollama"
-           else claude_trigger_one(args.model, claude=args.claude, keep_workdirs=args.keep_workdirs))
+    out = args.out or default_out(args.runner, args.model)
+    jsonl = out.with_suffix(".jsonl")
+    if problem := bench.refuse_overwrite(jsonl, force=args.force):
+        print(f"trigger_eval.py: {problem}", file=sys.stderr)
+        return 2
+    out.parent.mkdir(parents=True, exist_ok=True)
+    one = one_factory(args)
     indexes = None if args.split == "all" else SPLITS[args.split]
-    runs = run_trigger_eval(one, runs=args.runs, indexes=indexes)
+    aborted: str | None = None
+    with bench.jsonl_sink(jsonl, lambda r: json.dumps(dataclasses.asdict(r), ensure_ascii=False)) as keep:
+        try:
+            runs = run_trigger_eval(one, runs=args.runs, indexes=indexes, log=log, sink=keep,
+                                    continue_on_isolation=args.continue_on_isolation,
+                                    max_consecutive_errors=args.max_consecutive_errors)
+        except bench.BenchAborted as exc:
+            runs, aborted = exc.results, str(exc)
     text = report(runs, runner=args.runner, model=args.model)
-    if args.out:
-        args.out.write_text(text, encoding="utf-8")
-        args.out.with_suffix(".jsonl").write_text(
-            "".join(json.dumps(dataclasses.asdict(r), ensure_ascii=False) + "\n" for r in runs), encoding="utf-8")
+    if aborted:
+        text += f"\n**Aborted** after {len(runs)} runs: {bench.cell_text(aborted)}\n"
+    out.write_text(text, encoding="utf-8")
     print(text, end="")
-    return 0
+    log(f"wrote {out} and {jsonl}" + (" (aborted)" if aborted else ""))
+    return bench.EXIT_ABORTED if aborted else 0
 
 
 if __name__ == "__main__":
