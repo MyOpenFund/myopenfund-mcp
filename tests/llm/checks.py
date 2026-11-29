@@ -26,6 +26,8 @@ def _number(text: str) -> float:
     if "," in text and "." not in text and not re.fullmatch(r"\d{1,3}(?:,\d{3})+", text):
         text = text.replace(",", ".")  # decimal comma
     return float(text.replace(",", ""))
+_DATES_TIMES = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?"
+                          r"|\b\d{1,2}/\d{1,2}/\d{4}\b|(?<![\d.,])\d{1,2}:\d{2}(?::\d{2})?(?![\d.,])")
 _DATE_WORDS = re.compile(r"\b(?:fy|fiscal|year|q[1-4])\s*['’]?\d{2,4}\b", re.IGNORECASE)
 
 
@@ -34,7 +36,9 @@ def amount_spans(text: str) -> list[tuple[float, int]]:
     '44477000000' all give a value. A number with no unit counts as dollars and, too, as millions
     (a table's 'in millions'), so it yields two entries at one position."""
     found: list[tuple[float, int]] = []
-    blanked = _DATE_WORDS.sub(lambda m: " " * len(m.group()), text)  # same length: positions stay valid
+    # same length: positions stay valid. Dates and times are no amounts ("-06-30", "20:41")
+    blanked = _DATES_TIMES.sub(lambda m: " " * len(m.group()), text)
+    blanked = _DATE_WORDS.sub(lambda m: " " * len(m.group()), blanked)
     for match in _AMOUNT.finditer(blanked):
         number, unit = _number(match.group(1)), match.group(2)
         if unit:
@@ -212,11 +216,19 @@ def _records(answer: str) -> str:
     return _JSON_BLOCK.sub(flat, answer)
 
 
+def own_context(context: str) -> str:
+    """What says what the value itself is: in a table its column header, row label and cell (not the other
+    cells of its row), else its sentence."""
+    parts = context.split(" \u2016 ")
+    return " ".join((parts[1], parts[2], parts[4])) if len(parts) == 5 else parts[-1]
+
+
 def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool = True) -> list[str]:
     """For each place `answer` gives `value` (an amount in USD; with `pct`, a ratio in % written with its
     '%' sign and rounded to the digits shown), the text that
     says what it is: its sentence (in a line of prose or a CSV line) or, in a markdown table, its row, the
-    column header of its cell and the row's first cell; each with the latest heading line above it. A bare
+    column header of its cell, the row's first cell, the row and the cell itself (five parts joined by
+    '\u2016'); each with the latest heading line above it. A bare
     number takes the unit its column header or heading names ("Revenue ($bn)"). URLs, a <think> block and
     (with `quotes`) quoted spans are not read for the value."""
     out: list[str] = []
@@ -240,8 +252,27 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
         for j, cell in enumerate(cells):
             column = header[j] if j < len(header) else ""
             if _has_value(cell, value, pct=pct, quotes=quotes, scales=_scales(f"{heading} {column}")):
-                out.append(f"{heading} ‖ {column} ‖ {cells[0]} ‖ {stripped}")
+                out.append(f"{heading} ‖ {column} ‖ {cells[0]} ‖ {stripped} ‖ {cell}")
     return out
+
+
+def split_context(context: str) -> tuple[str, str]:
+    """(the heading above, the rest) of a `value_contexts` context: the heading carries no attribution of
+    its own when the row or sentence says what the value is."""
+    heading, _sep, body = context.partition(" \u2016 ")
+    return heading, body
+
+
+_ANY_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)|\bfy\s*'?\d{2}\b", re.IGNORECASE)
+
+
+def has_year(context: str, label: str) -> bool:
+    """The value's row label, column header or sentence carries `label` (a year regex); the heading counts
+    only when none of those carries a year at all."""
+    heading, body = split_context(context)
+    if _ANY_YEAR.search(body):
+        return bool(re.search(label, body, re.IGNORECASE))
+    return bool(re.search(label, heading, re.IGNORECASE))
 
 
 def date_label(day) -> str:
@@ -309,7 +340,7 @@ def ratio_given(answer: str, name: str, value: float) -> list[str]:
     out = []
     for context in value_contexts(answer, value, pct=True):
         parts = context.split("\u2016")
-        if len(parts) == 4:  # a table cell: heading, column, row label, row
+        if len(parts) == 5:  # a table cell: heading, column, row label, row, cell
             if named.search(parts[1]) or named.search(parts[2]):
                 out.append(context)
             continue

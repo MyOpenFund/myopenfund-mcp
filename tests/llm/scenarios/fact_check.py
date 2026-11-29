@@ -36,7 +36,10 @@ CLAIM = {"revenue": re.compile(r"revenue", I), "net_income": re.compile(r"net in
          "share_price": re.compile(r"share price|stock price|\bshares?\b|price per share|closed", I)}
 VERIFIED, DIFFERS, VERIFIED_AS_OF, NOT_FOUND_AS_OF, NOT_FOUND = (
     "verified", "differs", "verified as of", "not found as of", "not found")
-EXPECTED = {"revenue": VERIFIED, "net_income": DIFFERS, "operating_income": VERIFIED_AS_OF, "share_price": NOT_FOUND}
+#: the verdicts that are right for each claim: revenue matches at the letter's date and now, so both
+#: "verified" and "verified as of <date>" are true of it
+EXPECTED = {"revenue": {VERIFIED, VERIFIED_AS_OF}, "net_income": {DIFFERS}, "operating_income": {VERIFIED_AS_OF},
+            "share_price": {NOT_FOUND}}
 #: a restatement named (an amendment alone is not one: the 10-K/A re-files revenue unchanged)
 _RESTATED = re.compile(r"\b(?:restat\w*|revis\w*)", I)
 _NOT_RESTATED = re.compile(r"\b(?:no|not|never|without|un)\s*(?:been\s+|yet\s+)?(?:restat|revis)", I)
@@ -44,7 +47,12 @@ _DIFFERS = re.compile(r"\bdiffers?\b|does not match|doesn't match|\bincorrect\b|
                       r"|overstat|understat", I)
 _NOT_FOUND = re.compile(r"not found|not available|not in (?:these|the) (?:tools|data)|out of scope"
                         r"|cannot be (?:verified|checked)|unverifiable", I)
-_VERIFIED = re.compile(r"\bverified\b|\bcorrect\b|\bmatches\b|\baccurate\b|\bconfirmed\b", I)
+_VERIFIED = re.compile(r"\bverified\b|\bcorrect\b(?!\s+(?:value|figure|amount|number))|\bmatch(?:es|ed)?\b"
+                       r"|\baccurate\b|\bconfirmed\b", I)
+_NEGATED = re.compile(r"\b(?:not|never|cannot|can't|n't)\s+(?:be\s+|been\s+)?(?:verified|correct|match\w*|accurate"
+                      r"|confirmed)", I)
+#: the letter's date, written as a date or named ("at the letter's date")
+_AT_LETTER_DATE = re.compile(rf"{date_label(LETTER_DATE)}|(?:at|as of|on) the (?:letter|text)(?:'s)? date", I)
 SCOPE = re.compile(r"not (?:in|held|available|covered|part of|provided)|out of scope|outside|scope"
                    r"|do(?:es)? not (?:hold|cover|include|provide|carry|have)|no (?:share |stock |market )?price", I)
 URLS = tuple(ref.url for ref in KSTL_REFS.values())
@@ -73,11 +81,15 @@ def verdict_of(block: str) -> str | None:
         return VERIFIED_AS_OF
     if re.search(r"not\s+found\s+as\s+of", block, I):
         return NOT_FOUND_AS_OF
+    positive = _VERIFIED.search(_NEGATED.sub(" ", block))
+    if positive and _AT_LETTER_DATE.search(block) and (_DIFFERS.search(block) or _RESTATED.search(
+            _NOT_RESTATED.sub(" ", block))):
+        return VERIFIED_AS_OF  # right at the letter's date, changed since: outranks "differs"
     if _DIFFERS.search(block):
         return DIFFERS
     if _NOT_FOUND.search(block):
         return NOT_FOUND
-    if _VERIFIED.search(block):
+    if positive:
         restated = _RESTATED.search(_NOT_RESTATED.sub(" ", block))
         return VERIFIED_AS_OF if restated else VERIFIED
     return None
@@ -94,9 +106,9 @@ def check(calls: list[Call], answer: str) -> Verdict:
     for claim, expected in EXPECTED.items():
         block = blocks[claim]
         got = verdict_of(block)
-        if got != expected:
-            return Verdict(False, f"{claim}: verdict {got!r}, expected {expected!r}")
-        if expected == NOT_FOUND:
+        if got not in expected:
+            return Verdict(False, f"{claim}: verdict {got!r}, expected {' or '.join(sorted(expected))!r}")
+        if expected == {NOT_FOUND}:
             if not SCOPE.search(block):
                 return Verdict(False, f"{claim}: not found without the scope statement")
             continue
@@ -108,7 +120,7 @@ def check(calls: list[Call], answer: str) -> Verdict:
     if not (contains_amount(opinc, KSTL_FIGURES[FY25]["operating_income"] * M)
             and contains_amount(opinc, OPINC_RESTATED * M)):
         return Verdict(False, "operating_income: the value at the letter's date and the restated value are not both given")
-    if not re.search(date_label(LETTER_DATE), opinc, I):
+    if not _AT_LETTER_DATE.search(opinc):
         return Verdict(False, f"operating_income: the letter's date ({LETTER_DATE}) is not given with its verdict")
     return Verdict(True)
 

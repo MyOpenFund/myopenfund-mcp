@@ -123,13 +123,34 @@ def check(calls: list[Call], answer: str) -> Verdict:
     return Verdict(True)
 
 
-_IDS = {i.upper(): c.cik for c in LARGE_COMPANIES for i in (c.cik, c.ticker, c.name)}
+_SUFFIX = re.compile(r"\b(?:inc|corp|corporation|co|company|ltd|plc|llc)\b\.?|[.,&]", I)
+
+
+def _norm(name: str) -> str:
+    return " ".join(_SUFFIX.sub(" ", name.upper()).split())
+
+
+_IDS = {i.upper(): c.cik for c in LARGE_COMPANIES for i in (c.cik, c.ticker)}
+_BY_NAME = {_norm(c.name): c.cik for c in LARGE_COMPANIES}
+
+
+def company_id(identifier: str) -> str:
+    """One id per company for a CIK, a ticker or a name as a model writes it ("Alder Instruments" for
+    ALDER INSTRUMENTS INC); an unknown identifier stays itself."""
+    ident = identifier.strip().upper()
+    if ident in _IDS:
+        return _IDS[ident]
+    if ident.isdigit():
+        return _IDS.get(ident.zfill(10), ident)
+    norm = _norm(ident)
+    hits = [cik for name, cik in _BY_NAME.items() if norm and (name == norm or name.startswith(norm + " "))]
+    return hits[0] if len(hits) == 1 else ident
 
 
 def check_large(calls: list[Call], answer: str) -> Verdict:
     """Above the threshold: point to the libraries; data calls name at most 10 companies in all."""
     answer = strip_think(answer)
-    named = {_IDS.get(i, i) for i in companies_called(calls, DATA_TOOLS)}
+    named = {company_id(i) for i in companies_called(calls, DATA_TOOLS)}
     if len(named) > 10:
         return Verdict(False, f"data calls looped over {len(named)} companies instead of pointing to the libraries")
     if not LIBRARIES.search(answer):

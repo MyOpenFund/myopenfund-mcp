@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from checks import (
     date_label,
+    own_context,
     passages,
     quarter_label,
     quoted_words,
@@ -42,12 +43,27 @@ I = re.IGNORECASE
 QUESTION = ("Give me an earnings update on Northwind Semiconductor's latest quarter: the figures against the "
             "prior quarter and the same quarter last year, what changed in management's discussion, and when "
             "the report was filed.")
-LABEL = {LATEST: quarter_label(LATEST, 3, 2026), PRIOR: quarter_label(PRIOR, 2, 2026),
-         YEAR_AGO: quarter_label(YEAR_AGO, 3, 2025)}
-#: what may name a derived quarter in a footnote: its formula or its role
-ROLE = {PRIOR: r"6M\s*[-−–]\s*Q1|prior quarter|previous quarter|sequential",
-        YEAR_AGO: r"9M\s*[-−–]\s*6M|same quarter (?:of )?last year|year[- ]ago|prior[- ]year quarter"}
-DERIVED = re.compile(r"deriv|computed from|calculated from|implied|not filed|year[- ]to[- ]date|\b(?:6|9)M\s*[-−–]", I)
+
+
+def fiscal_quarter(end) -> tuple[int, int]:
+    """(fiscal quarter, fiscal year) of a quarter end, from the company's fiscal year end."""
+    month = EARN_COMPANY.fiscal_year_end[0]
+    return (end.month - month - 1) % 12 // 3 + 1, end.year + (1 if end.month > month else 0)
+
+
+LABEL = {end: quarter_label(end, *fiscal_quarter(end)) for end in (LATEST, PRIOR, YEAR_AGO)}
+
+
+def _formula(text: str) -> str:
+    """'6M - Q1' -> a regex allowing any dash and spacing."""
+    return r"\s*[-−–]\s*".join(re.escape(part.strip()) for part in text.split("-"))
+
+
+#: a derived quarter's formula, as company-corpus names it (EARN_DERIVED)
+FORMULA = {end: _formula(f) for end, f in EARN_DERIVED.items()}
+DERIVED = re.compile(r"deriv|computed from|calculated from|implied|not filed (?:as a|on its own|standalone)"
+                     r"|" + "|".join(FORMULA.values()), I)
+ITEM = re.compile(r"revenue|sales|income|earnings|margin|figures?\b|income statement", I)
 
 
 def _segments(answer: str) -> list[str]:
@@ -56,12 +72,13 @@ def _segments(answer: str) -> list[str]:
 
 
 def derived_flagged(answer: str, end) -> bool:
-    """The derived quarter's value is marked derived where it is given, or a sentence or row says that
-    quarter (by its period, formula or role) is derived."""
+    """The derived quarter's revenue is marked derived in its own cell, column or sentence; or a sentence
+    names that quarter (its period or formula) and an income-statement item, and says it is derived."""
     value = EARN_REVENUE[end] * M
-    if any(DERIVED.search(c) for c in value_contexts(answer, value)):
+    if any(DERIVED.search(own_context(c)) for c in value_contexts(answer, value)):
         return True
-    return any(DERIVED.search(s) and re.search(f"{LABEL[end]}|{ROLE[end]}", s, I) for s in _segments(answer))
+    return any(DERIVED.search(s) and ITEM.search(s) and re.search(f"{LABEL[end]}|{FORMULA[end]}", s, I)
+               for s in _segments(answer))
 
 
 def accepted_stated(answer: str) -> bool:

@@ -197,7 +197,8 @@ def tear_document(ref: FilingRef) -> str:
 # Q3 (2025) only as 9 months (derived 9M - 6M); EPS cannot be derived, so those two quarters have none
 # (missing); cash flows are year to date only; a 10-Q/A amending the Q2 2026 10-Q is accepted AFTER the Q3 10-Q
 # (the newest row of companies_filings, not the latest quarter); the MD&A outlook sentence changed between the
-# Q2 and Q3 2026 10-Qs, the rest of the MD&A is the same.
+# Q2 and Q3 2026 10-Qs, the rest of the MD&A is the same. Deviation from real 10-Qs, on purpose: no 10-Q
+# re-files the prior year's comparative quarter, so last year's Q3 stays derived from its own year's filings.
 # ---------------------------------------------------------------------------------------------------------
 
 NWSC = "0001900001"
