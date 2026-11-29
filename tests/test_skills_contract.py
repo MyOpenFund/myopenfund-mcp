@@ -32,6 +32,10 @@ KINDS = ("base", "recipe")
 
 #: Words each skill must say (filled with the skills, Tasks 5-8). A packaged skill without an entry fails.
 MUST_MENTION: dict[str, tuple[str, ...]] = {
+    "company-tear-sheet": ("fiscal year end", "companies_fundamentals(", "metrics=", "companies_search_filings(",
+                           "url", "Sources"),
+    "earnings-update": ("companies_filings(", "forms=['10-Q']", "frequency='quarterly'", "derived", "accepted_utc",
+                        "same quarter last year"),
     "company-figures": ("companies_resolve(", "companies_fundamentals(", "concepts=", "metrics=", "next_cursor",
                         "10", "fiscal year", "derived", "Amazon", "sector_relevant", "capex"),
     "filing-text": ("companies_fetch_filings(", "companies_search_filings(", "companies_read_filing(", "chunk_id",
