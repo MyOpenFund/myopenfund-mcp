@@ -31,6 +31,7 @@ stops the server at start with a clear configuration error (it never runs silent
 - [HTTP deployment](https://github.com/MyOpenFund/myopenfund-mcp#http-deployment)
 - [Deploying the rag toolset](https://github.com/MyOpenFund/myopenfund-mcp#deploying-the-rag-toolset)
 - [Tools](https://github.com/MyOpenFund/myopenfund-mcp#tools)
+- [Skills](https://github.com/MyOpenFund/myopenfund-mcp#skills)
 - [Errors](https://github.com/MyOpenFund/myopenfund-mcp#errors)
 - [Tiers and tokens](https://github.com/MyOpenFund/myopenfund-mcp#tiers-and-tokens)
 - [Configuration and limits](https://github.com/MyOpenFund/myopenfund-mcp#configuration-and-limits)
@@ -934,6 +935,51 @@ them `0700` for its own uid). Configuration:
   share) should raise `MOF_COMPANIES_QUERY_TIMEOUT_S`, e.g. to 90; the client's own tool-call timeout must
   then be longer than that too.
 
+## Skills
+
+The server also publishes [Agent Skills](https://github.com/modelcontextprotocol/ext-skills) (MCP skills
+extension): short instructions, as `skill://<name>/SKILL.md` resources, on answering common analyst
+questions with these tools. Base skills explain one family of tools; recipes produce a fixed deliverable.
+
+| Skill | Kind | For |
+|---|---|---|
+| `company-figures` | base | Standard financials and ratios with `companies_fundamentals`, peers aligned by fiscal year. |
+| `point-in-time` | base | What was known at a past date (`as_of`, `known_at`), restatements, filing times (`accepted_utc`). |
+| `raw-xbrl-facts` | base | Raw XBRL tags with `companies_facts`, when no standard concept fits. |
+| `filing-text` | base | Fetch, search, read and quote the text of 10-K and 10-Q filings. |
+| `company-tear-sheet` | recipe | One-page overview: five fiscal years, peers, management quoted, sources. |
+| `earnings-update` | recipe | Latest 10-Q against the prior quarter and the same quarter last year, MD&A changes. |
+| `backtest-panel` | recipe | Point-in-time panel at an `as_of`, event times, reproducibility note; points larger panels to company-corpus. |
+| `fact-check` | recipe | Each figure of a text: verified, differs, verified as of a date, or not found, with its source. |
+
+A skill is served only when every tool it cites is mounted: without the filing-text tools, `filing-text`,
+`company-tear-sheet`, `earnings-update` and `fact-check` are not served. `server_info` lists the served
+skills with the digest of each `SKILL.md`. `MOF_SKILLS_ENABLED=false` serves none.
+
+**Clients that load them** (beta everywhere, November 2026): Claude Code 2.1.331 or later, in interactive
+sessions only (not `claude -p`, cloud sessions or the Agent SDK; Anthropic models only), as
+`/<server>:<skill>`; claude.ai and Claude Desktop connectors (a remote connector, so the HTTP deployment);
+VS Code 1.147 or later (Copilot chat; some setups need `chat.agentHost.mcpSkills.enabled`). Some other clients
+(fast-agent, MCPJam, mcpc, MCP Inspector 2.6 or later) load them in beta; for clients driving local models
+(Ollama-based, LM Studio) we found no support (November 2026).
+
+**Approval.** Claude Code asks you to approve each version of a skill before using it; other clients may.
+A new version is a new digest of its `SKILL.md` in `server_info`: a skill's `metadata.version` is the
+release in which it last changed, so a release that leaves a skill alone does not ask for approval again.
+
+**Other tools.** The skills are plain folders: copy them into any tool that reads Agent Skills, e.g. a
+project's Claude Code skills folder:
+
+```bash
+mkdir -p .claude/skills
+root="$(uvx --from myopenfund-mcp python -c 'import myopenfund_mcp.skills as s; print(s.SKILLS_ROOT)')"
+for skill in "$root"/*/SKILL.md; do cp -R "$(dirname "$skill")" .claude/skills/; done
+```
+
+Installed with pip in a virtual environment, run `python -c ...` from that environment instead of
+`uvx --from myopenfund-mcp python -c ...`. From a clone, the skill folders are `src/myopenfund_mcp/skills/*/`.
+A copied skill still needs this server's tools.
+
 ## Errors
 
 Tool errors are MCP tool errors whose message starts with a stable code, `[code] message`, so agents can
@@ -1093,6 +1139,7 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_SEARCH_RRF_K` | `60` | Constant k of the reciprocal-rank fusion of a filings search (1-1000). |
 | `MOF_SEARCH_CANDIDATES` | `50` | Passages each retriever hands to the fusion (1-1000). |
 | `MOF_SEARCH_EIGENMIND` | `false` | Select a filings search's passages for diversity (rag-engine's eigenmind selection over the fused candidates). Off: in the filings evaluation (rag-engine, 2026-11) it was no better than plain hybrid ranking, and worse when it changed the selection. Needs the `[filings]` extra. |
+| `MOF_SKILLS_ENABLED` | `true` | Serve the packaged Agent Skills (`skill://` resources, MCP skills extension). A skill is served only when every tool it cites is mounted on this server; `false` serves none and drops the extension. |
 | `MOF_FILINGS_DEFAULT_FORMS` | `10-K` | Comma-separated form types fetched when the caller names none. |
 | `MOF_CHUNK_MAX_TOKENS` | `480` | Largest passage of the local filings index, in tokens (16-8192). |
 | `MOF_CHUNK_OVERLAP_TOKENS` | `32` | Tokens shared by neighbouring passages (0-2048, below `MOF_CHUNK_MAX_TOKENS`). |

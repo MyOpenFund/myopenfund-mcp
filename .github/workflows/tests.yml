@@ -62,6 +62,19 @@ jobs:
           pip install build==1.6.1 twine==7.0.0
           python -m build . --outdir dist
           twine check --strict dist/*
+      - name: Check the wheel carries the packaged skills
+        run: |
+          python - <<'EOF'
+          import pathlib, sys, zipfile
+          (wheel,) = pathlib.Path("dist").glob("*.whl")
+          listed = set(zipfile.ZipFile(wheel).namelist())
+          skills = sorted(p.relative_to("src").as_posix()
+                          for p in pathlib.Path("src/myopenfund_mcp/skills").glob("*/SKILL.md"))
+          missing = [s for s in skills if s not in listed]
+          if not skills or missing:
+              sys.exit(f"the wheel lacks the packaged skills: {missing or 'none found under src/'}")
+          print(f"{len(skills)} packaged skills in {wheel.name}")
+          EOF
       - name: Smoke install in a fresh venv
         run: |
           python -m venv "$RUNNER_TEMP/smoke"

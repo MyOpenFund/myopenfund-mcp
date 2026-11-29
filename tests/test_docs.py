@@ -32,6 +32,19 @@ def test_readme_has_the_no_infrastructure_section():
         assert needle in section, needle
 
 
+SKILL_NAMES = ("company-figures", "point-in-time", "raw-xbrl-facts", "filing-text", "company-tear-sheet",
+               "earnings-update", "backtest-panel", "fact-check")
+
+
+def test_readme_has_the_skills_section():
+    text = (ROOT / "README.md").read_text()
+    assert text.count("\n## Skills\n") == 1
+    section = text.split("\n## Skills\n", 1)[1].split("\n## ", 1)[0]
+    for needle in (*SKILL_NAMES, "MOF_SKILLS_ENABLED", "2.1.331", "1.147", "src/myopenfund_mcp/skills/",
+                   ".claude/skills/"):
+        assert needle in section, needle
+
+
 ENV_EXAMPLE = (ROOT / ".env.example").read_text()
 DEPLOYMENT_ONLY = {"MOF_MCP_BIND_ADDR", "MOF_MCP_BIND_PORT", "MOF_VAULT_DOCKER_NETWORK"}
 # Settings field for each server variable, to compare the documented default.
@@ -66,6 +79,7 @@ FIELDS = {
     "MOF_CACHE_MAX_GB": "cache_max_gb", "MOF_CACHE_EVICT_TO": "cache_evict_to",
     "MOF_CACHE_TMP_GRACE_S": "cache_tmp_grace_s", "MOF_CACHE_TTL_SUBMISSIONS_H": "cache_ttl_submissions_h",
     "MOF_CACHE_TTL_COMPANYFACTS_H": "cache_ttl_companyfacts_h", "MOF_FILINGS_MAX_DOCS": "filings_max_docs",
+    "MOF_SKILLS_ENABLED": "skills_enabled",
     "MOF_FILINGS_SEARCH_DEFAULT_LIMIT": "filings_search_default_limit",
     "MOF_FILINGS_SEARCH_MAX_LIMIT": "filings_search_max_limit",
     "MOF_FILINGS_SEARCH_MAX_DOCS": "filings_search_max_docs",
