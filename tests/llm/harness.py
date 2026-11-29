@@ -61,6 +61,7 @@ class RunResult:
     skills_loaded: list[str]  # each load_skill answered with a skill, in order
     error: str | None  # a harness or transport error (Ollama unreachable...), not a failed check
     answer: str = ""  # the model's final answer as it said it ("" without one: error or out of rounds)
+    wall_s: float | None = None  # wall time of the run in seconds, set by the bench (bench.run_bench)
 
 
 def sampling(run: int) -> dict:

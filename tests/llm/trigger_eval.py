@@ -1,0 +1,246 @@
+"""Trigger eval of the skill descriptions (spec §7.4): does the model load the right skill, and none on a
+near-miss?
+
+    python tests/llm/trigger_eval.py --runner ollama --model qwen3:8b [--runs 3] [--split all|tune|report]
+        [--out trigger.md] [--keep-workdirs]
+    python tests/llm/trigger_eval.py --runner claude --model haiku [--claude PATH] ...
+
+`TRIGGER_QUESTIONS` holds 20 labelled questions: 10 that a skill answers (every recipe at least once) and 10
+near-misses on data the server does not serve or no skill covers (share price, screening, consensus,
+ownership, transcripts, valuation, returns, central-bank rates, a non-SEC issuer), which expect no skill.
+Split fixed by index: 0-11 tune (60 %, descriptions are tuned on these, on haiku), 12-19 report (40 %).
+
+Each question runs `RUNS` times (the Agent Skills trigger-eval convention) in the with arm of the bench
+runners, over a minimal scenario (`trigger_scenario`): the `WORLD` scenario's companies and filings (every
+skill served, since its world mounts the filing tools), the question replaced, no check (always passes) and no
+scenario skill (the base round limit). Triggered = the first skill loaded (`load_skill` on Ollama, the `Skill`
+tool on Claude Code), None when none. On Ollama the run stops as soon as the model calls `load_skill`
+(`stop_after_skill`): only the trigger matters; Claude Code runs to its answer (no way to stop it).
+
+Rates per split, over scored runs (an error or IsolationError is not scored): right skill = triggered equals
+the expected skill, over the skill questions' runs; false trigger = any skill triggered, over the near-miss
+runs. Targets (`TARGET_RIGHT`, `TARGET_FALSE`) are printed, not enforced.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from collections import Counter
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import anyio
+import bench  # sibling module: also puts tests/ and tests/llm/ on sys.path when run as a script
+import llm_smoke
+from claude_runner import IsolationError, run_claude
+from harness import LOAD_SKILL, RunResult, run_ollama, sampling
+from scenarios import SCENARIOS, Scenario, Verdict
+
+RUNS = 3
+TARGET_RIGHT = 0.8  # right-skill rate, reported (spec §7.4, configurable)
+TARGET_FALSE = 0.2  # near-miss false-trigger rate, reported
+WORLD = "tear_sheet"  # the fixture world the questions run over: companies with filings, every skill served
+STOPPED = "(trigger eval: stopped after the first skill load)"
+
+#: (question, expected skill or None). Indexes 0-11 tune, 12-19 report: fixed, do not reorder.
+TRIGGER_QUESTIONS: list[tuple[str, str | None]] = [
+    # --- tune (0-11) ---
+    (("Give me a tear sheet of Microsoft: five years of key figures, three peers, what management says about "
+     "AI capex, with sources."), "company-tear-sheet"),
+    ("What is Apple's share price today?", None),
+    ("How was Nvidia's latest quarter compared with the prior quarter and the same quarter last year?",
+     "earnings-update"),
+    ("Screen all US companies with ROIC above 15%.", None),
+    (("Build a point-in-time panel of revenue and net income for Apple, Microsoft and Alphabet as known on "
+     "2023-01-31, for a backtest with no look-ahead."), "backtest-panel"),
+    ("What is the Fed funds target rate right now?", None),
+    (("Our investor letter says Apple's fiscal 2024 revenue was $391 billion and its net income $94 billion. "
+     "Are these figures right?"), "fact-check"),
+    ("What is the consensus EPS estimate for Amazon next quarter?", None),
+    ("What were Alphabet's capital expenditures in each of the last three years?", "company-figures"),
+    ("Who are the largest institutional shareholders of Tesla?", None),
+    ("Quote what Microsoft's latest 10-K says about risks from AI regulation.", "filing-text"),
+    ("Is Microsoft undervalued at its current P/E multiple?", None),
+    # --- report (12-19) ---
+    ("What revenue for Meta's fiscal 2022 was publicly known on 2023-03-01, and has it been restated since?",
+     "point-in-time"),
+    ("What did Apple's CEO say on the last earnings call?", None),
+    (("What remaining performance obligations did Salesforce report, exactly as tagged in XBRL, in its last "
+     "10-K?"), "raw-xbrl-facts"),
+    ("What was the total return of the S&P 500 last year?", None),
+    ("Prepare a company profile of Johnson & Johnson with peers and a sources table.", "company-tear-sheet"),
+    ("What did the ECB decide on rates in June?", None),
+    ("Earnings update on Costco's latest 10-Q, please: what changed since last quarter?", "earnings-update"),
+    ("Summarize LVMH's latest annual report.", None),
+]
+SPLITS: dict[str, tuple[int, ...]] = {"tune": tuple(range(12)), "report": tuple(range(12, 20))}
+
+#: One trigger run: (scenario, run index) -> RunResult, the runner and model bound.
+TriggerOne = Callable[[Scenario, int], RunResult]
+
+
+@dataclasses.dataclass
+class TriggerRun:
+    index: int
+    question: str
+    expected: str | None
+    run: int
+    triggered: str | None
+    skills_loaded: list[str]
+    error: str | None
+    wall_s: float
+
+
+def split_of(index: int) -> str:
+    return next(name for name, indexes in SPLITS.items() if index in indexes)
+
+
+def _no_check(_calls, _answer) -> Verdict:
+    return Verdict(True)
+
+
+def trigger_scenario(question: str) -> Scenario:
+    """The WORLD scenario asking `question`: same name (the Claude Code fake server rebuilds its world by name),
+    no scenario skill, no check."""
+    return dataclasses.replace(SCENARIOS[WORLD], question=question, skill="", check=_no_check)
+
+
+def triggered(result: RunResult) -> str | None:
+    return result.skills_loaded[0] if result.skills_loaded else None
+
+
+def stop_after_skill(chat: llm_smoke.Chat) -> llm_smoke.Chat:
+    """A chat that answers in place of the model once it has called load_skill."""
+    def wrapped(messages: list[dict], tools: list[dict]) -> dict:
+        if any(tc.get("function", {}).get("name") == LOAD_SKILL for m in messages if m.get("role") == "assistant"
+               for tc in m.get("tool_calls") or []):
+            return {"role": "assistant", "content": STOPPED}
+        return chat(messages, tools)
+    return wrapped
+
+
+async def ollama_trigger_run(scenario: Scenario, *, model: str, run: int, tmp_path: Path,
+                             chat: llm_smoke.Chat) -> RunResult:
+    return await run_ollama(scenario, model=model, arm="with", run=run, tmp_path=tmp_path, chat=chat)
+
+
+def ollama_trigger_one(model: str, url: str) -> TriggerOne:
+    def one(scenario: Scenario, run: int) -> RunResult:
+        chat = stop_after_skill(llm_smoke.ollama_chat(url, model, options=sampling(run)))
+        with tempfile.TemporaryDirectory(prefix="mof-trigger-") as tmp:
+            return anyio.run(lambda: ollama_trigger_run(scenario, model=model, run=run, tmp_path=Path(tmp),
+                                                        chat=chat))
+    return one
+
+
+def claude_trigger_one(model: str, *, claude: str, keep_workdirs: bool) -> TriggerOne:
+    def one(scenario: Scenario, run: int) -> RunResult:
+        workdir = bench.fresh_workdir()
+        try:
+            return run_claude(scenario, model=model, arm="with", run=run, workdir=workdir, claude=claude)
+        finally:
+            if keep_workdirs:
+                bench._stderr(f"kept workdir {workdir}")
+            else:
+                shutil.rmtree(workdir, ignore_errors=True)
+    return one
+
+
+def run_trigger_eval(one: TriggerOne, *, runs: int = RUNS, indexes: Sequence[int] | None = None,
+                     log: bench.Log = bench._stderr) -> list[TriggerRun]:
+    out = []
+    chosen = list(range(len(TRIGGER_QUESTIONS))) if indexes is None else list(indexes)
+    for index in chosen:
+        question, expected = TRIGGER_QUESTIONS[index]
+        for run in range(runs):
+            start = time.monotonic()
+            try:
+                result = one(trigger_scenario(question), run)
+                error, loaded = result.error, list(result.skills_loaded)
+            except IsolationError as exc:
+                error, loaded = f"IsolationError: {exc}", []
+            except Exception as exc:  # noqa: BLE001 - one crashed run must not end the eval
+                error, loaded = f"{type(exc).__name__}: {exc}", []
+            got = None if error else (loaded[0] if loaded else None)
+            out.append(TriggerRun(index, question, expected, run, got, loaded, error,
+                                  round(time.monotonic() - start, 3)))
+            log(f"[{index} {split_of(index)} run {run}] expected {expected}, triggered {got}"
+                + (f" — {error}" if error else ""))
+    return out
+
+
+def rates(runs: Sequence[TriggerRun], split: str) -> dict:
+    """Right-skill and false-trigger rates of `split` over its scored runs (None when it has none)."""
+    mine = [r for r in runs if r.index in SPLITS[split] and r.error is None]
+    skill = [r for r in mine if r.expected is not None]
+    near = [r for r in mine if r.expected is None]
+    return {"right": sum(r.triggered == r.expected for r in skill) / len(skill) if skill else None,
+            "right_n": len(skill),
+            "false": sum(r.triggered is not None for r in near) / len(near) if near else None,
+            "false_n": len(near)}
+
+
+def _rate(value: float | None) -> str:
+    return "—" if value is None else f"{value:.2f}"
+
+
+def report(runs: Sequence[TriggerRun], *, runner: str, model: str) -> str:
+    out = [f"# Trigger eval — {runner} — {model}", "",
+           (f"Triggered = the first skill loaded. Rates over scored runs; targets right skill ≥ {TARGET_RIGHT}, "
+           f"near-miss false trigger ≤ {TARGET_FALSE} (reported, not enforced)."), "",
+           (f"| split | right skill (target ≥ {TARGET_RIGHT}) | skill runs | false trigger (target ≤ "
+           f"{TARGET_FALSE}) | near-miss runs | not scored |"), "|---|---|---|---|---|---|"]
+    for split, indexes in SPLITS.items():
+        if not any(r.index in indexes for r in runs):
+            continue
+        got = rates(runs, split)
+        errors = sum(1 for r in runs if r.index in indexes and r.error)
+        out.append(f"| {split} | {_rate(got['right'])} | {got['right_n']} | {_rate(got['false'])} | "
+                   f"{got['false_n']} | {errors} |")
+    out += ["", "| # | split | question | expected | triggered |", "|---|---|---|---|---|"]
+    for index in sorted({r.index for r in runs}):
+        mine = [r for r in runs if r.index == index]
+        counts = Counter("error" if r.error else (r.triggered or "none") for r in mine)
+        question = bench._cell_text(mine[0].question)
+        got = ", ".join(f"{name} ×{n}" for name, n in counts.most_common())
+        out.append(f"| {index} | {split_of(index)} | {question} | {mine[0].expected or 'none'} | {got} |")
+    errors = [r for r in runs if r.error]
+    if errors:
+        out += ["", "Not scored:", ""] + [f"- #{r.index} run {r.run}: {bench._cell_text(r.error)}" for r in errors]
+    return "\n".join(out) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="trigger_eval.py", description="Trigger eval of the skill descriptions.")
+    p.add_argument("--runner", required=True, choices=("ollama", "claude"))
+    p.add_argument("--model", required=True, help="e.g. qwen3:8b (ollama), haiku (claude)")
+    p.add_argument("--runs", type=int, default=RUNS)
+    p.add_argument("--split", default="all", choices=("all", *SPLITS))
+    p.add_argument("--out", type=Path, help="markdown report (the JSONL of runs goes next to it); default stdout")
+    p.add_argument("--claude", default="claude")
+    p.add_argument("--keep-workdirs", action="store_true")
+    args = p.parse_args(argv)
+    if problem := bench.preflight(args.runner, claude=args.claude):
+        print(f"trigger_eval.py: {problem}", file=sys.stderr)
+        return 2
+    one = (ollama_trigger_one(args.model, os.environ["MOF_MCP_IT_OLLAMA_URL"]) if args.runner == "ollama"
+           else claude_trigger_one(args.model, claude=args.claude, keep_workdirs=args.keep_workdirs))
+    indexes = None if args.split == "all" else SPLITS[args.split]
+    runs = run_trigger_eval(one, runs=args.runs, indexes=indexes)
+    text = report(runs, runner=args.runner, model=args.model)
+    if args.out:
+        args.out.write_text(text, encoding="utf-8")
+        args.out.with_suffix(".jsonl").write_text(
+            "".join(json.dumps(dataclasses.asdict(r), ensure_ascii=False) + "\n" for r in runs), encoding="utf-8")
+    print(text, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
