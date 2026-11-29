@@ -3,20 +3,23 @@
 Question: "For Microsoft and Alphabet, what were capital expenditures in FY2023 and FY2024, and what
 does each company's annual report say about financing them? Quote and cite."
 
-The server runs in memory over a fake SEC (no network): `ScenarioLive` (real company-corpus catalogues over fixture companies) answers `companies_resolve`,
-`companies_facts` and `companies_fundamentals` with synthetic capex and revenue figures for MSFT and an Alphabet-like issuer (FY2023, FY2024),
-and the real `FilingsIndexer` (FakeEmbedder, no model download) holds four synthetic 10-Ks, fetched
-and indexed before the model is asked: the test measures the model and the tool descriptions.
+The server runs in memory over a fake SEC (no network): `ScenarioLive` (real company-corpus catalogues over
+fixture companies) answers `companies_resolve`, `companies_facts` and `companies_fundamentals` with
+synthetic capex and revenue figures for MSFT and an Alphabet-like issuer (FY2023, FY2024), and the real
+`FilingsIndexer` (FakeEmbedder, no model download) holds four synthetic 10-Ks, fetched and indexed before
+the model is asked: the test measures the model and the tool descriptions. The server's instructions go to
+the model as the system message, as a real client would send them.
 
 A run passes when (a) the final answer (minus any <think> block and quoted spans) gives the FY2024 capex
-value of each company, equal to the rows the tools returned (from companies_fundamentals or companies_facts rows;
-formatting-tolerant: billions or millions,
-commas, rounding within REL_TOL), ATTRIBUTED to that company: the value sits in a sentence or line that
-names that company and not the other; where a segment names both or neither, the values must come in the
-same order as the names (a table's header line gives the order for its rows); and (b) it quotes a passage (QUOTE_WORDS words in a row) of a `companies_search_filings` hit and gives
-that hit's `url`. The scenario runs RUNS times; the criterion is at least REQUIRED passes (4 of 6).
-Runs are independent samples: temperature SAMPLING_TEMPERATURE and a distinct seed per run. A run that
-hits an Ollama error (HTTP, timeout, malformed tool call) counts as a FAIL with the error, not an abort.
+value of each company, equal to the rows the tools returned (from companies_fundamentals or companies_facts
+rows; formatting-tolerant: billions or millions, commas, rounding within REL_TOL), ATTRIBUTED to that
+company: the value sits in a sentence or line that names that company and not the other; where a segment
+names both or neither, the values must come in the same order as the names (a table's header line gives the
+order for its rows); and (b) it quotes a passage (QUOTE_WORDS words in a row) of a
+`companies_search_filings` hit and gives that hit's `url`. The scenario runs RUNS times; the criterion is at
+least REQUIRED passes (4 of 6). Runs are independent samples: temperature SAMPLING_TEMPERATURE and a
+distinct seed per run. A run that hits an Ollama error (HTTP, timeout, malformed tool call) counts as a FAIL
+with the error, not an abort.
 
 Each run prints its line: pass or why not, then every tool call with its arguments and, when the tool
 failed, its error message, then the answer (`-s` shows them on success too).
@@ -305,9 +308,13 @@ class Recording:
         return result
 
 
-def run_line(n: int, ok: bool, why: str, calls: list[tuple[str, dict, str | None]], answer: str) -> str:
-    """A run's report: the summary line, then one line per call with its arguments and tool error."""
-    lines = [f"run {n}: {'PASS' if ok else 'FAIL'} rounds={len(calls)} tools={[c[0] for c in calls]} {why}"]
+def run_line(n: int, ok: bool, why: str, calls: list[tuple[str, dict, str | None]], answer: str,
+             *, system_sent: bool = True) -> str:
+    """A run's report: the summary line (system=yes when the server's instructions were sent as the
+    system message), then one line per call with its arguments and tool error."""
+    system = "yes" if system_sent else "no"
+    head = f"run {n}: {'PASS' if ok else 'FAIL'} rounds={len(calls)} system={system} "
+    lines = [head + f"tools={[c[0] for c in calls]} {why}"]
     for i, (name, args, error) in enumerate(calls, 1):
         line = f"  call {i}: {name} {json.dumps(args, ensure_ascii=False, default=str)}"
         lines.append(line + (f" -> error: {error}" if error is not None else ""))
@@ -346,7 +353,8 @@ async def run_once(make_client, chat) -> tuple[bool, str, list[tuple[str, dict, 
     """(pass, why not, calls as (tool, arguments, tool error or None), final answer)."""
     async with make_client() as client:
         recorder = Recording(client)
-        _calls, answer = await llm_smoke.run_session(recorder, chat, QUESTION, max_rounds=MAX_ROUNDS)
+        _calls, answer = await llm_smoke.run_session(
+            recorder, chat, QUESTION, system=client.instructions, max_rounds=MAX_ROUNDS)
     ok, why = scenario_passed(recorder.results, answer)
     return ok, why, recorder.calls, answer
 
@@ -588,6 +596,46 @@ async def test_scripted_good_model_passes_on_the_offline_server(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_run_session_sends_instructions_as_system_message(tmp_path):
+    from myopenfund_mcp.server import INSTRUCTIONS
+
+    indexer, make_client = await warm_server(tmp_path)
+    seen = []
+
+    def chat(messages, tools):
+        seen.append(list(messages))
+        return {"role": "assistant", "content": "done"}
+
+    try:
+        await run_once(make_client, chat)
+    finally:
+        indexer.close()
+    assert seen[0][0] == {"role": "system", "content": INSTRUCTIONS}
+    assert seen[0][1]["role"] == "user"
+
+
+@pytest.mark.anyio
+async def test_run_session_without_system_starts_with_the_question():
+    class Client_:
+        async def list_tools(self):
+            return []
+
+    seen = []
+
+    def chat(messages, tools):
+        seen.append(list(messages))
+        return {"role": "assistant", "content": "x"}
+
+    await llm_smoke.run_session(Client_(), chat, "q", system=None, max_rounds=1)
+    assert seen[0] == [{"role": "user", "content": "q"}]
+
+
+def test_run_line_records_whether_instructions_were_sent():
+    assert "system=yes" in run_line(1, True, "", [], "a")
+    assert "system=no" in run_line(1, True, "", [], "a", system_sent=False)
+
+
+@pytest.mark.anyio
 async def test_recording_keeps_each_calls_arguments_and_tool_error(tmp_path):
     indexer, make_client = await warm_server(tmp_path)
     try:
@@ -607,8 +655,8 @@ def test_run_line_shows_each_calls_arguments_and_error():
     calls = [("companies_resolve", {"query": "Microsoft"}, None),
              ("companies_fundamentals", {"companies": ["MSFT"], "items": ["capex"]}, "[invalid_argument] bad item")]
     line = run_line(2, False, "no FY2024 capex row", calls, "the answer")
-    assert line.splitlines()[0] == ("run 2: FAIL rounds=2 tools=['companies_resolve', 'companies_fundamentals'] "
-                                    "no FY2024 capex row")
+    assert line.splitlines()[0] == ("run 2: FAIL rounds=2 system=yes "
+                                    "tools=['companies_resolve', 'companies_fundamentals'] no FY2024 capex row")
     assert '  call 1: companies_resolve {"query": "Microsoft"}' in line.splitlines()
     assert ('  call 2: companies_fundamentals {"companies": ["MSFT"], "items": ["capex"]} '
             "-> error: [invalid_argument] bad item") in line.splitlines()
