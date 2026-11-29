@@ -20,7 +20,7 @@ metadata:
 6. **Traps (say them when they apply):**
    - Rows with `derived` set are quarters computed from year-to-date filings (Q4 = FY - 9M), not filed: flag them.
    - Amazon's `annual` rows also hold trailing-twelve-month values from its 10-Qs (at quarter ends): for fiscal years keep only the December 31 rows.
-   - Banks and insurers: `sector_relevant` is null (sector unknown): treat debt and margin ratios with caution and say so.
+   - `sector_relevant` null = the store does not know the sector (true of every company): it never tells you a company is a bank. For banks and insurers (known from the name or the filing), treat debt, EBITDA, interest-coverage and liquidity ratios as low-information and say so.
    - `total_payout` is a percentage of free cash flow, not a dollar sum; `total_debt` may be at face value.
    - Values, signs and units as returned: `unit` 'USD' is dollars (scale to millions or billions and say so), '%' is already a percentage, 'x' a multiple.
 7. **Cite** each figure with its `period_end`, the `filing_ref` of concept rows (metric rows have none) and the result's `as_of`.
