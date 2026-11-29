@@ -31,6 +31,7 @@ stops the server at start with a clear configuration error (it never runs silent
 - [HTTP deployment](https://github.com/MyOpenFund/myopenfund-mcp#http-deployment)
 - [Deploying the rag toolset](https://github.com/MyOpenFund/myopenfund-mcp#deploying-the-rag-toolset)
 - [Tools](https://github.com/MyOpenFund/myopenfund-mcp#tools)
+- [Skills](https://github.com/MyOpenFund/myopenfund-mcp#skills)
 - [Errors](https://github.com/MyOpenFund/myopenfund-mcp#errors)
 - [Tiers and tokens](https://github.com/MyOpenFund/myopenfund-mcp#tiers-and-tokens)
 - [Configuration and limits](https://github.com/MyOpenFund/myopenfund-mcp#configuration-and-limits)
@@ -933,6 +934,47 @@ them `0700` for its own uid). Configuration:
   warm, so the default fails cold calls. A deployment that reads the store over SMB (or another network
   share) should raise `MOF_COMPANIES_QUERY_TIMEOUT_S`, e.g. to 90; the client's own tool-call timeout must
   then be longer than that too.
+
+## Skills
+
+The server also publishes [Agent Skills](https://github.com/modelcontextprotocol/ext-skills) (MCP skills
+extension): short instructions, as `skill://<name>/SKILL.md` resources, on answering common analyst
+questions with these tools. Base skills explain one family of tools; recipes produce a fixed deliverable.
+
+| Skill | Kind | For |
+|---|---|---|
+| `company-figures` | base | Standard financials and ratios with `companies_fundamentals`, peers aligned by fiscal year. |
+| `point-in-time` | base | What was known at a past date (`as_of`, `known_at`), restatements, filing times (`accepted_utc`). |
+| `raw-xbrl-facts` | base | Raw XBRL tags with `companies_facts`, when no standard concept fits. |
+| `filing-text` | base | Fetch, search, read and quote the text of 10-K and 10-Q filings. |
+| `company-tear-sheet` | recipe | One-page overview: five fiscal years, peers, management quoted, sources. |
+| `earnings-update` | recipe | Latest 10-Q against the prior quarter and the same quarter last year, MD&A changes. |
+| `backtest-panel` | recipe | Point-in-time panel at an `as_of`, event times, reproducibility note; points larger panels to company-corpus. |
+| `fact-check` | recipe | Each figure of a text: verified, differs, verified as of a date, or not found, with its source. |
+
+A skill is served only when every tool it cites is mounted: without the filing-text tools, `filing-text`,
+`company-tear-sheet`, `earnings-update` and `fact-check` are not served. `server_info` lists the served
+skills with the digest of each `SKILL.md`. `MOF_SKILLS_ENABLED=false` serves none.
+
+**Clients that load them** (beta everywhere, November 2026): Claude Code 2.1.331 or later, in interactive
+sessions only (not `claude -p`, cloud sessions or the Agent SDK; Anthropic models only), as
+`/<server>:<skill>`; claude.ai and Claude Desktop connectors (a remote connector, so the HTTP deployment);
+VS Code 1.147 or later (Copilot chat; some setups need `chat.agentHost.mcpSkills.enabled`). Other clients,
+including those driving local models, do not load MCP skills yet.
+
+**Approval.** Clients ask you to approve a skill before using it, per version: when a `SKILL.md` changes
+(a new digest in `server_info`), the client asks again.
+
+**Other tools.** The skills are plain folders: copy them into any tool that reads Agent Skills, e.g. a
+project's Claude Code skills folder:
+
+```bash
+mkdir -p .claude/skills
+root="$(python -c 'import myopenfund_mcp.skills as s; print(s.SKILLS_ROOT)')"
+for skill in "$root"/*/SKILL.md; do cp -R "$(dirname "$skill")" .claude/skills/; done
+```
+
+From a clone, the source is `src/myopenfund_mcp/skills/*`. A copied skill still needs this server's tools.
 
 ## Errors
 

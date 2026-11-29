@@ -32,6 +32,19 @@ def test_readme_has_the_no_infrastructure_section():
         assert needle in section, needle
 
 
+
+SKILL_NAMES = ("company-figures", "point-in-time", "raw-xbrl-facts", "filing-text", "company-tear-sheet",
+               "earnings-update", "backtest-panel", "fact-check")
+
+
+def test_readme_has_the_skills_section():
+    text = (ROOT / "README.md").read_text()
+    assert text.count("\n## Skills\n") == 1
+    section = text.split("\n## Skills\n", 1)[1].split("\n## ", 1)[0]
+    for needle in (*SKILL_NAMES, "MOF_SKILLS_ENABLED", "2.1.331", "1.147", "src/myopenfund_mcp/skills/",
+                   ".claude/skills/"):
+        assert needle in section, needle
+
 ENV_EXAMPLE = (ROOT / ".env.example").read_text()
 DEPLOYMENT_ONLY = {"MOF_MCP_BIND_ADDR", "MOF_MCP_BIND_PORT", "MOF_VAULT_DOCKER_NETWORK"}
 # Settings field for each server variable, to compare the documented default.

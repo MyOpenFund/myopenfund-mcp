@@ -43,6 +43,9 @@ MUST_MENTION: dict[str, tuple[str, ...]] = {
     "point-in-time": ("as_of", "known_at", "period_published", "accepted_utc", "accepted_is_fallback",
                       "next trading day"),
     "raw-xbrl-facts": ("companies_facts(", "tags=", "extension", "filing-text"),
+    "backtest-panel": ("as_of", "dictionary_version", "accepted_utc", "10 companies", "20 quarters",
+                       "company-corpus"),
+    "fact-check": ("verified", "differs", "not found", "as_of", "url"),
 }
 
 _QUOTED = re.compile(r"""'[^']*'|"[^"]*\"""")
