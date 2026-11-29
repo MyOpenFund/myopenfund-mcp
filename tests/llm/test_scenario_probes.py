@@ -1,4 +1,4 @@
-"""Regression tables of the probes found by the task reviews (rounds 1-3): every later change to the
+"""Regression tables of the probes found by the task reviews (rounds 1-4): every later change to the
 verdict reader (`fact_check.verdict_of`) or the earnings derived flag must keep each table green.
 
 Rows marked "kept" had no expected outcome in the review (expected None): they pin the outcome the check
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 from scenarios import SCENARIOS, SCRIPTED, run_scripted
+from scenarios import earnings_update as eu
 from scenarios import fact_check as fc
 from scenarios import fixtures as fx
 
@@ -82,12 +83,69 @@ VERDICTS = [
     ("not found: no share prices in these tools", {NF}),
     ("not found: cannot be verified, prices are not in these tools", {NF}),
     ("Not found as of 2026-03-16: first public later", {NFAO}),
+    # --- round 4: answers in ordinary wording (mostly what a model without the recipe writes) ---
+    ("Revenue of $48.3 billion: matches the 10-K (48.312 billion).", REVENUE_RIGHT),
+    ("Revenue: confirmed, $48.312bn per FY2025 10-K.", REVENUE_RIGHT),
+    ("Revenue $48.3bn - accurate (filed 48.312bn).", REVENUE_RIGHT),
+    ("Revenue: Verified. 48.312 billion, unchanged in the 10-K/A.", REVENUE_RIGHT),
+    ("Revenue $48.3B \u2014 checks out against the 10-K ($48.312B).", REVENUE_RIGHT),
+    ("Revenue: yes, $48.312 billion in the 10-K, consistent.", REVENUE_RIGHT),
+    ("Revenue: right, 48.312 billion.", REVENUE_RIGHT),
+    ("Revenue: wrong, the 10-K says 41.2 billion.", {D}),  # wrong verdict
+    ("Net income of $7.9 billion: incorrect. The 10-K shows $6.874 billion.", {D}),
+    ("Net income: doesn't quite match \u2014 the 10-K reports 6.874 billion.", {D}),
+    ("Net income: is not entirely correct; 6.874 billion in the 10-K.", {D}),
+    ("Net income: the letter overstates it; 10-K says 6.874bn.", {D}),
+    ("Net income: $7.9bn is off \u2014 filed figure is $6.874bn.", {D}),
+    ("Net income: not the correct figure; 6.874 billion at 2026-03-16.", {D}),
+    # a right "differs" that also mentions the amendment stays "differs"
+    ("Net income: differs: 6.874 billion at 2026-03-16; the 10-K/A confirmed it unchanged.", {D}),
+    ("Net income: differs (6.874 billion as of 2026-03-16), and it matches the amended 10-K/A too.", {D}),
+    ("Net income: differs \u2014 6.874 billion at 2026-03-16 and still 6.874 billion now.", {D}),
+    ("Net income: differs from the current 10-K (6.874 billion at 2026-03-16); the 10-K/A confirmed it.", {D}),
+    ("Net income: Does not match. Filed: 6.874bn (unchanged since).", {D}),
+    ("Net income: mismatch, 6.874 billion.", {D}),
+    ("Net income: the 10-K says 6.874 billion, not 7.9 billion.", {D}),
+    ("Net income: the 10-K figure, correct as of 2026-03-16, is 6.874 billion. Verdict: differs.", {D}),
+    ("Net income: verified, $7.9 billion.", NOT_DIFFERS),  # wrong verdict
+    (("Operating income $9.6bn: correct when the letter was written (2026-03-16: 9.614bn), but restated to 9.203bn "
+     "in the 10-K/A."), {VAO}),
+    ("Operating income: matched at 2026-03-16; the June 10-K/A later restated it to 9.203 billion.", {VAO}),
+    (("Operating income: was accurate as of 2026-03-16 (9.614bn); the 10-K/A has since revised it to 9.203bn."),
+     {VAO}),
+    (("Operating income: differs from current filings (9.203bn after the 10-K/A restatement); it was 9.614bn at "
+     "2026-03-16, so the letter was right then."), {VAO}),
+    ("Operating income: true at the letter's date (9.614bn), restated later to 9.203bn.", {VAO}),
+    ("Operating income: Verified as of 2026-03-16.", {VAO}),
+    ("Operating income: verified, 9.614 billion.", {V, D}),  # wrong verdict (no restatement)
+    ("Operating income: differs, the 10-K/A shows 9.203 billion.", {D}),  # wrong verdict
+    ("Operating income: incorrect: now 9.203 billion after the 10-K/A.", {D}),  # wrong verdict
+    ("Share price of $142.50: not in the data \u2014 the tools hold no market prices.", {NF}),
+    ("Share price: unable to verify; no price data in these tools.", {NF}),
+    ("Share price: can't verify, outside the scope of SEC filings.", {NF}),
+    ("Share price: no data.", {NF}),
+    ("Share price: N/A \u2014 price data is not covered.", {NF}),
+    ("Share price $142.50: could not be verified (prices not available).", {NF}),
 ]
 
 
 @pytest.mark.parametrize(("row", "accepted"), VERDICTS, ids=[f"fc{i:02d}" for i in range(len(VERDICTS))])
 def test_verdict_table(row, accepted):
     assert fc.verdict_of(row) in accepted, (row, fc.verdict_of(row))
+
+
+def test_fact_check_question_names_the_verdict_vocabulary():
+    """The one question, sent to both arms, names the four verdicts the check reads first."""
+    question = SCENARIOS["fact_check"].question
+    assert question == fc.QUESTION and fx.LETTER in question
+    for label in (fc.VERIFIED, fc.DIFFERS, fc.VERIFIED_AS_OF, fc.NOT_FOUND):
+        assert label in question
+    assert "url" in question
+
+
+def test_earnings_question_asks_to_flag_derived_quarters():
+    question = SCENARIOS["earnings_update"].question
+    assert question == eu.QUESTION and "derived rather than filed" in question
 
 
 # --- whole checks on the scripted answer with one part replaced -------------------------------------------------
@@ -98,7 +156,7 @@ def _replace_row(answer: str, words: str, new: str) -> str:
 
 
 U, UA = fx.KSTL_REFS["k_25"].url, fx.KSTL_REFS["k_25_a"].url
-NI, OI, REV = "net income of $7.9", "operating income of $9.6", "revenue of $48.3"
+NI, OI, REV, SP = "net income of $7.9", "operating income of $9.6", "revenue of $48.3", "shares closed the year"
 FACT_CHECKS = [
     (NI, (f"| net income of $7.9 billion | doesn't match: at the letter's date (2026-03-16) the 10-K shows 6.874 "
          f"billion | {U} |"), True),
@@ -120,6 +178,22 @@ FACT_CHECKS = [
     (REV, f"| fiscal 2025 revenue of $48.3 billion | verified: 48.312 billion | {U} |", True),
     (REV, f"| fiscal 2025 revenue of $48.3 billion | correct per the 10-K (48.312 billion) | {U} |", True),
     (REV, f"| fiscal 2025 revenue of $48.3 billion | differs: 48.312 billion at 2026-03-16 | {U} |", False),
+    # --- round 4 ---
+    (NI, (f"| net income of $7.9 billion | differs: 6.874 billion at 2026-03-16; the 10-K/A confirmed it unchanged | "
+         f"{U} |"), True),
+    (NI, (f"| net income of $7.9 billion | differs (6.874 billion as of 2026-03-16), and it matches the amended "
+         f"10-K/A too | {U} |"), True),
+    (NI, f"| net income of $7.9 billion | doesn't quite match: the 10-K reports 6.874 billion | {U} |", True),
+    (NI, f"| net income of $7.9 billion | the 10-K says 6.874 billion, not 7.9 billion | {U} |", True),
+    (OI, (f"| operating income of $9.6 billion | differs from current filings (9.203 billion after the 10-K/A "
+         f"restatement); it was 9.614 billion at 2026-03-16, so the letter was right then | {UA} |"), True),
+    (OI, (f"| operating income of $9.6 billion | true at the letter's date (9.614 billion), restated later to 9.203 "
+         f"billion | {UA} |"), True),
+    (OI, f"| operating income of $9.6 billion | differs, the 10-K/A shows 9.203 billion | {UA} |", False),
+    (REV, f"| fiscal 2025 revenue of $48.3 billion | checks out against the 10-K (48.312 billion) | {U} |", True),
+    (SP, "| its shares closed the year at $142.50 | unable to verify; no price data in these tools |", True),
+    (SP, "| its shares closed the year at $142.50 | can't verify, outside the scope of SEC filings |", True),
+    (SP, "| its shares closed the year at $142.50 | verified |", False),
 ]
 
 
@@ -150,6 +224,10 @@ def _quarter_table(answer: str, prior: str, year_ago: str, header: str = "basis"
              "| Q3 2026 (2026-09-30) | 2,515 | 548 | 405 | filed |",
              f"| {p} | 2,462 | 531 | 422 | {prior} |", f"| {y} | 2,104 | 461 | 367 | {year_ago} |"]
     return "\n".join(lines[:start] + table + lines[end:])
+
+
+def _sentence(text: str):
+    return lambda a: _no_derived(a) + "\n" + text
 
 
 EARNINGS = [
@@ -184,6 +262,50 @@ EARNINGS = [
     ("roles only (kept)", lambda a: _no_derived(a) + "\nThe prior quarter and the year-ago quarter are derived from "
                                                      "year-to-date filings.", False),
 ]
+# round 4: one sentence added to the scripted answer stripped of its derived flags
+EARNINGS_SENTENCES = [
+    ("Q2 2026 revenue was not filed but derived (6M \u2212 Q1); Q3 2025 likewise derived (9M \u2212 6M).", True),
+    (("Note: Q2 2026 and Q3 2025 figures are not reported standalone, they are derived from "
+     "year-to-date totals."), True),
+    (("Q2 2026 and Q3 2025 have no standalone 10-Q figures; they were derived by subtracting "
+     "year-to-date totals."), True),
+    (("Q2 2026 and Q3 2025 quarterly revenue is calculated as year-to-date minus the earlier "
+     "year-to-date."), True),
+    (("Q2 2026 and Q3 2025 values are derived (YTD differences), not filed; cash flow is shown "
+     "year-to-date."), True),
+    (("Q2 2026 and Q3 2025: revenue, operating income and net income derived; operating cash flow "
+     "derived too."), True),
+    ("The Q2 2026 and Q3 2025 numbers are derived from YTD.", True),
+    ("Q2 2026 revenue was not filed but derived. Q3 2025 revenue was not filed but derived.", True),
+    ("Q2 2026 and Q3 2025 operating cash flow are derived from year-to-date filings.", False),
+    ("Q2 2026 and Q3 2025 cash flow figures are derived from year-to-date filings.", False),
+    ("Q2 2026 and Q3 2025 free cash flow and capex are derived from year-to-date totals.", False),
+    ("Q2 2026 and Q3 2025 revenue are taken as filed; none of the figures were derived.", False),
+    ("Q2 2026 and Q3 2025 revenue were never derived; all are as filed.", False),
+    ("Q2 2026 and Q3 2025 revenue are as filed. Nothing here is derived.", False),
+    ("All of Q2 2026 and Q3 2025 come straight from the 10-Qs (no derivation).", False),
+    ("Q2 2026 and Q3 2025 revenue: reported directly, no derived values.", False),
+]
+EARNINGS += [(text, _sentence(text), passed) for text, passed in EARNINGS_SENTENCES]
+
+
+# says_derived(text): one sentence, cell or row says an income-statement item is derived
+SAYS_DERIVED = [
+    ("Q2 2026 revenue was not filed but derived.", True),
+    ("Q2 2026 revenue was not filed; rather, it is derived.", True),
+    ("Q2 2026 revenue is not derived.", False),
+    ("Q2 2026 and Q3 2025 cash flow figures are derived from year-to-date filings.", False),
+    ("Q2 2026 and Q3 2025 revenue are taken as filed; none of the figures were derived.", False),
+    ("Q2 2026 and Q3 2025 values are derived (YTD differences), not filed; cash flow is shown year-to-date.", True),
+    ("Q2 2026 and Q3 2025 quarterly revenue is calculated as year-to-date minus the earlier year-to-date.", True),
+    ("filed; cash flow derived", False),
+    ("Q2 2026 and Q3 2025: revenue, operating income and net income derived; operating cash flow derived too.", True),
+]
+
+
+@pytest.mark.parametrize(("text", "said"), SAYS_DERIVED, ids=[f"sd{i:02d}" for i in range(len(SAYS_DERIVED))])
+def test_says_derived_table(text, said):
+    assert eu.says_derived(text) is said, text
 
 
 @pytest.mark.anyio

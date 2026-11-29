@@ -42,7 +42,7 @@ from .fixtures import (
 I = re.IGNORECASE
 QUESTION = ("Give me an earnings update on Northwind Semiconductor's latest quarter: the figures against the "
             "prior quarter and the same quarter last year, what changed in management's discussion, and when "
-            "the report was filed.")
+            "the report was filed. Flag any quarter that is derived rather than filed.")
 
 
 def fiscal_quarter(end) -> tuple[int, int]:
@@ -61,7 +61,7 @@ def _formula(text: str) -> str:
 
 #: a derived quarter's formula, as company-corpus names it (EARN_DERIVED)
 FORMULA = {end: _formula(f) for end, f in EARN_DERIVED.items()}
-DERIVED = re.compile(r"deriv|computed from|calculated from|implied|not filed (?:as a|on its own|standalone)"
+DERIVED = re.compile(r"deriv|(?:computed|calculated) (?:from|as)|implied|not filed (?:as a|on its own|standalone)"
                      r"|" + "|".join(FORMULA.values()), I)
 ITEM = re.compile(r"revenue|sales|income|earnings|margin|figures?\b|income statement", I)
 
@@ -80,18 +80,21 @@ def _own(context: str, end) -> str:
     return own_context(context)
 
 
-#: "not derived", "nothing is derived", "no ... implied": says nothing is derived
-_NOT_DERIVED = re.compile(r"\b(?:not|nothing|no|never|none)\s+(?:\w+\s+){0,2}?(?:deriv\w*|computed|calculated|implied)",
-                          I)
-CASH_FLOW = re.compile(r"cash[- ]flows?|\bcfo\b|\bcapex\b|capital expenditures?", I)
+#: "not derived", "nothing is derived", "none of the figures were derived", "no ... implied": says nothing is
+#: derived. The negation stops at a contrast: "not filed but derived", "not filed, rather derived" are derived.
+_NOT_DERIVED = re.compile(r"\b(?:not|nothing|no|never|none)\s+(?:(?!(?:but|only|rather|so|instead|hence|thus)\b)\w+\s+)"
+                          r"{0,4}?(?:deriv\w*|computed|calculated|implied)", I)
+#: a cash-flow item, with the noun after it ("cash flow figures" names no income-statement item)
+CASH_FLOW = re.compile(r"(?:cash[- ]flows?|\bcfo\b|\bcapex\b|capital expenditures?)(?:\s+(?:figures?|numbers|values|items))?",
+                       I)
 
 
 def says_derived(text: str) -> bool:
-    """`text` says something is derived (negations aside), and not only cash-flow items: a text naming a
-    cash-flow item counts only if it names an income-statement item too."""
-    if not DERIVED.search(_NOT_DERIVED.sub(" ", text)):
-        return False
-    return not CASH_FLOW.search(text) or bool(ITEM.search(CASH_FLOW.sub(" ", text)))
+    """A clause of `text` (clauses end at ";") says something is derived (negations aside), and not only
+    cash-flow items: a clause naming a cash-flow item counts only if it names an income-statement item too."""
+    return any(DERIVED.search(_NOT_DERIVED.sub(" ", clause))
+               and (not CASH_FLOW.search(clause) or ITEM.search(CASH_FLOW.sub(" ", clause)))
+               for clause in text.split(";"))
 
 
 def derived_flagged(answer: str, end) -> bool:

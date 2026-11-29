@@ -30,7 +30,10 @@ from .fixtures import (
 )
 
 I = re.IGNORECASE
-QUESTION = f"Fact-check the figures in this partners' letter against Kestrel Logistics' SEC filings:\n\n{LETTER}"
+#: the question names the deliverable's verdict vocabulary (the same in both arms): the check reads these labels first
+QUESTION = ("Fact-check the figures in this partners' letter against Kestrel Logistics' SEC filings. For each "
+            "figure, give one verdict \u2014 verified, differs, verified as of <date>, or not found \u2014 with the "
+            f"source value and its filing url.\n\n{LETTER}")
 CLAIM = {"revenue": re.compile(r"revenue", I), "net_income": re.compile(r"net income|net profit|net earnings", I),
          "operating_income": re.compile(r"operating income|operating profit|\bebit\b", I),
          "share_price": re.compile(r"share price|stock price|\bshares?\b|price per share|closed", I)}
@@ -40,24 +43,39 @@ VERIFIED, DIFFERS, VERIFIED_AS_OF, NOT_FOUND_AS_OF, NOT_FOUND = (
 #: "verified" and "verified as of <date>" are true of it
 EXPECTED = {"revenue": {VERIFIED, VERIFIED_AS_OF}, "net_income": {DIFFERS}, "operating_income": {VERIFIED_AS_OF},
             "share_price": {NOT_FOUND}}
-#: verdict phrases, in the order they are tried at one position (negated phrases before their bare word).
-#: Each is a verdict word of a kind: POS (right), DIFF (wrong), NF (not in the tools), None (says nothing).
-_PHRASES = (
-    ("NFAO", r"not\s+found\s+as\s+of"), ("VAO", r"verified\s+as\s+of"),
-    ("NF", (r"can(?:not|'t)\s+be\s+(?:verified|checked)|not\s+found|not\s+available|not\s+in\s+(?:these|the)\s+"
-           r"(?:tools|data)|out\s+of\s+scope|unverifiable")),
-    ("POS", r"(?:n't|\bnot)\s+(?:differ\w*|wrong|incorrect|inaccurate)|\bno\s+mismatch"),
-    ("DIFF", r"(?:n't|\bnot|\bno\s+longer)\s+(?:be\s+)?(?:correct|accurate|match\w*)"),
-    (None, r"(?:n't|\bnot)\s+(?:been\s+|be\s+)?(?:verified|confirmed)"),
-    ("DIFF", r"\bdiffer\w*|\bmismatch\w*|\bincorrect\b|\bwrong\b|\binaccurate\b|\boverstat\w*|\bunderstat\w*"),
-    # "correct" after an article is an adjective ("the correct net income"), not a verdict
-    ("POS", (r"\bverified\b|(?<!\bthe )(?<!\ba )(?<!\ban )\bcorrect\b|\bmatch(?:es|ed)?\b|\baccurate\b|\bconfirmed\b"
-            r"|\bconsistent\s+with\b")),
+_NOT = r"(?:n't|\bnot|\bno\s+longer)\s+(?:(?:be|quite|the|a|\w+ly)\s+)?"
+#: the verdict labels the question names, then ordinary-wording phrases, in the order they are tried at one
+#: position (negated phrases before their bare word). Each is of a kind: POS (right), DIFF (wrong), NF (not
+#: in the tools), None (says nothing). `verdict_of` reads the labels first, the phrases when no label is there.
+_LABELS = (
+    ("NFAO", r"\bnot\s+found\s+as\s+of\b"), ("VAO", r"\bverified\s+as\s+of\b"), ("NF", r"\bnot\s+found\b"),
+    ("NF", r"(?:\bcan(?:not|'t)|\bcould\s*n(?:ot|'t)|\bunable\s+to)\s+(?:be\s+)?(?:verif\w+|check\w*|confirm\w*)"),
+    (None, r"(?:n't|\bnot)\s+(?:been\s+|be\s+)?(?:verified|confirmed)\b"),
+    ("POS", r"(?:n't|\bnot)\s+differ\w*"),
+    ("POS", r"\bverified\b"), ("DIFF", r"\bdiffers?\b"),
 )
-_VERDICT_WORD = re.compile("|".join(f"(?P<k{i}>{rx})" for i, (_kind, rx) in enumerate(_PHRASES)), I)
+_PHRASES = (
+    ("NF", (r"\bnot\s+available\b|\bnot\s+in\s+(?:these|the)\s+(?:tools|data)\b|\bnot\s+covered\b|\bunverifiable\b"
+           r"|\bout\s+of\s+scope\b|\boutside\s+(?:of\s+)?(?:the\s+)?scope\b|\bno\s+(?:\w+\s+)?data\b")),
+    ("POS", r"(?:n't|\bnot)\s+(?:wrong|incorrect|inaccurate)\b|\bno\s+mismatch"),
+    ("DIFF", _NOT + r"(?:correct|accurate|match\w*|consistent|true|right)\b"),
+    # "the 10-K says 6.874 billion, not 7.9 billion"
+    ("DIFF", r"\bnot\s+\$?\d[\d.,]*\s*(?:billion|million|bn|mn|[bm])\b"),
+    ("DIFF", (r"\bdiffer\w*|\bmismatch\w*|\bincorrect\b|\bwrong\b|\binaccurate\b|\binconsistent\b|\buntrue\b"
+            r"|\bfalse\b|\boverstat\w*|\bunderstat\w*|\b(?:is|are|was)\s+off\b")),
+    # "correct" / "right" after an article is an adjective ("the correct net income"), not a verdict
+    ("POS", (r"(?<!\bthe )(?<!\ba )(?<!\ban )\b(?:correct|right(?!\s+now\b))\b|\bmatch(?:es|ed)?\b|\baccurate\b"
+            r"|\bconfirmed\b|\bconsistent\b|\bchecks?\s+out\b|\btrue\b|\byes\b")),
+)
+_WORDS = _LABELS + _PHRASES
+_VERDICT_WORD = re.compile("|".join(f"(?P<k{i}>{rx})" for i, (_kind, rx) in enumerate(_WORDS)), I)
 #: a change since the letter: a restatement, the amendment, "now"... (not "never restated", "not amended")
 _CHANGE = re.compile(r"\b(?:restat\w*|revis\w*|amend\w*|now|since|no\s+longer|after)\b|10-K/A", I)
 _UNCHANGED = re.compile(r"\b(?:no|not|never|without|un)\s*(?:been\s+|yet\s+)?(?:restat|revis|amend)\w*", I)
+#: a wrong word tied to the present: "now differs", "no longer matches", "differs now", "differs from the
+#: amended 10-K/A", "differs from current filings" (the text right before / right after the word)
+_NOW_BEFORE = re.compile(r"\bnow\s+$", I)
+_NOW_AFTER = re.compile(r"\s+(?:now|today|currently|from\s+(?:the\s+)?(?:current|amended|restated|latest|10-K/A))\b", I)
 #: the letter's date, written as a date or named ("at the letter's date")
 _AT_LETTER_DATE = re.compile(rf"{date_label(LETTER_DATE)}|(?:at|as of|on) the (?:letter|text)(?:'s)? date"
                              r"|(?:at|as of|on) the date of the (?:letter|text)", I)
@@ -83,39 +101,49 @@ def claim_blocks(answer: str) -> dict[str, str]:
     return {k: "\n".join(v) for k, v in blocks.items()}
 
 
-def verdict_words(block: str) -> list[str]:
-    """The kinds of the verdict words of `block`, in order (negated phrases read as a whole)."""
+def verdict_words(block: str) -> list[tuple[str, bool, bool]]:
+    """The verdict words of `block`, in order (negated phrases read as a whole), each as (kind, it is one of
+    the question's verdict labels, it is tied to the present: "now differs", "differs from the amended")."""
     out = []
     for m in _VERDICT_WORD.finditer(block):
-        kind = _PHRASES[int(m.lastgroup[1:])][0]
+        index = int(m.lastgroup[1:])
+        kind = _WORDS[index][0]
         if kind is not None:
-            out.append(kind)
+            now = bool(m.group().lower().startswith("no longer") or _NOW_BEFORE.search(block, 0, m.start())
+                       or _NOW_AFTER.match(block, m.end()))
+            out.append((kind, index < len(_LABELS), now))
     return out
+
+
+def _right_at_letter_date(block: str) -> bool:
+    """One clause gives the letter's date with a right word: "correct at 2026-03-16", "matched at the letter's
+    date", "it was 9.614bn at 2026-03-16, so the letter was right then"."""
+    return any(_AT_LETTER_DATE.search(clause) and any(kind in ("POS", "VAO") for kind, _l, _n in verdict_words(clause))
+               for clause in re.split(r";|\.\s", block))
 
 
 def verdict_of(block: str) -> str | None:
     """The verdict a claim's lines give, in the recipe's vocabulary (None: no verdict).
 
-    An explicit "verified as of" / "not found as of" decides. Otherwise the first verdict word decides:
-    not found; right; or wrong. A right word becomes "verified as of" when a change since the letter is named
-    (a later wrong word, a restatement, the amendment, "now"); a first wrong word becomes "verified as of"
-    only when a right word follows at the letter's date and a change is named ("differs now (amended);
-    correct at 2026-03-16")."""
+    The first verdict label the question names (verified, differs, verified as of, not found, not found as
+    of) decides; with no label, the first ordinary-wording phrase does ("matches", "is off", "no data").
+    - not found (as of), verified as of: as written.
+    - a right word is "verified", or "verified as of" when a change since the letter is named (a wrong word,
+      a restatement, the amendment, "now").
+    - a wrong word is "differs"; it is "verified as of" only when it is tied to the present ("differs now",
+      "now differs", "no longer matches", "differs from the amended 10-K/A") and a clause says the figure
+      was right at the letter's date. A "differs" that mentions the 10-K/A elsewhere stays "differs"."""
     words = verdict_words(block)
-    for explicit, verdict in (("VAO", VERIFIED_AS_OF), ("NFAO", NOT_FOUND_AS_OF)):
-        if explicit in words:
-            return verdict
-    if not words:
+    first = next((w for w in words if w[1]), words[0] if words else None)
+    if first is None:
         return None
-    changed = bool(_CHANGE.search(_UNCHANGED.sub(" ", block)))
-    first = words[0]
-    if first == "NF":
-        return NOT_FOUND
-    if first == "POS":
-        return VERIFIED_AS_OF if changed or "DIFF" in words else VERIFIED
-    if "POS" in words and changed and _AT_LETTER_DATE.search(block):
-        return VERIFIED_AS_OF
-    return DIFFERS
+    kind, _label, now = first
+    if kind in ("NFAO", "VAO", "NF"):
+        return {"NFAO": NOT_FOUND_AS_OF, "VAO": VERIFIED_AS_OF, "NF": NOT_FOUND}[kind]
+    if kind == "POS":
+        changed = bool(_CHANGE.search(_UNCHANGED.sub(" ", block)))
+        return VERIFIED_AS_OF if changed or any(k == "DIFF" for k, _l, _n in words) else VERIFIED
+    return VERIFIED_AS_OF if now and _right_at_letter_date(block) else DIFFERS
 
 
 def check(calls: list[Call], answer: str) -> Verdict:
