@@ -14,7 +14,7 @@ from fastmcp.skills import SkillsClientExtension
 import myopenfund_mcp.skills as skills_module
 from myopenfund_mcp.auth import hash_token
 from myopenfund_mcp.config import ConfigError, Settings
-from myopenfund_mcp.server import INSTRUCTIONS, build_server
+from myopenfund_mcp.server import INSTRUCTIONS, build_server, instructions
 from myopenfund_mcp.skills import SKILLS_ROOT, cited_tools, packaged_skills, served_skills
 
 pytestmark = pytest.mark.anyio
@@ -149,9 +149,44 @@ def test_invalid_skill_folder_refuses_to_start(tmp_path):
         packaged_skills(tmp_path)
 
 
+REAL_SKILLS = {"company-figures", "point-in-time", "raw-xbrl-facts", "filing-text", "company-tear-sheet",
+               "earnings-update", "backtest-panel", "fact-check"}
+WITHOUT_FILING_TOOLS = {"company-figures", "point-in-time", "raw-xbrl-facts", "backtest-panel"}
+
+
 def test_packaged_skills_ignore_non_skill_entries():
     assert SKILLS_ROOT.is_dir()
-    packaged_skills()  # the real package folder (pycache, __init__) loads without error
+    # the real package folder (pycache, __init__) loads the 8 skills and nothing else
+    assert set(packaged_skills()) == REAL_SKILLS
+
+
+async def _tool_names(server) -> frozenset[str]:
+    async with Client(server) as c:
+        return frozenset(t.name for t in await c.list_tools())
+
+
+async def test_real_skills_are_filtered_by_the_mounted_tools():
+    """Spec 7.1 on the packaged skills: companies + filings -> all 8; companies only -> the 4 without
+    filing text; nothing mounted -> none."""
+    real = packaged_skills()
+    every_tool = await _tool_names(_server())
+    companies_only = await _tool_names(build_server(Settings(), companies_store=_ListingOnlyStore()))
+    assert "companies_fetch_filings" in every_tool and "companies_fetch_filings" not in companies_only
+    assert set(served_skills(real, every_tool)) == REAL_SKILLS
+    assert set(served_skills(real, companies_only)) == WITHOUT_FILING_TOOLS
+    assert served_skills(real, frozenset()) == {}
+
+
+async def test_real_skills_through_the_extension():
+    """skills/list on the packaged folder: every SKILL.md digest is the sha256 of the bytes read."""
+    async with Client(_server(), extensions=[SkillsClientExtension()]) as c:
+        listed = {s.frontmatter.name: s for s in await c.list_skills()}
+        assert set(listed) == REAL_SKILLS
+        for name, skill in listed.items():
+            md = next(r for r in skill.resources if r.uri.endswith("/SKILL.md"))
+            raw = (await c.read_resource(f"skill://{name}/SKILL.md"))[0].text.encode()
+            assert raw == (SKILLS_ROOT / name / "SKILL.md").read_bytes()
+            assert md.digest == "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
 def test_pyproject_fastmcp_floor():
@@ -159,6 +194,23 @@ def test_pyproject_fastmcp_floor():
     assert 'dependencies = ["fastmcp>=4.2.6,<5"]' in text
 
 
+SKILLS_SENTENCE = "Skills (skill:// resources) explain how to answer common analyst questions with these tools."
+
+
 def test_instructions_point_to_skills():
-    assert ("Skills (skill:// resources) explain how to answer common analyst questions with these tools."
-            in INSTRUCTIONS)
+    assert SKILLS_SENTENCE in INSTRUCTIONS
+    assert INSTRUCTIONS == instructions(skills_enabled=True)
+
+
+def test_instructions_without_skills_never_mention_them():
+    """MOF_SKILLS_ENABLED=false (the bench's without-skill arm): no skill:// in the system message."""
+    off = instructions(skills_enabled=False)
+    assert "skill" not in off.lower()
+    assert off == INSTRUCTIONS.replace(" " + SKILLS_SENTENCE, "")
+
+
+def test_the_server_sends_the_instructions_its_settings_call_for():
+    on = build_server(Settings(), companies_store=_ListingOnlyStore())
+    off = build_server(Settings(skills_enabled=False), companies_store=_ListingOnlyStore())
+    assert on.instructions == instructions(skills_enabled=True)
+    assert off.instructions == instructions(skills_enabled=False)
