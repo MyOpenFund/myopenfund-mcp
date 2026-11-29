@@ -81,47 +81,35 @@ def _own(context: str, end) -> str:
 
 
 #: "not derived", "nothing is derived", "none of the figures were derived", "no ... implied": says nothing is
-#: derived. The negation stops at a contrast or a link: "not filed but derived", "not filed and so derived".
-_NOT_DERIVED = re.compile(r"\b(?:not|nothing|no|never|none)\s+(?:(?!(?:but|only|rather|and|so|therefore|instead|hence|thus)\b)\w+\s+)"
-                          r"{0,4}?(?:deriv\w*|computed|calculated|implied)", I)
+#: derived. The negation stops at a contrast or a link: "not filed but derived", "not filed and so derived",
+#: "not filed and are derived"; an "and" between nouns does not stop it ("no revenue and income figures are derived").
+_NOT_DERIVED = re.compile(r"\b(?:not|nothing|no|never|none)\s+"
+                          r"(?:(?!(?:but|only|rather|so|therefore|instead|hence|thus)\b"
+                          r"|and\s+(?:are|is|were|was|so|therefore|thus|hence|then)\b)\w+\s+)"
+                          r"{0,8}?(?:deriv\w*|computed|calculated|implied)", I)
 #: a cash-flow item, with the noun after it ("cash flow figures" names no income-statement item)
 CASH_FLOW = re.compile(r"(?:cash[- ]flows?|\bcfo\b|\bcapex\b|capital expenditures?)(?:\s+(?:figures?|numbers|values|items))?",
                        I)
 
 
-def derived_clauses(text: str) -> list[str]:
-    """The clauses of `text` (clauses end at ";") that say something is derived (negations aside), and not
-    only cash-flow items: a clause naming a cash-flow item counts only if it names an income-statement item too."""
-    return [clause for clause in text.split(";")
-            if DERIVED.search(_NOT_DERIVED.sub(" ", clause))
-            and (not CASH_FLOW.search(clause) or ITEM.search(CASH_FLOW.sub(" ", clause)))]
-
-
 def says_derived(text: str) -> bool:
-    return bool(derived_clauses(text))
-
-
-#: any of the three quarters, by its label
-ANY_QUARTER = re.compile("|".join(LABEL.values()), I)
+    """A clause of `text` (clauses end at ";") says something is derived (negations aside), and not only
+    cash-flow items: a clause naming a cash-flow item counts only if it names an income-statement item too."""
+    return any(DERIVED.search(_NOT_DERIVED.sub(" ", clause))
+               and (not CASH_FLOW.search(clause) or ITEM.search(CASH_FLOW.sub(" ", clause)))
+               for clause in text.split(";"))
 
 
 def derived_flagged(answer: str, end) -> bool:
     """The derived quarter's revenue is marked derived in its own cell, column, quarter row or sentence; or a
     sentence names that quarter (its period, or its formula with an income-statement item) and says it is
-    derived: in the clause that names it, or in a clause naming no quarter ("...; both are derived"), not in
-    a clause about another quarter ("Q2 2026 is derived; Q3 2025 is filed"). Roles alone ("the prior
-    quarter") name no quarter; cash flows alone are not revenue."""
+    derived, in any of its clauses ("Q2 2026 is derived; so is Q3 2025"). Roles alone ("the prior quarter")
+    name no quarter; cash flows alone are not revenue."""
     value = EARN_REVENUE[end] * M
     if any(says_derived(_own(c, end)) for c in value_contexts(answer, value)):
         return True
-    for s in _segments(answer):
-        named = re.search(LABEL[end], s, I)
-        for clause in derived_clauses(s):
-            if re.search(LABEL[end], clause, I) or (named and not ANY_QUARTER.search(clause)):
-                return True
-            if ITEM.search(s) and re.search(FORMULA[end], s):
-                return True
-    return False
+    return any(says_derived(s) and (re.search(LABEL[end], s, I) or (ITEM.search(s) and re.search(FORMULA[end], s)))
+               for s in _segments(answer))
 
 
 def accepted_stated(answer: str) -> bool:

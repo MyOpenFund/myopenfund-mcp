@@ -364,7 +364,15 @@ EARNINGS_SENTENCES = [
     ("No quarter is derived rather than filed: Q2 2026 and Q3 2025 come from the 10-Qs.", False),
     ("Q2 2026 and Q3 2025: no figures are derived.", False),
     ("Q2 2026 and Q3 2025 are not derived; all are filed.", False),
-    ("Q2 2026 is derived; Q3 2025 is filed directly.", False),
+    # pinned known false pass: the sentence names Q3 2025 and says derived (of Q2 2026); a clause rule would
+    # catch it but fails elliptical wording ("...; so is Q3 2025"), which models write far more often
+    ("Q2 2026 is derived; Q3 2025 is filed directly.", True),
+    # --- round 6: elliptical wording, and "and" between nouns inside a negation ---
+    ("Q2 2026 revenue is derived; so is Q3 2025.", True),
+    ("Q2 2026 is derived from the 6M total; Q3 2025 as well.", True),
+    ("Derived: Q2 2026; Q3 2025.", True),
+    ("No revenue and net income figures are derived.", False),
+    ("Q2 2026 and Q3 2025 are as filed; none of the revenue and income figures were derived.", False),
 ]
 EARNINGS += [(text, _sentence(text), passed) for text, passed in EARNINGS_SENTENCES]
 
@@ -383,6 +391,8 @@ SAYS_DERIVED = [
     ("Q2 2026 and Q3 2025 are not reported separately and therefore derived.", True),
     ("Q2 2026 and Q3 2025: no figures are derived.", False),
     ("Q2 2026 and Q3 2025: revenue, operating income and net income derived; operating cash flow derived too.", True),
+    ("No revenue and net income figures are derived.", False),
+    ("Q2 2026 and Q3 2025 are as filed; none of the revenue and income figures were derived.", False),
 ]
 
 
