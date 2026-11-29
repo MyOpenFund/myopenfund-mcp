@@ -17,9 +17,10 @@ company: the value sits in a sentence or line that names that company and not th
 names both or neither, the values must come in the same order as the names (a table's header line gives the
 order for its rows); and (b) it quotes a passage (QUOTE_WORDS words in a row) of a
 `companies_search_filings` hit and gives that hit's `url`. The scenario runs RUNS times; the criterion is at
-least REQUIRED passes (4 of 6). Runs are independent samples: temperature SAMPLING_TEMPERATURE and a
-distinct seed per run. A run that hits an Ollama error (HTTP, timeout, malformed tool call) counts as a FAIL
-with the error, not an abort.
+least REQUIRED passes (4 of 6), the runs going through the Ollama harness (`harness.run_ollama`, arm
+RUN_ARM). Runs are independent samples: temperature `harness.SAMPLING_TEMPERATURE` and a distinct seed per
+run (`harness.sampling`). A run that hits an Ollama error (HTTP, timeout, malformed tool call) counts as a
+FAIL with the error, not an abort.
 
 Each run prints its line: pass or why not, then every tool call with its arguments and, when the tool
 failed, its error message, then the answer (`-s` shows them on success too).
@@ -44,7 +45,8 @@ import time
 import urllib.error
 
 import anyio
-import llm_smoke  # sibling module: pytest puts this directory on sys.path
+import harness  # sibling modules: pytest puts this directory on sys.path
+import llm_smoke
 import pytest
 from checks import (
     GOOGL,
@@ -63,6 +65,7 @@ from scenario_live import (
     ScenarioLive,
     refs_from_fixtures,
 )
+from scenarios import SCENARIOS
 from scenarios.capex import (
     QUESTION,
     REFS,
@@ -79,14 +82,11 @@ from myopenfund_mcp.server import build_server
 DEFAULT_MODEL = "qwen3:4b"  # the smallest model that passes the criterion (to update after a run)
 RUNS = 6
 REQUIRED = 4
-MAX_ROUNDS = 8
-# Sampling: the six runs must be independent draws, not one deterministic run six times.
-SAMPLING_TEMPERATURE = 0.7  # a typical chat temperature: enough variance between runs, still usable
-SEED_BASE = 1000  # run n uses seed SEED_BASE + n: different draws, reproducible on a re-run
-# Context: ~5-6k tokens of tool definitions plus tool results exceed Ollama's default window, which
-# would truncate the prompt silently. 16384 fits; on the Mac OLLAMA_CONTEXT_LENGTH can raise the default.
-NUM_CTX = 16384
+MAX_ROUNDS = harness.MAX_ROUNDS  # round limit and sampling (temperature, seed, num_ctx): harness.py
 OLLAMA_URL = os.environ.get("MOF_MCP_IT_OLLAMA_URL")
+#: The opt-in run's arm: without skills, the tools-and-instructions baseline the criterion was set on
+#: (decision 2026-11-24); the with arm is the bench's (Task 14).
+RUN_ARM = "without"
 
 # --- normaliser and pass criterion (pure) -------------------------------------------------------------
 
@@ -575,18 +575,27 @@ def test_run_line_shows_each_calls_arguments_and_error():
 @pytest.mark.anyio
 @pytest.mark.skipif(not OLLAMA_URL, reason="MOF_MCP_IT_OLLAMA_URL not set")
 async def test_small_model_scenario(tmp_path):
+    """The capex scenario through the Ollama harness (`harness.run_ollama`), arm RUN_ARM, RUNS sampled runs."""
     model = os.environ.get("MOF_MCP_IT_OLLAMA_MODEL") or DEFAULT_MODEL
-    indexer, make_client = await warm_server(tmp_path)
     passes, report = 0, []
-    try:
-        for n in range(1, RUNS + 1):
-            chat = llm_smoke.ollama_chat(OLLAMA_URL, model, options={
-                "temperature": SAMPLING_TEMPERATURE, "seed": SEED_BASE + n, "num_ctx": NUM_CTX})
-            ok, why, calls, answer, system_sent = await run_guarded(make_client, chat)
-            passes += ok
-            report.append(run_line(n, ok, why, calls, answer, system_sent=system_sent))
-            print(report[-1])
-    finally:
-        indexer.close()
+    for n in range(1, RUNS + 1):
+        ollama = llm_smoke.ollama_chat(OLLAMA_URL, model, options=harness.sampling(n))
+        last: list[dict] = []
+
+        def chat(messages, tools, ollama=ollama, last=last):
+            reply = ollama(messages, tools)
+            last[:] = [reply]
+            return reply
+
+        result = await harness.run_ollama(SCENARIOS["capex"], model=model, arm=RUN_ARM, run=n,
+                                          tmp_path=tmp_path / f"run{n}", chat=chat)
+        ok = result.verdict.passed
+        passes += ok
+        calls = [(name, args, error) for name, args, _result, error in result.calls]
+        answer = "" if result.error or not last or last[0].get("tool_calls") else last[0].get("content") or ""
+        # the harness always sends the server's instructions: system=? only when the run ended on an error
+        report.append(run_line(n, ok, result.verdict.why, calls, answer,
+                               system_sent=None if result.error else True))
+        print(report[-1])
     print(f"{model}: {passes}/{RUNS} (criterion >= {REQUIRED})")
     assert passes >= REQUIRED, f"{model}: {passes}/{RUNS} < {REQUIRED}\n" + "\n".join(report)
