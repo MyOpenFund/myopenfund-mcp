@@ -26,10 +26,18 @@ SCOPE_LINE = ("Out of scope: prices, returns, valuation, consensus estimates, ow
 BASE_BUDGET_TOKENS = 1000
 RECIPE_BUDGET_TOKENS = 1500
 CHARS_PER_TOKEN = 4
+#: a description is read to decide whether to load the skill: what + when + one near-miss, kept short
+DESCRIPTION_MAX_CHARS = 300
 KINDS = ("base", "recipe")
 
 #: Words each skill must say (filled with the skills, Tasks 5-8). A packaged skill without an entry fails.
-MUST_MENTION: dict[str, tuple[str, ...]] = {}
+MUST_MENTION: dict[str, tuple[str, ...]] = {
+    "company-figures": ("companies_resolve(", "companies_fundamentals(", "concepts=", "metrics=", "next_cursor",
+                        "10", "fiscal year", "derived", "Amazon", "sector_relevant", "capex"),
+    "point-in-time": ("as_of", "known_at", "period_published", "accepted_utc", "accepted_is_fallback",
+                      "next trading day"),
+    "raw-xbrl-facts": ("companies_facts(", "tags=", "extension", "filing-text"),
+}
 
 _QUOTED = re.compile(r"""'[^']*'|"[^"]*\"""")
 _ARGUMENT = re.compile(r"(?<![\w.])([a-z_][a-z0-9_]*)\s*=(?!=)")
@@ -155,8 +163,17 @@ def test_metadata(name):
 
 
 @skills
+def test_description_is_short(name):
+    assert len(PACKAGED[name].frontmatter.root["description"]) <= DESCRIPTION_MAX_CHARS
+
+
+@skills
 def test_must_mention(name):
     assert check_must_mention(name, skill_text(PACKAGED[name]), MUST_MENTION) == []
+
+
+def test_every_must_mention_entry_is_a_packaged_skill():
+    assert sorted(set(MUST_MENTION) - set(PACKAGED)) == []
 
 
 # Self-tests: the checks above catch what they claim to, on synthetic skills.

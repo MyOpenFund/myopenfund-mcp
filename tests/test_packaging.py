@@ -488,3 +488,64 @@ def test_how_to_release_names_the_version_source_and_the_dependabot_rule():
     dependabot = [line for line in section.splitlines() if "Dependabot" in line]
     assert len(dependabot) == 1
     assert "scripts/update_constraints.py" in dependabot[0] and "single pin" in dependabot[0]
+
+
+# ---- packaged skills reach the wheel ---------------------------------------
+
+
+def _skills_step() -> dict:
+    steps = _workflow(TESTS)["jobs"]["package"]["steps"]
+    found = [i for i, s in enumerate(steps) if "SKILL.md" in s.get("run", "")]
+    assert len(found) == 1
+    build = next(i for i, s in enumerate(steps) if "python -m build" in s.get("run", ""))
+    smoke = next(i for i, s in enumerate(steps) if "Smoke" in s.get("name", ""))
+    assert build < found[0] < smoke
+    return steps[found[0]]
+
+
+def _run_skills_check(tmp_path, wheel_names: list[str]):
+    """Run the package job's skills step on the repository's src/ and a wheel listing `wheel_names`."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import zipfile
+
+    import pytest
+
+    if shutil.which("bash") is None:
+        pytest.skip("needs bash")
+    work = tmp_path / "work"
+    (work / "dist").mkdir(parents=True)
+    (work / "src").symlink_to(REPO / "src")
+    with zipfile.ZipFile(work / "dist" / "myopenfund_mcp-0-py3-none-any.whl", "w") as wheel:
+        for name in wheel_names:
+            wheel.writestr(name, "")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python").symlink_to(sys.executable)
+    env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    return subprocess.run(["bash", "-e", "-c", _skills_step()["run"]], cwd=work, env=env,
+                          capture_output=True, text=True, timeout=60, check=False)
+
+
+def _packaged_skill_files() -> list[str]:
+    from myopenfund_mcp.skills import packaged_skills
+
+    names = sorted(packaged_skills())
+    assert names, "no packaged skill"
+    return [f"myopenfund_mcp/skills/{name}/SKILL.md" for name in names]
+
+
+def test_the_package_job_checks_the_wheel_lists_every_packaged_skill(tmp_path):
+    files = _packaged_skill_files()
+    assert _run_skills_check(tmp_path / "ok", ["myopenfund_mcp/__init__.py", *files]).returncode == 0
+    result = _run_skills_check(tmp_path / "short", ["myopenfund_mcp/__init__.py", *files[1:]])
+    assert result.returncode != 0
+    assert files[0] in result.stderr
+
+
+def test_the_wheel_target_ships_the_whole_package_folder():
+    # hatchling ships every file under `packages`, SKILL.md included; an include/exclude filter could drop them
+    wheel = _pyproject()["tool"]["hatch"]["build"]["targets"]["wheel"]
+    assert wheel == {"packages": ["src/myopenfund_mcp"]}
