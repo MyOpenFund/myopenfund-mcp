@@ -258,6 +258,8 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
         companies_read_filing): `status` enabled with the embedding `model`, its `provider`, the
         `chunker_version` and `documents` (`ready`, `total`; null until the first filings call opens the
         index), or `status` with the reason they are not available; `graph`: not available yet.
+        `skills`: the skills served as skill:// resources (`name`, `uri`, `digest` of its SKILL.md); empty
+        when MOF_SKILLS_ENABLED=false or no skill matches the mounted tools.
         `companies_source` (auto, store or sec: where company data comes from), `sec_contact_configured`
         (whether SEC can be reached; never the contact itself), `cache` (`dir`: the SEC cache folder,
         `bytes`: its size, null while no cache is open).
@@ -269,11 +271,16 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
                          "rag": "enabled" if rag_backend is not None else "not configured",
                          "companies": companies_status, "datasets": datasets_status},
             "freshness": None,
+            "skills": [],
             "companies_source": settings.companies_source,
             "sec_contact_configured": bool(settings.sec_contact),
             "cache": {"dir": _cache_dir(settings, sec),
                       "bytes": sec.cache.size() if sec is not None else None},
         }
+        if skills_provider is not None:
+            info["skills"] = [{"name": name, "uri": f"skill://{name}/SKILL.md",
+                               "digest": skill.manifest.files["SKILL.md"].digest}
+                              for name, skill in (await skills_provider.load_skills()).items()]
         if rag_backend is not None:
             # The state recorded at start and by the last calls: no request to Qdrant from here.
             info["rag"] = {**rag_backend.info(), "default_limit": settings.rag_default_limit,
@@ -307,6 +314,13 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
                 log.warning("server_info: companies freshness read failed (%s)", type(exc).__name__)
                 info["companies_freshness_error"] = BACKEND_UNAVAILABLE
         return info
+
+    skills_provider = None
+    if settings.skills_enabled:
+        from .skills import MountedToolSkills, packaged_skills
+
+        skills_provider = MountedToolSkills(root, packaged_skills())
+        root.add_provider(skills_provider)  # after every mount: it reads the tools they added
 
     # HTTP only: an unauthenticated liveness probe for load balancers and the image HEALTHCHECK.
     # It answers "ok" and nothing else (no version, no data); /mcp keeps requiring a token.

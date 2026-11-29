@@ -66,6 +66,7 @@ FIELDS = {
     "MOF_CACHE_MAX_GB": "cache_max_gb", "MOF_CACHE_EVICT_TO": "cache_evict_to",
     "MOF_CACHE_TMP_GRACE_S": "cache_tmp_grace_s", "MOF_CACHE_TTL_SUBMISSIONS_H": "cache_ttl_submissions_h",
     "MOF_CACHE_TTL_COMPANYFACTS_H": "cache_ttl_companyfacts_h", "MOF_FILINGS_MAX_DOCS": "filings_max_docs",
+    "MOF_SKILLS_ENABLED": "skills_enabled",
     "MOF_FILINGS_SEARCH_DEFAULT_LIMIT": "filings_search_default_limit",
     "MOF_FILINGS_SEARCH_MAX_LIMIT": "filings_search_max_limit",
     "MOF_FILINGS_SEARCH_MAX_DOCS": "filings_search_max_docs",

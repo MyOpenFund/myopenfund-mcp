@@ -1,0 +1,159 @@
+"""Packaged skills: the loader, the tool filter, the serving through the skills extension."""
+import hashlib
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+import uvicorn
+from fakes import FakeVaultReader
+from fastmcp import Client
+from fastmcp.skills import SkillsClientExtension
+
+import myopenfund_mcp.skills as skills_module
+from myopenfund_mcp.auth import hash_token
+from myopenfund_mcp.config import ConfigError, Settings
+from myopenfund_mcp.server import build_server
+from myopenfund_mcp.skills import SKILLS_ROOT, cited_tools, packaged_skills, served_skills
+
+pytestmark = pytest.mark.anyio
+
+ROOT = Path(__file__).resolve().parent.parent
+READ_TOKEN = "t-agent-" + "b" * 40
+ACT_TOKEN = "t-alice-" + "b" * 40
+
+
+class _ListingOnlyStore:
+    def freshness(self):
+        return {"batches": 0, "last_published_at": None}
+
+
+def _write(root: Path, name: str, body: str, *, frontmatter_name: str | None = None) -> None:
+    folder = root / name
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        f"---\nname: {frontmatter_name or name}\ndescription: Test skill {name}.\n---\n\n{body}\n")
+
+
+@pytest.fixture
+def skills_root(tmp_path, monkeypatch):
+    root = tmp_path / "skills"
+    root.mkdir()
+    _write(root, "figs", "Call `companies_fundamentals(companies=['AAPL'], concepts=['capex'])`.")
+    _write(root, "text", "Call `companies_search_filings(query='risk')` then `companies_fetch_filings(...)`.")
+    _write(root, "none", "No tool is cited here.")
+    (root / "__pycache__").mkdir()
+    (root / "__init__.py").write_text("")
+    monkeypatch.setattr(skills_module, "packaged_skills", lambda: packaged_skills(root))
+    return root
+
+
+def _server(**kw):
+    kw.setdefault("companies_store", _ListingOnlyStore())
+    kw.setdefault("filings_indexer", object())
+    return build_server(Settings(**kw.pop("settings", {})), **kw)
+
+
+async def _listed(server) -> dict:
+    async with Client(server, extensions=[SkillsClientExtension()]) as c:
+        return {s.frontmatter.name: s for s in await c.list_skills()}
+
+
+def test_served_skills_needs_every_cited_tool(skills_root):
+    skills = packaged_skills(skills_root)
+    assert set(skills) == {"figs", "text", "none"}
+    assert cited_tools(skills["text"]) == {"companies_search_filings", "companies_fetch_filings"}
+    kept = served_skills(skills, frozenset({"companies_fundamentals"}))
+    assert set(kept) == {"figs", "none"}
+
+
+async def test_skills_list_through_the_extension(skills_root):
+    server = _server()
+    async with Client(server, extensions=[SkillsClientExtension()]) as c:
+        listed = {s.frontmatter.name: s for s in await c.list_skills()}
+        assert set(listed) == {"figs", "text", "none"}
+        for name, skill in listed.items():
+            md = next(r for r in skill.resources if r.uri.endswith("/SKILL.md"))
+            contents = await c.read_resource(f"skill://{name}/SKILL.md")
+            raw = contents[0].text.encode()
+            assert md.digest == "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+async def test_companies_without_filing_tools_drops_text_skills(skills_root):
+    server = build_server(Settings(), companies_store=_ListingOnlyStore())
+    assert set(await _listed(server)) == {"figs", "none"}
+
+
+async def test_server_info_lists_the_served_skills(skills_root):
+    # no filings indexer here (its info needs a real one): the text skill is not served
+    async with Client(build_server(Settings(), companies_store=_ListingOnlyStore())) as c:
+        info = (await c.call_tool("server_info", {})).data
+    assert {s["name"] for s in info["skills"]} == {"figs", "none"}
+    one = next(s for s in info["skills"] if s["name"] == "figs")
+    assert one["uri"] == "skill://figs/SKILL.md"
+    assert one["digest"] == "sha256:" + hashlib.sha256((skills_root / "figs/SKILL.md").read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def http_url(skills_root):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    settings = Settings(transport="http", port=port,
+                        tokens=f"alice:{hash_token(ACT_TOKEN)}:act,agent:{hash_token(READ_TOKEN)}:read")
+    server = build_server(settings, vault_reader=FakeVaultReader(), companies_store=_ListingOnlyStore(),
+                          filings_indexer=object())
+    uv = uvicorn.Server(uvicorn.Config(server.http_app(path=settings.path), host="127.0.0.1", port=port,
+                                       log_level="warning"))
+    thread = threading.Thread(target=uv.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not uv.started:
+        if not thread.is_alive() or time.monotonic() > deadline:
+            uv.should_exit = True
+            pytest.fail("uvicorn did not start")
+        time.sleep(0.02)
+    try:
+        yield f"http://127.0.0.1:{port}{settings.path}"
+    finally:
+        uv.should_exit = True
+        thread.join(timeout=10)
+
+
+async def test_read_tier_client_sees_text_skills(http_url):
+    """companies_fetch_filings is an act-tier tool: the read caller still gets the skill citing it."""
+    async with Client(http_url, auth=READ_TOKEN, extensions=[SkillsClientExtension()]) as c:
+        assert "companies_fetch_filings" not in {t.name for t in await c.list_tools()}
+        names = {s.frontmatter.name for s in await c.list_skills()}
+    assert names == {"figs", "text", "none"}
+
+
+async def test_skills_disabled_serves_nothing(skills_root):
+    server = build_server(Settings(skills_enabled=False), companies_store=_ListingOnlyStore())
+    async with Client(server) as c:
+        caps = c.server_capabilities
+        assert "io.modelcontextprotocol/skills" not in (getattr(caps, "extensions", None) or {})
+        assert not [r for r in await c.list_resources() if str(r.uri).startswith("skill://")]
+        assert (await c.call_tool("server_info", {})).data["skills"] == []
+
+
+def test_skills_enabled_env(monkeypatch):
+    assert Settings.from_env({}).skills_enabled is True
+    assert Settings.from_env({"MOF_SKILLS_ENABLED": "false"}).skills_enabled is False
+
+
+def test_invalid_skill_folder_refuses_to_start(tmp_path):
+    _write(tmp_path, "wrongname", "Body.", frontmatter_name="other-name")
+    with pytest.raises(ConfigError, match="wrongname"):
+        packaged_skills(tmp_path)
+
+
+def test_packaged_skills_ignore_non_skill_entries():
+    assert SKILLS_ROOT.is_dir()
+    packaged_skills()  # the real package folder (pycache, __init__) loads without error
+
+
+def test_pyproject_fastmcp_floor():
+    text = (ROOT / "pyproject.toml").read_text()
+    assert 'dependencies = ["fastmcp>=4.2.6,<5"]' in text

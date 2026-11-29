@@ -1093,6 +1093,7 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_SEARCH_RRF_K` | `60` | Constant k of the reciprocal-rank fusion of a filings search (1-1000). |
 | `MOF_SEARCH_CANDIDATES` | `50` | Passages each retriever hands to the fusion (1-1000). |
 | `MOF_SEARCH_EIGENMIND` | `false` | Select a filings search's passages for diversity (rag-engine's eigenmind selection over the fused candidates). Off: in the filings evaluation (rag-engine, 2026-11) it was no better than plain hybrid ranking, and worse when it changed the selection. Needs the `[filings]` extra. |
+| `MOF_SKILLS_ENABLED` | `true` | Serve the packaged Agent Skills (`skill://` resources, MCP skills extension). A skill is served only when every tool it cites is mounted on this server; `false` serves none and drops the extension. |
 | `MOF_FILINGS_DEFAULT_FORMS` | `10-K` | Comma-separated form types fetched when the caller names none. |
 | `MOF_CHUNK_MAX_TOKENS` | `480` | Largest passage of the local filings index, in tokens (16-8192). |
 | `MOF_CHUNK_OVERLAP_TOKENS` | `32` | Tokens shared by neighbouring passages (0-2048, below `MOF_CHUNK_MAX_TOKENS`). |

@@ -323,6 +323,7 @@ class Settings:
     search_eigenmind: bool = False
     # MOF_FILINGS_DEFAULT_FORMS: comma-separated form types, stripped and without duplicates
     filings_default_forms: tuple[str, ...] = ("10-K",)
+    skills_enabled: bool = True  # MOF_SKILLS_ENABLED: serve the packaged skills (skill:// resources)
     chunk_max_tokens: int = 480  # MOF_CHUNK_MAX_TOKENS: largest passage, in tokens
     chunk_overlap_tokens: int = 32  # MOF_CHUNK_OVERLAP_TOKENS: tokens shared by neighbouring passages
 
@@ -413,6 +414,7 @@ class Settings:
             search_rrf_k=_int(env, "MOF_SEARCH_RRF_K", 60, maximum=1000),
             search_candidates=_int(env, "MOF_SEARCH_CANDIDATES", 50, maximum=1000),
             search_eigenmind=_bool(env, "MOF_SEARCH_EIGENMIND", False),
+            skills_enabled=_bool(env, "MOF_SKILLS_ENABLED", True),
             filings_default_forms=_forms(_get(env, "MOF_FILINGS_DEFAULT_FORMS") or "10-K"),
             chunk_max_tokens=_int(env, "MOF_CHUNK_MAX_TOKENS", 480, minimum=16, maximum=8192),
             chunk_overlap_tokens=_int(env, "MOF_CHUNK_OVERLAP_TOKENS", 32, minimum=0, maximum=2048),

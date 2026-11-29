@@ -20,7 +20,7 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
   "Intended Audience :: Developers",
 ]
-dependencies = ["fastmcp>=4.1.4,<5"]
+dependencies = ["fastmcp>=4.2.6,<5"]
 
 # The MyOpenFund siblings come from PyPI, each capped below the next breaking 0.x.
 [project.optional-dependencies]
