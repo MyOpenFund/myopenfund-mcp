@@ -37,7 +37,7 @@ MUST_MENTION: dict[str, tuple[str, ...]] = {
     "company-tear-sheet": ("fiscal year end", "companies_fundamentals(", "metrics=", "companies_search_filings(",
                            "url", "Sources"),
     "earnings-update": ("companies_filings(", "forms=['10-Q']", "frequency='quarterly'", "derived", "accepted_utc",
-                        "same quarter last year"),
+                        "same quarter last year", "first original `10-Q`"),  # a 10-Q/A can sort first
     "company-figures": ("companies_resolve(", "companies_fundamentals(", "concepts=", "metrics=", "next_cursor",
                         "10 companies", "fiscal year", "derived", "Amazon", "sector_relevant", "capex"),
     "filing-text": ("companies_fetch_filings(", "companies_search_filings(", "companies_read_filing(", "chunk_id",
