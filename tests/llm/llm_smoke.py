@@ -77,10 +77,12 @@ def _result_text(result) -> str:
 
 
 async def run_session(client, chat: Chat, question: str = QUESTION,
-                      *, max_rounds: int = MAX_ROUNDS) -> tuple[list[tuple[str, dict]], str]:
-    """Drive the model through the client; returns (tool calls made, final answer text)."""
+                      *, system: str | None = None, max_rounds: int = MAX_ROUNDS) -> tuple[list[tuple[str, dict]], str]:
+    """Drive the model through the client; returns (tool calls made, final answer text).
+    `system`, when given, is sent as the first message (the server's instructions, as a real client would)."""
     tools = ollama_tools(await client.list_tools())
-    messages: list[dict[str, Any]] = [{"role": "user", "content": question}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system}] if system else []
+    messages.append({"role": "user", "content": question})
     calls: list[tuple[str, dict]] = []
     for round_no in range(max_rounds + 1):  # max_rounds tool rounds, then the answer
         reply = chat(messages, tools)  # blocking: fine in a one-session smoke run
