@@ -60,6 +60,7 @@ class RunResult:
     calls: list[Call]  # server tool calls only, in order; load_skill is never one
     skills_loaded: list[str]  # each load_skill answered with a skill, in order
     error: str | None  # a harness or transport error (Ollama unreachable...), not a failed check
+    answer: str = ""  # the model's final answer as it said it ("" without one: error or out of rounds)
 
 
 def sampling(run: int) -> dict:
@@ -133,9 +134,9 @@ async def run_ollama(scenario: Scenario, *, model: str, arm: Arm, run: int, tmp_
     loaded: list[str] = []
     rounds = 0
 
-    def result(verdict: Verdict, error: str | None = None) -> RunResult:
+    def result(verdict: Verdict, error: str | None = None, answer: str = "") -> RunResult:
         return RunResult(scenario=scenario.name, runner=RUNNER, model=model, arm=arm, run=run, verdict=verdict,
-                         rounds=min(rounds, limit), calls=calls, skills_loaded=loaded, error=error)
+                         rounds=min(rounds, limit), calls=calls, skills_loaded=loaded, error=error, answer=answer)
 
     if chat is None:
         url = os.environ.get("MOF_MCP_IT_OLLAMA_URL")
@@ -167,4 +168,4 @@ async def run_ollama(scenario: Scenario, *, model: str, arm: Arm, run: int, tmp_
     finally:
         if server is not None:
             close_server(server)
-    return result(scenario.check(calls, answer))
+    return result(scenario.check(calls, answer), answer=answer)

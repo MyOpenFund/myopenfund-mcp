@@ -373,6 +373,12 @@ EARNINGS_SENTENCES = [
     ("Derived: Q2 2026; Q3 2025.", True),
     ("No revenue and net income figures are derived.", False),
     ("Q2 2026 and Q3 2025 are as filed; none of the revenue and income figures were derived.", False),
+    # --- fix round: "and" opens a new clause unless an item noun follows ---
+    ("Q2 2026 and Q3 2025 revenue were not filed and derived by subtraction.", True),
+    ("Q2 2026 and Q3 2025 revenue were not filed directly and it is derived.", True),
+    ("Q2 2026 and Q3 2025 revenue were not filed directly and we derived it.", True),
+    ("Q2 2026 and Q3 2025 revenue were not reported separately and computed from YTD.", True),
+    ("Q2 2026 and Q3 2025 revenue were not reported separately and has been derived.", True),
 ]
 EARNINGS += [(text, _sentence(text), passed) for text, passed in EARNINGS_SENTENCES]
 
@@ -393,6 +399,12 @@ SAYS_DERIVED = [
     ("Q2 2026 and Q3 2025: revenue, operating income and net income derived; operating cash flow derived too.", True),
     ("No revenue and net income figures are derived.", False),
     ("Q2 2026 and Q3 2025 are as filed; none of the revenue and income figures were derived.", False),
+    # --- fix round: "and" opens a new clause unless an item noun follows ---
+    ("Q2 2026 revenue was not filed and derived by subtraction.", True),
+    ("Q2 2026 and Q3 2025 revenue were not filed directly and it is derived.", True),
+    ("Q2 2026 and Q3 2025 revenue were not filed directly and we derived it.", True),
+    ("Q2 2026 and Q3 2025 revenue were not reported separately and computed from YTD.", True),
+    ("Q2 2026 and Q3 2025 revenue were not reported separately and has been derived.", True),
 ]
 
 

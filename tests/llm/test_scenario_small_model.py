@@ -579,22 +579,13 @@ async def test_small_model_scenario(tmp_path):
     model = os.environ.get("MOF_MCP_IT_OLLAMA_MODEL") or DEFAULT_MODEL
     passes, report = 0, []
     for n in range(1, RUNS + 1):
-        ollama = llm_smoke.ollama_chat(OLLAMA_URL, model, options=harness.sampling(n))
-        last: list[dict] = []
-
-        def chat(messages, tools, ollama=ollama, last=last):
-            reply = ollama(messages, tools)
-            last[:] = [reply]
-            return reply
-
         result = await harness.run_ollama(SCENARIOS["capex"], model=model, arm=RUN_ARM, run=n,
-                                          tmp_path=tmp_path / f"run{n}", chat=chat)
+                                          tmp_path=tmp_path / f"run{n}")  # Ollama at OLLAMA_URL, sampling(n)
         ok = result.verdict.passed
         passes += ok
         calls = [(name, args, error) for name, args, _result, error in result.calls]
-        answer = "" if result.error or not last or last[0].get("tool_calls") else last[0].get("content") or ""
         # the harness always sends the server's instructions: system=? only when the run ended on an error
-        report.append(run_line(n, ok, result.verdict.why, calls, answer,
+        report.append(run_line(n, ok, result.verdict.why, calls, result.answer,
                                system_sent=None if result.error else True))
         print(report[-1])
     print(f"{model}: {passes}/{RUNS} (criterion >= {REQUIRED})")

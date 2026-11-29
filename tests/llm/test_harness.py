@@ -103,7 +103,7 @@ async def test_with_arm_offers_load_skill_and_records_it(tmp_path, spy):
     assert result.skills_loaded == ["company-figures"]  # the unknown name loaded nothing
     assert [c[0] for c in result.calls] == ["companies_fundamentals"] and result.calls[0][3] is None
     assert result.rounds == 3 and result.error is None
-    assert not result.verdict.passed  # "done" quotes nothing
+    assert not result.verdict.passed and result.answer == "done"  # "done" quotes nothing
     assert spy[0]["skills"] is True
 
 
@@ -153,6 +153,7 @@ async def test_a_good_scripted_model_passes_through_the_harness(tmp_path):
     result = await harness.run_ollama(CAPEX, model="scripted", arm="with", run=1, tmp_path=tmp_path, chat=chat)
     assert result.verdict.passed, result.verdict.why
     assert result.rounds == 3 and result.error is None
+    assert result.answer.startswith("Microsoft FY2024: $44.477 billion")
 
 
 @pytest.mark.anyio
@@ -164,7 +165,7 @@ async def test_an_ollama_error_is_the_runs_error_not_an_abort(tmp_path, error):
     result = await harness.run_ollama(CAPEX, model="scripted", arm="with", run=1, tmp_path=tmp_path, chat=chat)
     assert result.error and result.error.startswith(type(error).__name__)
     assert not result.verdict.passed and result.verdict.why.startswith("error: ")
-    assert result.calls == [] and result.rounds == 0
+    assert result.calls == [] and result.rounds == 0 and result.answer == ""
 
 
 @pytest.mark.anyio
@@ -173,7 +174,7 @@ async def test_still_calling_tools_after_max_rounds_gives_no_answer(tmp_path, mo
     chat = Script(*[tool_call("companies_resolve", {"query": "Microsoft"})] * 3)
     result = await harness.run_ollama(CAPEX, model="scripted", arm="without", run=1, tmp_path=tmp_path, chat=chat)
     assert len(chat.seen) == 3 and result.rounds == 2 and len(result.calls) == 2
-    assert not result.verdict.passed and result.error is None
+    assert not result.verdict.passed and result.error is None and result.answer == ""
 
 
 def test_recipes_get_more_rounds():

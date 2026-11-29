@@ -81,11 +81,15 @@ def _own(context: str, end) -> str:
 
 
 #: "not derived", "nothing is derived", "none of the figures were derived", "no ... implied": says nothing is
-#: derived. The negation stops at a contrast or a link: "not filed but derived", "not filed and so derived",
-#: "not filed and are derived"; an "and" between nouns does not stop it ("no revenue and income figures are derived").
+#: derived. The negation stops at a contrast or a link: "not filed but derived", "not filed and so derived".
+#: "and" opens a new clause ("not filed and derived", "...and it is derived", "...and we derived it") unless an
+#: item noun follows it, maybe after a determiner or adjective: "no revenue and net income figures are derived".
+_ITEM_NOUN = (r"(?:(?:the|its|their|all|other|quarterly|total)\s+)?"
+              r"(?:net|operating|gross|diluted|revenues?|income|sales|earnings|eps|margins?|figures?|values?"
+              r"|numbers?|items?|cash|profits?|expenses?|costs?)\b")
 _NOT_DERIVED = re.compile(r"\b(?:not|nothing|no|never|none)\s+"
                           r"(?:(?!(?:but|only|rather|so|therefore|instead|hence|thus)\b"
-                          r"|and\s+(?:are|is|were|was|so|therefore|thus|hence|then)\b)\w+\s+)"
+                          r"|and\b(?!\s+" + _ITEM_NOUN + r"))\w+\s+)"
                           r"{0,8}?(?:deriv\w*|computed|calculated|implied)", I)
 #: a cash-flow item, with the noun after it ("cash flow figures" names no income-statement item)
 CASH_FLOW = re.compile(r"(?:cash[- ]flows?|\bcfo\b|\bcapex\b|capital expenditures?)(?:\s+(?:figures?|numbers|values|items))?",
