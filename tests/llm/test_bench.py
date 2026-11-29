@@ -607,3 +607,19 @@ def test_trigger_cli_exits_3_and_keeps_the_report_when_aborted(tmp_path, monkeyp
     argv = ["--runner", "claude", "--model", "haiku", "--runs", "1", "--out", str(out)]
     assert trigger_eval.main(argv, one_factory=factory, log=quiet) == 3
     assert "Aborted" in out.read_text() and len((tmp_path / "t.jsonl").read_text().splitlines()) == 1
+
+
+def test_cli_logs_the_withheld_env_names_once_never_their_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+    monkeypatch.setenv("CLAUDE_EFFORT", "secret-value")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "<API_KEY>")
+
+    def factory(args, log):
+        return lambda scenario, model, arm, run: result(scenario.name, model=model, arm=arm, run=run)
+
+    logged = []
+    bench.main(["--runner", "claude", "--models", "haiku", "--scenarios", "capex", "--runs", "2",
+                "--out", str(tmp_path / "b.md")], runner_factory=factory, log=logged.append)
+    lines = [line for line in logged if line.startswith("withheld from")]
+    assert len(lines) == 1 and "CLAUDE_EFFORT" in lines[0] and "ANTHROPIC_API_KEY" in lines[0]
+    assert "secret-value" not in " ".join(logged) and "<API_KEY>" not in " ".join(logged)

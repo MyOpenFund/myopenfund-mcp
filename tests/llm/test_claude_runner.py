@@ -232,12 +232,35 @@ def test_run_claude_caps_turns_and_budget(tmp_path):
 
 
 @pytest.mark.parametrize("returncode", [0, 1])
-def test_a_max_turns_stop_is_a_scored_out_of_rounds_failure(tmp_path, returncode):
+def test_a_max_turns_stop_at_the_round_limit_is_a_scored_out_of_rounds_failure(tmp_path, monkeypatch, returncode):
+    monkeypatch.setattr(claude_runner, "max_rounds", lambda scenario: 2)  # the fixture's 2 data rounds
     cli = FakeCli(stream_ending("error_max_turns", sorted(packaged_skills())), returncode=returncode)
     result = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path, execute=cli)
     assert result.error is None and result.answer == "" and not result.verdict.passed
     assert "out of rounds" in result.verdict.why and "--max-turns" in result.verdict.why
     assert result.skills_loaded == ["company-figures"] and len(result.calls) == 3
+
+
+def test_a_max_turns_stop_inside_the_round_limit_is_not_scored(tmp_path):
+    """2 data rounds against capex's 8: the cap, not the round rule, stopped it (skill loads cost turns)."""
+    cli = FakeCli(stream_ending("error_max_turns", sorted(packaged_skills())))
+    result = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path, execute=cli)
+    assert result.error and "max-turns cap hit inside the round limit" in result.error
+    assert "--max-turns-margin" in result.error and not result.verdict.passed
+
+
+def test_an_explicit_max_turns_stop_is_scored_inside_the_round_limit(tmp_path):
+    """The trigger eval's cap: only the skill loaded matters, the run is scored."""
+    cli = FakeCli(stream_ending("error_max_turns", sorted(packaged_skills())))
+    result = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path, execute=cli,
+                                      max_turns=4)
+    assert result.error is None and "out of rounds" in result.verdict.why
+    assert result.skills_loaded == ["company-figures"]
+
+
+def test_the_default_margin_covers_three_skill_loads():
+    # Claude Code turns: 2 per skill load (the Skill call, the injected text), 1 for the final answer
+    assert claude_runner.MAX_TURNS_MARGIN >= 3 * 2 + 1
 
 
 def test_a_budget_stop_is_not_scored(tmp_path):
@@ -253,8 +276,10 @@ def test_isolation_is_checked_even_when_the_cli_exits_non_zero(tmp_path):
 
 
 PARENT_ENV = {"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SSE_PORT": "1234",
-              "CLAUDE_PROJECT_DIR": "/somewhere", "ANTHROPIC_API_KEY": "<API_KEY>",
-              "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "0", "MOF_KEEP_ME": "kept"}
+              "CLAUDE_PROJECT_DIR": "/somewhere", "CLAUDE_EFFORT": "high", "CLAUDE_PID": "42",
+              "CLAUDE_OBSIDIAN_SESSION_CONTEXT": "notes", "ANTHROPIC_API_KEY": "<API_KEY>",
+              "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "0", "MOF_KEEP_ME": "kept",
+              "CLAUDE_CODE_OAUTH_TOKEN": "<TOKEN>", "CLAUDE_CONFIG_DIR": "/config"}
 
 
 @pytest.mark.parametrize("allow_api_key", [False, True])
@@ -265,10 +290,18 @@ def test_run_claude_strips_the_parent_sessions_env(tmp_path, monkeypatch, allow_
     claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path, execute=cli,
                              allow_api_key=allow_api_key)
     env = cli.seen[0]["env"]
-    assert "CLAUDECODE" not in env and env["MOF_KEEP_ME"] == "kept"
-    assert not [k for k in env if k.startswith("CLAUDE_PROJECT_")]
-    assert {k: v for k, v in env.items() if k.startswith("CLAUDE_CODE_")} == claude_runner.ISOLATION_ENV
+    assert env["MOF_KEEP_ME"] == "kept"
+    kept = {k: v for k, v in env.items() if k.startswith("CLAUDE")}
+    assert kept == {**claude_runner.ISOLATION_ENV, "CLAUDE_CODE_OAUTH_TOKEN": "<TOKEN>", "CLAUDE_CONFIG_DIR": "/config"}
     assert ("ANTHROPIC_API_KEY" in env) is allow_api_key
+
+
+def test_withheld_env_names_the_dropped_keys_only():
+    names = claude_runner.withheld_env(PARENT_ENV)
+    assert names == sorted(["ANTHROPIC_API_KEY", "CLAUDECODE", "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+                            "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_EFFORT",
+                            "CLAUDE_OBSIDIAN_SESSION_CONTEXT", "CLAUDE_PID", "CLAUDE_PROJECT_DIR"])
+    assert "ANTHROPIC_API_KEY" not in claude_runner.withheld_env(PARENT_ENV, allow_api_key=True)
 
 
 @pytest.mark.parametrize("changes", [{"tools": None}, {"tools": "Skill"}, {"mcp_servers": None},
@@ -318,7 +351,7 @@ def test_fake_server_cleans_up_its_temp_dir_on_sigterm(tmp_path):
         while not list(tmp_path.glob("mof-fake-server-*/cache")) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert list(tmp_path.glob("mof-fake-server-*")), "the fake server made no temp dir"
-        time.sleep(0.5)  # let it reach server.run
+        time.sleep(3)  # let it reach server.run (its stdin reader thread must not hold the exit)
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=30) == 0
     finally:

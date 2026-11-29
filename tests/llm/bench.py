@@ -3,7 +3,7 @@ JSONL of every run, and applies the gate.
 
     python tests/llm/bench.py --runner ollama|claude [--models qwen3:4b,qwen3:8b] [--scenarios all|a,b]
         [--runs 6] [--arms with,without] [--out bench.md] [--force] [--claude PATH] [--keep-workdirs]
-        [--max-turns-margin 6] [--max-budget-usd USD] [--allow-api-key]
+        [--max-turns-margin 8] [--max-budget-usd USD] [--allow-api-key]
         [--continue-on-isolation] [--max-consecutive-errors 3]
     python tests/llm/bench.py report bench.jsonl [more.jsonl ...] [--runs 6] [--out bench.md]
     python tests/llm/bench.py gate bench.jsonl [more.jsonl ...] [--runs 6]
@@ -36,7 +36,9 @@ bench aborted (below), after writing the report and the JSONL of the runs it has
   `--continue-on-isolation`; and after `--max-consecutive-errors` (default 3, 0 = never) not-scored runs in a
   row, of any kind (a missing login, a CLI that rejects a flag...).
 - Claude Code caps (claude_runner): `--max-turns` = the scenario's round limit + `--max-turns-margin`;
-  `--max-budget-usd` per run when given (a run stopped by it is not scored); the parent Claude Code session's
+  `--max-budget-usd` per run when given (a run stopped by it is not scored and counts toward
+  `--max-consecutive-errors`); a run stopped by `--max-turns` inside the round limit is not scored either
+  (raise the margin); the parent Claude Code session's
   variables are withheld from the nested CLI, and `ANTHROPIC_API_KEY` too unless `--allow-api-key`. The
   first run's auth source (init `apiKeySource`) and Claude Code version are logged once.
 - The Claude Code runner gets a fresh temp dir per run under the system temp dir, refused when that dir or an
@@ -556,6 +558,12 @@ def add_claude_caps(p: argparse.ArgumentParser) -> None:
                    help="abort after this many not-scored runs in a row (default %(default)s, 0 = never)")
 
 
+def log_withheld_env(log: Log, *, allow_api_key: bool) -> None:
+    """Log once the names (never the values) of the env keys the nested claude will not get."""
+    names = claude_runner.withheld_env(os.environ, allow_api_key=allow_api_key)
+    log(f"withheld from the nested claude: {', '.join(names) or 'nothing'}")
+
+
 def check_caps(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     if args.max_budget_usd is not None and args.max_budget_usd <= 0:
         parser.error("--max-budget-usd must be positive")
@@ -626,6 +634,8 @@ def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Na
         log(f"partial run (--scenarios): the gate will flag the recipe scenarios not run ({', '.join(partial)}); "
             "fine for a smoke run, rerun them all before any gate decision")
     out.parent.mkdir(parents=True, exist_ok=True)
+    if args.runner == claude_runner.RUNNER:
+        log_withheld_env(log, allow_api_key=args.allow_api_key)
     run_one = runner_factory(args, log)
     results: list[RunResult] = []
     command = "python tests/llm/bench.py " + " ".join(argv)

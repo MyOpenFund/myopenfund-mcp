@@ -25,9 +25,11 @@ nothing else.
   skills; `autoMemoryEnabled` off.
 - `ISOLATION_ENV`: no CLAUDE.md (the user's global one would add instructions) and no auto-memory.
 - `child_env`: the bench may itself run inside a Claude Code session, whose variables would reach the nested
-  CLI: `CLAUDECODE`, every `CLAUDE_CODE_*` and `CLAUDE_PROJECT_*` key are dropped (then `ISOLATION_ENV` is
-  set), and `ANTHROPIC_API_KEY` too unless `allow_api_key` (the bench's `--allow-api-key`): the runs bill the
-  logged-in subscription, not a key left in the shell. The init event's `apiKeySource` is recorded.
+  CLI: every key starting `CLAUDE` is dropped (`CLAUDECODE`, `CLAUDE_CODE_*`, `CLAUDE_EFFORT`, `CLAUDE_PID`,
+  a plugin's `CLAUDE_*`...) except `CLAUDE_ENV_ALLOWED` (`CLAUDE_CODE_OAUTH_TOKEN`, the subscription's own
+  credential, and `CLAUDE_CONFIG_DIR`), then `ISOLATION_ENV` is set; `ANTHROPIC_API_KEY` is dropped too unless
+  `allow_api_key` (the bench's `--allow-api-key`): the runs bill the logged-in subscription, not a key left in
+  the shell. The bench logs the dropped names once (`withheld_env`); the init `apiKeySource` is recorded.
 - `--tools Skill`: the only built-in tool is `Skill` (no Bash, Read, Web or Agent tool to answer outside the
   server); `--allowedTools "mcp__myopenfund Skill"` lets them run without a permission prompt (`-p` denies an
   unapproved tool).
@@ -37,7 +39,8 @@ nothing else.
   `--max-turns-margin`), or an explicit `max_turns` (the trigger eval's small cap): a cost cap, not the round
   rule. The margin covers what Claude Code counts as turns besides data rounds: the final answer and each
   skill load (its `Skill` call and the injected skill text). `--max-budget-usd` (listed by `--help`) only when
-  `max_budget_usd` is given: a run that hits it is not scored (`error_max_budget_usd`).
+  `max_budget_usd` is given: a run that hits it is not scored (`error_max_budget_usd`) and counts toward the
+  bench's `--max-consecutive-errors`.
 The lists above are what 2.1.332 ships; another release may bring others. So the runner does not trust the
 flags: it reads the stream's `init` event and raises `IsolationError` (the run is not scored) when any skill
 outside the copied set, any plugin, any MCP server other than the fake one, or any tool other than `Skill` and
@@ -54,7 +57,9 @@ Mapping the stream to a `RunResult` (the same fields `harness.run_ollama` fills)
   the fact on data rounds (rounds - skill rounds): a run with more fails "out of rounds" with no answer and
   keeps the calls of its first `limit` data rounds, as an Ollama run cut at the limit; `rounds` then counts
   the skill rounds plus `limit`. A run stopped by `--max-turns` (`error_max_turns`) fails "out of rounds" the
-  same way, scored, not a harness error.
+  same way, scored, only when it reached the round limit (data rounds >= limit) or the cap is an explicit
+  `max_turns` (the trigger eval). Stopped inside the round limit under the margin, the cap (skill loads cost
+  turns), not the round rule, ended it: not scored, "max-turns cap hit inside the round limit".
 - `calls`: each `mcp__myopenfund__<tool>` call as (tool, arguments, structured content when the result has it
   or the result text, the result text when it is an error or None), in order.
 - `skills_loaded`: each skill name passed to the `Skill` tool that the tool answered without error.
@@ -89,8 +94,9 @@ MODELS = ("haiku", "sonnet", "opus")  # Claude Code model aliases
 SERVER = "myopenfund"  # the fake server's name in .mcp.json: its tools are mcp__myopenfund__<tool>
 SKILL_TOOL = "Skill"
 TIMEOUT_S = 900  # a recipe takes up to 16 tool rounds; a hung CLI must not hold the bench
-#: --max-turns = round limit + this: the final answer, two or so skill loads (2 turns each), one spare.
-MAX_TURNS_MARGIN = 6
+#: --max-turns = round limit + this. Claude Code counts a skill load as 2 turns (the fixture: 3 tool rounds and
+#: 1 skill load give num_turns 5 with the answer), so 8 covers 3 loads, the final answer and one spare.
+MAX_TURNS_MARGIN = 8  # 3 skill loads x 2 turns + the final answer + 1 spare (not in the spec: a cost cap)
 MAX_TURNS_SUBTYPE = "error_max_turns"
 FAKE_SERVER = Path(__file__).resolve().with_name("fake_server.py")
 
@@ -106,9 +112,10 @@ ISOLATION_SETTINGS = {
     "autoMemoryEnabled": False,
 }
 ISOLATION_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
-#: A parent Claude Code session's variables, dropped from the nested CLI's env (child_env).
-PARENT_ENV_KEYS = ("CLAUDECODE",)
-PARENT_ENV_PREFIXES = ("CLAUDE_CODE_", "CLAUDE_PROJECT_")
+#: A parent session's variables (every key starting CLAUDE) are dropped from the nested CLI's env, but these:
+#: the subscription's own credential and config dir (ISOLATION_ENV is set afterwards).
+CLAUDE_ENV_PREFIX = "CLAUDE"
+CLAUDE_ENV_ALLOWED = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR")
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 
 #: Runs the CLI: (cmd, cwd=, env=, timeout=) -> CompletedProcess with text stdout and stderr.
@@ -119,12 +126,21 @@ class IsolationError(RuntimeError):
     """The Claude Code session saw something besides the copied skills and the fake server: not scored."""
 
 
+def _withheld(key: str, allow_api_key: bool) -> bool:
+    if key == API_KEY_ENV:
+        return not allow_api_key
+    return key.startswith(CLAUDE_ENV_PREFIX) and key not in CLAUDE_ENV_ALLOWED
+
+
 def child_env(environ: Mapping[str, str], *, allow_api_key: bool = False) -> dict[str, str]:
-    """`environ` without a parent Claude Code session's variables (and the API key unless allowed), plus
-    ISOLATION_ENV."""
-    env = {k: v for k, v in environ.items()
-           if k not in PARENT_ENV_KEYS and not k.startswith(PARENT_ENV_PREFIXES) and (allow_api_key or k != API_KEY_ENV)}
-    return {**env, **ISOLATION_ENV}
+    """`environ` without a parent Claude Code session's variables (every CLAUDE* key but CLAUDE_ENV_ALLOWED)
+    and the API key unless allowed, plus ISOLATION_ENV."""
+    return {**{k: v for k, v in environ.items() if not _withheld(k, allow_api_key)}, **ISOLATION_ENV}
+
+
+def withheld_env(environ: Mapping[str, str], *, allow_api_key: bool = False) -> list[str]:
+    """The NAMES of the keys child_env drops from `environ` (never their values), sorted."""
+    return sorted(k for k in environ if _withheld(k, allow_api_key))
 
 
 @dataclass
@@ -335,6 +351,9 @@ def run_claude(scenario: Scenario, *, model: str, arm: Arm, run: int, workdir: P
     status = {s.get("name"): s.get("status") for s in parsed.init["mcp_servers"] if isinstance(s, dict)}
     if status.get(SERVER) != "connected":
         return failed(f"fake server not connected (status {status.get(SERVER)!r})", parsed)
+    if stopped and max_turns is None and parsed.data_rounds < limit:
+        return failed(f"max-turns cap hit inside the round limit (--max-turns {turns}: {parsed.data_rounds} data "
+                      f"rounds of {limit}, {parsed.skill_rounds} skill rounds): raise --max-turns-margin", parsed)
     if stopped:
         return out_of_rounds(parsed, f"claude stopped at --max-turns {turns} ({parsed.data_rounds} data rounds, "
                                      f"{parsed.skill_rounds} skill rounds, limit {limit})")

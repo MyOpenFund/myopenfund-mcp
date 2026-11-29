@@ -284,6 +284,8 @@ def main(argv: list[str] | None = None, *, one_factory: Callable[[argparse.Names
         print(f"trigger_eval.py: {problem}", file=sys.stderr)
         return 2
     out.parent.mkdir(parents=True, exist_ok=True)
+    if args.runner == "claude":
+        bench.log_withheld_env(log, allow_api_key=args.allow_api_key)
     one = one_factory(args)
     indexes = None if args.split == "all" else SPLITS[args.split]
     aborted: str | None = None
