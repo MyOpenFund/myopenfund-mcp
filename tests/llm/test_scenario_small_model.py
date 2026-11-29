@@ -3,13 +3,14 @@
 Question: "For Microsoft and Alphabet, what were capital expenditures in FY2023 and FY2024, and what
 does each company's annual report say about financing them? Quote and cite."
 
-The server runs in memory over a fake SEC (no network): `FakeLive` answers `companies_resolve` and
-`companies_facts` with synthetic capex facts for MSFT and an Alphabet-like issuer (FY2023, FY2024),
+The server runs in memory over a fake SEC (no network): `ScenarioLive` (real company-corpus catalogues over fixture companies) answers `companies_resolve`,
+`companies_facts` and `companies_fundamentals` with synthetic capex and revenue figures for MSFT and an Alphabet-like issuer (FY2023, FY2024),
 and the real `FilingsIndexer` (FakeEmbedder, no model download) holds four synthetic 10-Ks, fetched
 and indexed before the model is asked: the test measures the model and the tool descriptions.
 
 A run passes when (a) the final answer (minus any <think> block and quoted spans) gives the FY2024 capex
-value of each company, equal to the rows the tools returned (formatting-tolerant: billions or millions,
+value of each company, equal to the rows the tools returned (from companies_fundamentals or companies_facts rows;
+formatting-tolerant: billions or millions,
 commas, rounding within REL_TOL), ATTRIBUTED to that company: the value sits in a sentence or line that
 names that company and not the other; where a segment names both or neither, the values must come in the
 same order as the names (a table's header line gives the order for its rows); and (b) it quotes a passage (QUOTE_WORDS words in a row) of a `companies_search_filings` hit and gives
@@ -47,7 +48,8 @@ import pytest
 from company_corpus.live.documents import FilingDocument, find_sections
 from company_corpus.live.filings import FilingRef
 from fastmcp import Client
-from source_fakes import MSFT, FakeLive, entity
+from scenario_live import GOOGL_FIXTURE, MSFT_FIXTURE, ScenarioLive
+from source_fakes import MSFT
 
 from myopenfund_mcp.config import Settings
 from myopenfund_mcp.server import build_server
@@ -134,14 +136,21 @@ def contains_amount(text: str, value: float, *, rel_tol: float = REL_TOL) -> boo
 
 
 def fy2024_rows(results: Iterable[tuple[str, dict, object]]) -> dict[str, float]:
-    """cik -> FY2024 capex, from the `companies_facts` rows the model was given (annual, capex tag)."""
+    """cik -> FY2024 capex, from the rows the model was given: `companies_facts` (annual, capex tag, `valid_date`)
+    or `companies_fundamentals` (kind concept, key capex, annual, `period_end`)."""
     values: dict[str, float] = {}
     for name, _args, content in results:
-        if name != "companies_facts" or not isinstance(content, dict):
+        if name not in ("companies_facts", "companies_fundamentals") or not isinstance(content, dict):
             continue
         for row in content.get("rows") or []:
-            if (row.get("original_tag") == CAPEX_TAG and row.get("frequency") == "annual"
-                    and str(row.get("valid_date", ""))[:4] == "2024" and row.get("cik")):
+            if row.get("frequency") != "annual" or not row.get("cik"):
+                continue
+            if name == "companies_facts":
+                hit = row.get("original_tag") == CAPEX_TAG and str(row.get("valid_date", ""))[:4] == "2024"
+            else:
+                hit = (row.get("kind") == "concept" and row.get("key") == "capex"
+                       and str(row.get("period_end", ""))[:4] == "2024")
+            if hit:
                 values[row["cik"]] = row["value"]
     return values
 
@@ -247,25 +256,6 @@ def scenario_passed(results: list[tuple[str, dict, object]], answer: str) -> tup
 # --- the offline server -------------------------------------------------------------------------------
 
 
-class CapexLive(FakeLive):
-    """FakeLive that serves capex facts for MSFT and the Alphabet-like issuer."""
-
-    def entities(self) -> list[dict]:
-        return [*super().entities(), entity(GOOGL, "Alphabet Inc.", "GOOGL")]
-
-    def read(self, dataset, *, as_of, filters, columns, limit, vintages=False, budget_s=None) -> list[dict]:
-        cik = filters["entity_value"][0]
-        self._enter(f"read:{dataset}", cik)
-        tags = filters.get("original_tag")
-        if tags and CAPEX_TAG not in tags:
-            return []
-        known = dt.datetime(2024, 7, 30, tzinfo=dt.UTC)
-        return [{"entity_scheme": "cik", "entity_value": cik, "original_tag": CAPEX_TAG,
-                 "frequency": "annual", "valid_date": end, "value": value, "unit": "USD",
-                 "filing_ref": f"{cik}-{end.year}", "known_at": known, "batch_id": "b1"}
-                for end, value in CAPEX.get(cik, {}).items()]
-
-
 def filing_ref(cik: str, year: int) -> FilingRef:
     end = FY24_END[cik].replace(year=year)
     accession = f"{int(cik):010d}-{year % 100:02d}-000001"
@@ -337,7 +327,7 @@ async def warm_server(tmp_path):
     embedder = FakeEmbedder(SPEC)
     indexer = FilingsIndexer(settings, sec=object(), embedder_factory=lambda: embedder,
                              tokenizer_factory=WordTokenizer, document_loader=load)
-    live = CapexLive(refs=REFS)
+    live = ScenarioLive([MSFT_FIXTURE, GOOGL_FIXTURE], refs=REFS)
 
     def make_client() -> Client:
         return Client(build_server(settings, companies_live=live, filings_indexer=indexer))
@@ -417,6 +407,46 @@ def test_fy2024_rows_takes_annual_capex_rows_of_2024_only():
     rows = fy2024_rows([*GOOD_RESULTS, ("companies_facts", {}, {"rows": [row(MSFT, "2024-06-30", 1, frequency="quarterly"),
                                                                        row(MSFT, "2024-06-30", 2, tag="us-gaap:Revenues")]})])
     assert rows == {MSFT: 44_477_000_000, GOOGL: 52_535_000_000}
+
+
+def fundamentals_row(cik, end, value, key="capex", kind="concept", frequency="annual"):
+    return {"cik": cik, "period_end": end, "frequency": frequency, "kind": kind, "key": key, "value": value}
+
+
+def test_fy2024_rows_accepts_fundamentals_capex_rows():
+    result = {"rows": [fundamentals_row(MSFT, "2024-06-30", 44_477_000_000), fundamentals_row(MSFT, "2023-06-30", 1),
+                       fundamentals_row(GOOGL, "2024-12-31", 52_535_000_000),
+                       fundamentals_row(GOOGL, "2024-12-31", 3, key="revenue"),
+                       fundamentals_row(GOOGL, "2024-12-31", 4, kind="metric"),
+                       fundamentals_row(GOOGL, "2024-09-30", 5, frequency="quarterly")]}
+    assert fy2024_rows([("companies_fundamentals", {}, result)]) == {MSFT: 44_477_000_000, GOOGL: 52_535_000_000}
+
+
+@pytest.mark.anyio
+async def test_scenario_live_serves_capex_through_fundamentals():
+    live = ScenarioLive([MSFT_FIXTURE, GOOGL_FIXTURE])
+    async with Client(build_server(Settings(sec_contact="someone@example.invalid"), companies_live=live)) as client:
+        data = (await client.call_tool("companies_fundamentals", {
+            "companies": ["MSFT", "GOOGL"], "concepts": ["capex"], "frequency": "annual"})).data
+    assert not data.get("errors"), data
+    rows = [r for r in data["rows"] if r["key"] == "capex"]
+    assert {(r["cik"], str(r["period_end"]), r["value"]) for r in rows} == {
+        (MSFT, "2023-06-30", 28_107_000_000), (MSFT, "2024-06-30", 44_477_000_000),
+        (GOOGL, "2023-12-31", 32_251_000_000), (GOOGL, "2024-12-31", 52_535_000_000)}
+    assert fy2024_rows([("companies_fundamentals", {}, data)]) == {MSFT: 44_477_000_000, GOOGL: 52_535_000_000}
+
+
+@pytest.mark.anyio
+async def test_scenario_live_computes_metrics():
+    live = ScenarioLive([MSFT_FIXTURE, GOOGL_FIXTURE])
+    async with Client(build_server(Settings(sec_contact="someone@example.invalid"), companies_live=live)) as client:
+        data = (await client.call_tool("companies_fundamentals", {
+            "companies": ["MSFT", "GOOGL"], "metrics": ["capex_intensity"], "frequency": "annual"})).data
+    assert not data.get("errors"), data
+    metrics = {(r["cik"], str(r["period_end"])): r["value"] for r in data["rows"]
+               if r["kind"] == "metric" and r["key"] == "capex_intensity" and not r.get("ttm")}
+    assert set(metrics) == {(MSFT, "2023-06-30"), (MSFT, "2024-06-30"), (GOOGL, "2023-12-31"), (GOOGL, "2024-12-31")}
+    assert metrics[(MSFT, "2024-06-30")] == pytest.approx(44_477 / 245_122 * 100, rel=1e-3)
 
 
 def test_criterion_passes_a_good_answer():
