@@ -14,7 +14,7 @@ from fastmcp.skills import SkillsClientExtension
 import myopenfund_mcp.skills as skills_module
 from myopenfund_mcp.auth import hash_token
 from myopenfund_mcp.config import ConfigError, Settings
-from myopenfund_mcp.server import build_server
+from myopenfund_mcp.server import INSTRUCTIONS, build_server
 from myopenfund_mcp.skills import SKILLS_ROOT, cited_tools, packaged_skills, served_skills
 
 pytestmark = pytest.mark.anyio
@@ -157,3 +157,8 @@ def test_packaged_skills_ignore_non_skill_entries():
 def test_pyproject_fastmcp_floor():
     text = (ROOT / "pyproject.toml").read_text()
     assert 'dependencies = ["fastmcp>=4.2.6,<5"]' in text
+
+
+def test_instructions_point_to_skills():
+    assert ("Skills (skill:// resources) explain how to answer common analyst questions with these tools."
+            in INSTRUCTIONS)
