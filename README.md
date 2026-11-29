@@ -959,8 +959,9 @@ skills with the digest of each `SKILL.md`. `MOF_SKILLS_ENABLED=false` serves non
 **Clients that load them** (beta everywhere, November 2026): Claude Code 2.1.331 or later, in interactive
 sessions only (not `claude -p`, cloud sessions or the Agent SDK; Anthropic models only), as
 `/<server>:<skill>`; claude.ai and Claude Desktop connectors (a remote connector, so the HTTP deployment);
-VS Code 1.147 or later (Copilot chat; some setups need `chat.agentHost.mcpSkills.enabled`). Other clients,
-including those driving local models, do not load MCP skills yet.
+VS Code 1.147 or later (Copilot chat; some setups need `chat.agentHost.mcpSkills.enabled`). Some other clients
+(fast-agent, MCPJam, mcpc, MCP Inspector 2.6 or later) load them in beta; clients driving local models
+(Ollama-based, LM Studio) do not yet.
 
 **Approval.** Clients ask you to approve a skill before using it, per version: when a `SKILL.md` changes
 (a new digest in `server_info`), the client asks again.
