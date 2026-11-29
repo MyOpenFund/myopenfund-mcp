@@ -40,18 +40,24 @@ VERIFIED, DIFFERS, VERIFIED_AS_OF, NOT_FOUND_AS_OF, NOT_FOUND = (
 #: "verified" and "verified as of <date>" are true of it
 EXPECTED = {"revenue": {VERIFIED, VERIFIED_AS_OF}, "net_income": {DIFFERS}, "operating_income": {VERIFIED_AS_OF},
             "share_price": {NOT_FOUND}}
-#: a restatement named (an amendment alone is not one: the 10-K/A re-files revenue unchanged)
-_RESTATED = re.compile(r"\b(?:restat\w*|revis\w*)", I)
-_NOT_RESTATED = re.compile(r"\b(?:no|not|never|without|un)\s*(?:been\s+|yet\s+)?(?:restat|revis)", I)
-_DIFFERS = re.compile(r"\bdiffers?\b|does not match|doesn't match|\bincorrect\b|\bwrong\b|mismatch|inaccurate"
-                      r"|overstat|understat|(?:\b(?:is|was|are)\s+not|n't)\s+(?:correct|accurate)\b", I)
-_NOT_FOUND = re.compile(r"not found|not available|not in (?:these|the) (?:tools|data)|out of scope"
-                        r"|cannot be (?:verified|checked)|unverifiable", I)
-#: a verdict word; "correct" counts as a verdict, not as an adjective ("the correct net income")
-_VERIFIED = re.compile(r"\bverified\b|\bcorrect\b(?=\s*(?:$|[|.,;:()\u2014\u2013-]|(?:at|as|on|in|then|until|when|but|"
-                       r"and|for)\b))|\bmatch(?:es|ed)?\b|\baccurate\b|\bconfirmed\b", I | re.MULTILINE)
-_NEGATED = re.compile(r"(?:\b(?:not|never|cannot)|n't)\s+(?:be\s+|been\s+)?(?:verified|correct|match\w*|accurate"
-                      r"|confirmed)", I)
+#: verdict phrases, in the order they are tried at one position (negated phrases before their bare word).
+#: Each is a verdict word of a kind: POS (right), DIFF (wrong), NF (not in the tools), None (says nothing).
+_PHRASES = (
+    ("NFAO", r"not\s+found\s+as\s+of"), ("VAO", r"verified\s+as\s+of"),
+    ("NF", (r"can(?:not|'t)\s+be\s+(?:verified|checked)|not\s+found|not\s+available|not\s+in\s+(?:these|the)\s+"
+           r"(?:tools|data)|out\s+of\s+scope|unverifiable")),
+    ("POS", r"(?:n't|\bnot)\s+(?:differ\w*|wrong|incorrect|inaccurate)|\bno\s+mismatch"),
+    ("DIFF", r"(?:n't|\bnot|\bno\s+longer)\s+(?:be\s+)?(?:correct|accurate|match\w*)"),
+    (None, r"(?:n't|\bnot)\s+(?:been\s+|be\s+)?(?:verified|confirmed)"),
+    ("DIFF", r"\bdiffer\w*|\bmismatch\w*|\bincorrect\b|\bwrong\b|\binaccurate\b|\boverstat\w*|\bunderstat\w*"),
+    # "correct" after an article is an adjective ("the correct net income"), not a verdict
+    ("POS", (r"\bverified\b|(?<!\bthe )(?<!\ba )(?<!\ban )\bcorrect\b|\bmatch(?:es|ed)?\b|\baccurate\b|\bconfirmed\b"
+            r"|\bconsistent\s+with\b")),
+)
+_VERDICT_WORD = re.compile("|".join(f"(?P<k{i}>{rx})" for i, (_kind, rx) in enumerate(_PHRASES)), I)
+#: a change since the letter: a restatement, the amendment, "now"... (not "never restated", "not amended")
+_CHANGE = re.compile(r"\b(?:restat\w*|revis\w*|amend\w*|now|since|no\s+longer|after)\b|10-K/A", I)
+_UNCHANGED = re.compile(r"\b(?:no|not|never|without|un)\s*(?:been\s+|yet\s+)?(?:restat|revis|amend)\w*", I)
 #: the letter's date, written as a date or named ("at the letter's date")
 _AT_LETTER_DATE = re.compile(rf"{date_label(LETTER_DATE)}|(?:at|as of|on) the (?:letter|text)(?:'s)? date"
                              r"|(?:at|as of|on) the date of the (?:letter|text)", I)
@@ -77,27 +83,39 @@ def claim_blocks(answer: str) -> dict[str, str]:
     return {k: "\n".join(v) for k, v in blocks.items()}
 
 
+def verdict_words(block: str) -> list[str]:
+    """The kinds of the verdict words of `block`, in order (negated phrases read as a whole)."""
+    out = []
+    for m in _VERDICT_WORD.finditer(block):
+        kind = _PHRASES[int(m.lastgroup[1:])][0]
+        if kind is not None:
+            out.append(kind)
+    return out
+
+
 def verdict_of(block: str) -> str | None:
-    """The verdict a claim's lines give, in the recipe's vocabulary (None: no verdict)."""
-    if re.search(r"verified\s+as\s+of", block, I):
-        return VERIFIED_AS_OF
-    if re.search(r"not\s+found\s+as\s+of", block, I):
-        return NOT_FOUND_AS_OF
-    plain = _NEGATED.sub(lambda m: " " * len(m.group()), block)
-    positive = _VERIFIED.search(plain)
-    differs = _DIFFERS.search(plain)
-    changed = (differs and positive and positive.start() < differs.start()) or _RESTATED.search(
-        _NOT_RESTATED.sub(" ", block))
-    if positive and _AT_LETTER_DATE.search(block) and changed:
-        return VERIFIED_AS_OF  # right at the letter's date (said first), changed since: outranks "differs"
-    if _DIFFERS.search(block):
-        return DIFFERS
-    if _NOT_FOUND.search(block):
+    """The verdict a claim's lines give, in the recipe's vocabulary (None: no verdict).
+
+    An explicit "verified as of" / "not found as of" decides. Otherwise the first verdict word decides:
+    not found; right; or wrong. A right word becomes "verified as of" when a change since the letter is named
+    (a later wrong word, a restatement, the amendment, "now"); a first wrong word becomes "verified as of"
+    only when a right word follows at the letter's date and a change is named ("differs now (amended);
+    correct at 2026-03-16")."""
+    words = verdict_words(block)
+    for explicit, verdict in (("VAO", VERIFIED_AS_OF), ("NFAO", NOT_FOUND_AS_OF)):
+        if explicit in words:
+            return verdict
+    if not words:
+        return None
+    changed = bool(_CHANGE.search(_UNCHANGED.sub(" ", block)))
+    first = words[0]
+    if first == "NF":
         return NOT_FOUND
-    if positive:
-        restated = _RESTATED.search(_NOT_RESTATED.sub(" ", block))
-        return VERIFIED_AS_OF if restated else VERIFIED
-    return None
+    if first == "POS":
+        return VERIFIED_AS_OF if changed or "DIFF" in words else VERIFIED
+    if "POS" in words and changed and _AT_LETTER_DATE.search(block):
+        return VERIFIED_AS_OF
+    return DIFFERS
 
 
 def check(calls: list[Call], answer: str) -> Verdict:

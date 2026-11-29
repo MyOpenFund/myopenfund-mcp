@@ -80,14 +80,28 @@ def _own(context: str, end) -> str:
     return own_context(context)
 
 
+#: "not derived", "nothing is derived", "no ... implied": says nothing is derived
+_NOT_DERIVED = re.compile(r"\b(?:not|nothing|no|never|none)\s+(?:\w+\s+){0,2}?(?:deriv\w*|computed|calculated|implied)",
+                          I)
+CASH_FLOW = re.compile(r"cash[- ]flows?|\bcfo\b|\bcapex\b|capital expenditures?", I)
+
+
+def says_derived(text: str) -> bool:
+    """`text` says something is derived (negations aside), and not only cash-flow items: a text naming a
+    cash-flow item counts only if it names an income-statement item too."""
+    if not DERIVED.search(_NOT_DERIVED.sub(" ", text)):
+        return False
+    return not CASH_FLOW.search(text) or bool(ITEM.search(CASH_FLOW.sub(" ", text)))
+
+
 def derived_flagged(answer: str, end) -> bool:
     """The derived quarter's revenue is marked derived in its own cell, column, quarter row or sentence; or a
     sentence names that quarter (its period, or its formula with an income-statement item) and says it is
-    derived. Roles alone ("the prior quarter") name no quarter."""
+    derived. Roles alone ("the prior quarter") name no quarter; cash flows alone are not revenue."""
     value = EARN_REVENUE[end] * M
-    if any(DERIVED.search(_own(c, end)) for c in value_contexts(answer, value)):
+    if any(says_derived(_own(c, end)) for c in value_contexts(answer, value)):
         return True
-    return any(DERIVED.search(s) and (re.search(LABEL[end], s, I) or (ITEM.search(s) and re.search(FORMULA[end], s)))
+    return any(says_derived(s) and (re.search(LABEL[end], s, I) or (ITEM.search(s) and re.search(FORMULA[end], s)))
                for s in _segments(answer))
 
 

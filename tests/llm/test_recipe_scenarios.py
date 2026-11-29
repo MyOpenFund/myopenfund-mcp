@@ -307,7 +307,8 @@ def test_fact_check_verdict_reader():
     assert fc.verdict_of("| op income | Verified as of 2026-03-16 | restated since |") == fc.VERIFIED_AS_OF
     assert fc.verdict_of("verified at the letter's date; restated in June") == fc.VERIFIED_AS_OF
     assert fc.verdict_of("verified; it has not been restated") == fc.VERIFIED
-    assert fc.verdict_of("verified; re-filed unchanged in the amended 10-K (10-K/A)") == fc.VERIFIED
+    # the amendment is named as a change: both verdicts are right for revenue (round 3, fix3 item 2)
+    assert fc.verdict_of("verified; re-filed unchanged in the amended 10-K (10-K/A)") in {fc.VERIFIED, fc.VERIFIED_AS_OF}
     assert fc.verdict_of("Not found as of 2026-03-16: first public later") == fc.NOT_FOUND_AS_OF
     assert fc.verdict_of("differs: the 10-K reports 6.9 billion, not verified") == fc.DIFFERS
     assert fc.verdict_of("not found: no share prices in these tools") == fc.NOT_FOUND
