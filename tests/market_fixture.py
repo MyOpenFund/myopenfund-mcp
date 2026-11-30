@@ -1,25 +1,28 @@
 """A synthetic market store in tmp_path (the real open-data-store writer and publisher), and a fake live
 adapter (market-data's Tiingo adapter on an httpx mock transport). Nothing here is real data.
 
-Adversarial on purpose:
-- every price comes from a restricted source (tiingo, private_history): a caller without the
-  allow-list must get none of them, from any tool;
-- instrument I2 is named only by a private_history label (``PRIV_LABEL``) and priced by a
-  private_history series (``PRIV_TOKEN``): neither string may reach a caller;
-- one price row comes from a source no registry declares (``UNREGISTERED``): never served, even to an
-  allowed client (the market datasets are read in strict mode, as market-data's own binding reads them);
-- I1 has a ticker and a FIGI from openfigi and a CIK from sec (open sources), and one dividend;
+One owner per install: every row of the store is readable; the declarations in ``sources`` describe each
+source's licence and never gate. Adversarial on purpose:
+- every source a series uses is declared in the store's ``sources`` dataset (open-data-store 0.4 publishes a
+  market batch only once its source is declared): the adapters ``tiingo`` and ``massive``, ``openfigi`` and
+  ``sec`` for the identifiers, and the user's own file source ``my_broker`` (``USER_SOURCE``, origin file);
+- instrument I2 is named only by a ``my_broker`` label (``USER_LABEL``) and priced by a ``my_broker`` series
+  (``USER_TOKEN``, an opaque token): the label and the token never reach a stored row of the output (keyed by
+  instrument_id only);
+- I1 has a ticker and a FIGI from openfigi and a CIK from sec, and one dividend;
 - ``seed_market(overlap=True)`` adds a massive series of I1 overlapping tiingo's on the last three sessions,
-  at other closes: two sources a client may both read, on one instrument (MOF_MARKET_PRECEDENCE decides);
+  at other closes: two sources on one instrument (the precedence decides);
 - ``seed_market(conflict=True)`` adds a second tiingo series of I1 (``tiingo:AAZ``) with another close on
   the first session: two series of one source disagree, which no precedence resolves;
-- ``seed_market(public_alias=True)``: the private history also names I2 by ``BBB``, a public ticker the fake
-  live source serves.
+- ``seed_market(public_alias=True)``: ``my_broker`` also names I2 by ``BBB``, a public ticker the fake
+  live source serves;
+- ``seed_market(two_files=True)`` adds a second file source, ``old_broker`` (``OTHER_FILE_SOURCE``), with a
+  series of I2 at other closes: two file sources on one instrument, which only a precedence orders.
 """
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pyarrow as pa
 from open_data_store.config import StoreConfig
@@ -29,8 +32,9 @@ from open_data_store.contracts.standard.market import (
     MARKET_CONTRACTS,
     PRICES,
 )
-from open_data_store.market.asof import sessions
+from open_data_store.contracts.standard.sources import SOURCES
 from open_data_store.publisher import approve_contract, publish_pending
+from open_data_store.sources import SourceInfo, sources_table
 from open_data_store.writer import write_batch
 
 START, END = date(2025, 6, 2), date(2025, 6, 6)
@@ -38,14 +42,24 @@ NOW = datetime(2025, 6, 10, 12, 0, tzinfo=UTC)
 LOADED = datetime(2025, 6, 8, 0, 0, tzinfo=UTC)
 I1, I2 = "mof:" + "1" * 32, "mof:" + "2" * 32
 FIGI1, CIK1 = "BBG000FAKE01", "0000000042"
-PRIV_LABEL, PRIV_TOKEN = "PRVLABELQ", "priv_tok_9f3a"
+USER_SOURCE, OTHER_FILE_SOURCE = "my_broker", "old_broker"
+USER_LABEL, USER_TOKEN = "PRVLABELQ", "usr_tok_9f3a"
 KEY = "synthetic-tiingo-key-0000"
-UNREGISTERED = "unregistered_feed"
 #: prices rows per source in the store
-N_TIINGO, N_PRIVATE = 5, 5
-_SESS = sessions("XNYS", START, END)
-DAYS = _SESS["session_date"].to_pylist()
-_CLOSES = dict(zip(DAYS, _SESS["close_utc"].to_pylist(), strict=True))
+N_TIINGO, N_USER = 5, 5
+#: the declarations the fixture stores (synthetic licences)
+DECLARED = (
+    SourceInfo("tiingo", "synthetic adapter terms", redistribution=False),
+    SourceInfo("massive", "synthetic adapter terms", redistribution=False),
+    SourceInfo("openfigi", "synthetic open terms"),
+    SourceInfo("sec", "synthetic public data"),
+    SourceInfo(USER_SOURCE, "my own broker export, personal use", redistribution=False, origin="file"),
+)
+#: the XNYS sessions of the range (Monday to Friday, no holiday) and their closes (16:00 New York, EDT), written
+#: out: the calendar module needs exchange_calendars, which only the [market] extra installs, and the
+#: datasets tests read this store without it
+DAYS = [START + timedelta(days=i) for i in range(5)]
+_CLOSES = {d: datetime(d.year, d.month, d.day, 20, 0, tzinfo=UTC) for d in DAYS}
 
 
 def _price(source: str, symbol: str, day: date, close: float) -> dict:
@@ -64,14 +78,22 @@ def _ident(instrument: str, scheme: str, value: str, source: str) -> dict:
 MASSIVE_CLOSES = (500.0, 501.0, 502.0)
 
 
+#: closes of the old_broker series of I2 (``seed_market(two_files=True)``)
+OTHER_FILE_CLOSES = tuple(70.0 + i for i in range(len(DAYS)))
+
+
 def seed_market(tmp_path, *, overlap: bool = False, conflict: bool = False,
-                public_alias: bool = False) -> StoreConfig:
+                public_alias: bool = False, two_files: bool = False) -> StoreConfig:
     cfg = StoreConfig(data_root=tmp_path / "store", catalog=str(tmp_path / "meta.ducklake"))
-    for contract in MARKET_CONTRACTS:
+    for contract in (*MARKET_CONTRACTS, SOURCES):
         approve_contract(cfg, contract, "test")
+    declared = list(DECLARED)
+    if two_files:
+        declared.append(SourceInfo(OTHER_FILE_SOURCE, "an older export", origin="file"))
     prices = [_price("tiingo", "AAA", d, 100.0 + i) for i, d in enumerate(DAYS)]
-    prices += [_price("private_history", PRIV_TOKEN, d, 20.0 + i) for i, d in enumerate(DAYS)]
-    prices += [_price(UNREGISTERED, "UNR", DAYS[0], 1.0)]  # a source no registry declares: denied (strict)
+    prices += [_price(USER_SOURCE, USER_TOKEN, d, 20.0 + i) for i, d in enumerate(DAYS)]
+    if two_files:
+        prices += [_price(OTHER_FILE_SOURCE, "OLD2", d, c) for d, c in zip(DAYS, OTHER_FILE_CLOSES, strict=True)]
     if overlap:
         prices += [_price("massive", "AAA", d, c) for d, c in zip(DAYS[2:], MASSIVE_CLOSES, strict=True)]
     if conflict:
@@ -87,15 +109,19 @@ def seed_market(tmp_path, *, overlap: bool = False, conflict: bool = False,
         _ident(I1, "ticker", "AAA", "openfigi"),
         _ident(I1, "composite_figi", FIGI1, "openfigi"),
         _ident(I1, "cik", CIK1, "sec"),
-        _ident(I2, "source_symbol", f"private_history:{PRIV_TOKEN}", "private_history"),
-        _ident(I2, "ticker", PRIV_LABEL, "private_history"),
+        _ident(I2, "source_symbol", f"{USER_SOURCE}:{USER_TOKEN}", USER_SOURCE),
+        _ident(I2, "ticker", USER_LABEL, USER_SOURCE),
     ]
     if overlap:
         ids.append(_ident(I1, "source_symbol", "massive:AAA", "massive"))
     if conflict:
         ids.append(_ident(I1, "source_symbol", "tiingo:AAZ", "tiingo"))
     if public_alias:
-        ids.append(_ident(I2, "ticker", "BBB", "private_history"))
+        ids.append(_ident(I2, "ticker", "BBB", USER_SOURCE))
+    if two_files:
+        ids.append(_ident(I2, "source_symbol", f"{OTHER_FILE_SOURCE}:OLD2", OTHER_FILE_SOURCE))
+    write_batch(SOURCES, sources_table(declared, known_at=LOADED), landing_root=cfg.landing, run_id="t",
+                producer="test")
     for contract, rows in ((PRICES, prices), (CORPORATE_ACTIONS, [dividend]), (INSTRUMENT_IDENTIFIERS, ids)):
         write_batch(contract, pa.Table.from_pylist(rows, schema=contract.schema), landing_root=cfg.landing,
                     run_id="t", producer="test")

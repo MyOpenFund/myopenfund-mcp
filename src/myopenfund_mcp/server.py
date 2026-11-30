@@ -34,9 +34,9 @@ MISSING_MARKET_EXTRA = ("MOF_MARKET_SOURCE is set to {mode} but the [market] ext
 _MARKET_MODULES = ("market_data", "open_data_store")
 MARKET_IMPORT_FAILED = ("the market toolset could not be imported, although the [market] extra seems installed: "
                         "see the error logged just before this one")
-OLD_OPEN_DATA_STORE = ("the installed open_data_store has no source filter (open_data_store.sources.filter_sources): "
-                       "the datasets and market tools need the distribution myopenfund-open-data-store>=0.2 "
-                       "(an older open-data-store install shadows it): pip install 'myopenfund-open-data-store>=0.2'")
+OLD_OPEN_DATA_STORE = ("the installed open_data_store has no source declarations (open_data_store.sources."
+                       "describe_sources): the market toolset needs the distribution myopenfund-open-data-store>=0.4 "
+                       "(an older open-data-store install shadows it): pip install 'myopenfund-open-data-store>=0.4'")
 
 MISSING_RAG_EXTRA = ("MOF_RAG_QDRANT_HOST is set but the [rag] extra is not installed: "
                      "pip install 'myopenfund-mcp[rag]'")
@@ -141,25 +141,12 @@ def _filings(settings: Settings, sec, injected, owned: list):
     return handle, None
 
 
-def _warn_unguarded(settings: Settings) -> None:
-    """One WARNING when no client of MOF_MCP_TOKENS is one of MOF_MARKET_NO_RESTRICTED_CLIENTS: the agents'
-    guard is by client id, so it protects no token then (the agents' client has another id). Counts only:
-    a client id is never logged."""
-    clients = {e.client_id.casefold() for e in parse_tokens(settings.tokens)}
-    guarded = {c.casefold() for c in settings.market_no_restricted_clients}
-    if clients and not clients & guarded:
-        log.warning("market: none of the %d client(s) of MOF_MCP_TOKENS is one of the %d id(s) of "
-                    "MOF_MARKET_NO_RESTRICTED_CLIENTS: the guard that keeps restricted sources from the agents' "
-                    "token protects no token; set MOF_MARKET_NO_RESTRICTED_CLIENTS to the agents' client id",
-                    len(clients), len(guarded))
-
-
-def _require_source_filter() -> None:
-    """The datasets and market tools filter restricted sources with open-data-store 0.2's
-    ``filter_sources``: an older ``open_data_store`` (the 0.1 distribution's files) refuses to start, never a
-    raw ImportError later."""
+def _require_source_declarations() -> None:
+    """market_prices reads the store's source declarations (open-data-store's ``describe_sources``, from 0.3;
+    the [market] extra pins 0.4): an older ``open_data_store`` refuses to start, never a raw ImportError
+    later."""
     try:
-        from open_data_store.sources import filter_sources  # noqa: F401
+        from open_data_store.sources import describe_sources  # noqa: F401
     except ImportError as exc:
         if isinstance(exc, ModuleNotFoundError) and not (exc.name or "").startswith("open_data_store"):
             raise  # a broken install of something else
@@ -170,7 +157,7 @@ def _market(root: FastMCP, settings: Settings, store, adapter, *, auth_enabled: 
     """Mount market_prices (namespace market) when the [market] extra is installed; its server_info status.
     Without the extra the server runs without it, unless MOF_MARKET_SOURCE asks for a mode explicitly. An
     installed extra that cannot be imported refuses to start (its class logged): an open_data_store without
-    the source filter names the distribution to install, anything else points to the log."""
+    the source declarations names the distribution to install, anything else points to the log."""
     try:
         from .market.tools import build_market_toolset
     except ImportError as exc:
@@ -182,10 +169,10 @@ def _market(root: FastMCP, settings: Settings, store, adapter, *, auth_enabled: 
             return "not installed"
         if top is not None and top not in _MARKET_MODULES:
             raise  # a broken install of another module, not the extra
-        _require_source_filter()
+        _require_source_declarations()
         log.error("market: the toolset could not be imported (%s)", type(exc).__name__)
         raise ConfigError(MARKET_IMPORT_FAILED) from None
-    _require_source_filter()
+    _require_source_declarations()
     root.mount(build_market_toolset(store, settings, auth_enabled=auth_enabled, adapter_factory=adapter),
                namespace="market")
     return "enabled"
@@ -199,8 +186,6 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
             "MOF_MCP_TRANSPORT=http requires MOF_MCP_TOKENS: the HTTP server never runs unauthenticated"
         )
     auth = HashedTokenVerifier(parse_tokens(settings.tokens)) if auth_enabled else None
-    if auth_enabled:
-        _warn_unguarded(settings)
     # mask_error_details: an unexpected exception (driver error, DSN in a message) reaches the
     # client as a generic error; our ToolError / ResourceError keep their `[code] message`.
     @asynccontextmanager
@@ -273,7 +258,6 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
             raise ConfigError(str(exc)) from None
         owned.append(router)  # its check threads: closed first at shutdown, then the sources
         if companies_store is not None:  # without a store, datasets_* are not mounted
-            _require_source_filter()
             root.mount(build_datasets_toolset(companies_store, settings, auth_enabled=auth_enabled),
                        namespace="datasets")
         root.mount(build_companies_toolset(router, settings, auth_enabled=auth_enabled),

@@ -46,8 +46,9 @@ jobs:
       - run: python scripts/check_constraints.py
       - run: python scripts/check_constraints.py --build
       - run: python -m pytest -q
-  # Without the [market] extra: the server starts without market_prices, and the datasets tools (which
-  # filter restricted sources with open-data-store 0.2) keep working. The other extras as in `locked`.
+  # Without the [market] extra: the server starts without market_prices, and the datasets tools (the
+  # market datasets and `sources` included, read through open-data-store alone) keep working. The other
+  # extras as in `locked`.
   without-market:
     runs-on: ubuntu-latest
     steps:

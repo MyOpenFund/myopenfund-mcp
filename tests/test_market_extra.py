@@ -39,4 +39,21 @@ async def test_the_datasets_tools_start_and_read(tmp_path):
         store.close()
     assert info["toolsets"]["datasets"] == "enabled" and info["toolsets"]["market"] == MARKET_STATUS
     assert {"fundamentals"} <= {d["name"] for d in listed["datasets"]}
-    assert read["returned"] == 2  # SEC rows: no restricted source, served with or without the registry
+    assert read["returned"] == 2
+
+
+async def test_the_market_datasets_read_without_the_extra(tmp_path):
+    """The market datasets and `sources` are open-data-store's: the datasets tools serve every row of them
+    with or without market-data installed (nothing is filtered by source)."""
+    from market_fixture import DECLARED, N_TIINGO, N_USER, seed_market
+
+    cfg = seed_market(tmp_path)
+    store = CompaniesStore(str(cfg.data_root), cfg.catalog)
+    try:
+        async with Client(build_server(Settings(), companies_store=store)) as c:
+            prices = (await c.call_tool("datasets_read_asof", {"dataset": "prices"})).data
+            sources = (await c.call_tool("datasets_read_asof", {"dataset": "sources"})).data
+    finally:
+        store.close()
+    assert prices["returned"] == N_TIINGO + N_USER
+    assert {r["source_code"] for r in sources["rows"]} == {d.code for d in DECLARED}

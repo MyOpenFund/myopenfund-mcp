@@ -8,33 +8,31 @@ chantier 3 Q9):
 - ``store``: the store only (market-data's ``server`` profile on the store of MOF_COMPANIES_CATALOG);
   never a live fetch.
 - ``live``: a live fetch only (market-data's ``none`` profile: in memory, nothing stored); never the store.
-- ``auto``: the store when it is configured and holds the input over the range (at least one row the
-  caller may read), else a live fetch, with a ``reason``: ``no_store``, ``not_in_store`` (nothing the
-  caller may read names it), ``store_no_data`` (no row in the range), ``store_source_restricted``
-  (``source`` is a restricted source this caller may not read from the store) or ``store_unavailable``
-  (the store failed or ran out of time).
+- ``auto``: the store when it is configured and holds the input over the range (at least one row), else a
+  live fetch, with a ``reason``: ``no_store``, ``not_in_store`` (nothing in the store names it),
+  ``store_no_data`` (no row in the range) or ``store_unavailable`` (the store failed or ran out of time).
 
-The store is read in one market-data call for all the inputs (and one more, raw, for a total return: it
-gives each session's provider). When several sources the caller may read price one session, the first of
-MOF_MARKET_PRECEDENCE wins (codes the caller may not read are dropped from it; readable ones it leaves out
-come after it, alphabetically); ``source`` reads one source only.
+One owner per install: every row of the store is served, whatever its source (the user's own file sources
+included); the store's ``sources`` dataset describes each source's licence and never gates. The store is
+read in one market-data call for all the inputs (and one more, raw, for a total return: it gives each
+session's provider). When several sources price one session, market-data's ``effective_precedence`` picks:
+the codes of MOF_MARKET_PRECEDENCE first (passed as configured), then the file sources, then the adapters
+of MOF_MARKET_ADAPTERS, then the rest; ``source`` reads one source only. A ``source`` or a
+MOF_MARKET_PRECEDENCE code the store neither declares nor holds is ``[unknown_source]``, and two file
+sources on one instrument that MOF_MARKET_PRECEDENCE leaves unordered are ``[ambiguous_source]``: refused
+in ``auto`` too (the configuration or the argument is the caller's to fix; no fallback to a live fetch).
 
 A live fetch never reads the store. An input only the store resolves by its form (a ``mof:`` instrument
 id, a ``source:symbol`` string, a CIK) is refused with ``[market_unknown_instrument]`` before any provider
-request; any other name goes to the provider as typed. A client not allowed the live source gets
-``[market_source_restricted]`` first, whatever the names (no answer depends on what the store holds).
+request; any other name goes to the provider as typed.
 
 Every row carries ``source`` (store or live), ``reason`` when ``auto`` went live, and ``source_code`` (the
-provider of that price). Stored rows carry ``instrument_id`` only, never a label, a private_history token
+provider of that price). Stored rows carry ``instrument_id`` only, never a label, an opaque series token
 or a source symbol (spec §9.3); live rows also carry ``input`` (the caller's own words). The ``inputs``
 list says where each input was read, without instrument ids for stored ones.
 
-Restricted sources (spec §13): stored rows of a restricted source are served only to a client of
-MOF_MARKET_RESTRICTED_ALLOW that lists it (`auth.allowed_restricted_for`; none over stdio). A live fetch
-over stdio uses the caller's own key (the process environment: TIINGO_API_KEY, MASSIVE_API_KEY), so it is
-the caller's own data: no gate. Over HTTP it uses the deployment's key, and serving it is redistribution:
-only the client's listed sources (`auth.live_restricted_for`). A key is never a tool argument and never
-echoed.
+A live fetch reads its key from this process's environment (TIINGO_API_KEY, MASSIVE_API_KEY): a key is
+never a tool argument and never echoed.
 
 Bounds: at most MOF_MARKET_MAX_INSTRUMENTS inputs and MOF_MARKET_MAX_ROWS rows per call, and the server's
 result cap; larger requests are refused, never cut. Store reads run in a worker thread within
@@ -64,16 +62,10 @@ from market_data import api
 from market_data.adapters import massive, tiingo
 from pydantic import Field
 
-from ..auth import (
-    allowed_restricted_for,
-    caller_client_id,
-    live_restricted_for,
-    registered_restricted_sources,
-    registered_sources,
-    tier_check,
-)
+from ..auth import tier_check
 from ..config import Settings
 from ..errors import (
+    AMBIGUOUS_SOURCE,
     BACKEND_UNAVAILABLE,
     INVALID_ARGUMENT,
     LIMIT_EXCEEDED,
@@ -81,11 +73,11 @@ from ..errors import (
     MARKET_BUSY,
     MARKET_KEY_MISSING,
     MARKET_NO_DATA,
-    MARKET_SOURCE_RESTRICTED,
     MARKET_UNKNOWN_INSTRUMENT,
     RESULT_TOO_LARGE,
     TIMEOUT,
     TOO_MANY_INSTRUMENTS,
+    UNKNOWN_SOURCE,
     tool_error,
 )
 from ..paging import cap_result
@@ -94,7 +86,7 @@ log = logging.getLogger("myopenfund_mcp.market")
 
 STORE, LIVE = "store", "live"
 NO_STORE, NOT_IN_STORE, STORE_NO_DATA = "no_store", "not_in_store", "store_no_data"
-STORE_SOURCE_RESTRICTED, STORE_UNAVAILABLE = "store_source_restricted", "store_unavailable"
+STORE_UNAVAILABLE = "store_unavailable"
 #: the environment variable holding each live source's key (market-data's adapters)
 KEY_ENVS = {tiingo.SOURCE_CODE: tiingo.API_KEY_ENV, massive.SOURCE_CODE: massive.API_KEY_ENV}
 _KEY_ERRORS = (tiingo.TiingoKeyError, massive.MassiveKeyError)
@@ -105,7 +97,6 @@ _CIK = re.compile(r"[0-9]+")
 #: the adapters' own text when a retry would wait longer than ``max_wait_s`` (numbers only)
 _ADAPTER_WAIT = re.compile(r"asked to wait ([0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?) s, beyond max_wait_s")
 _LISTED = 20  # inputs quoted in a message
-TOOLSET = "the market toolset (market_prices)"  # what a registry error names
 ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
 SIZE_HINT = "narrow the date range or ask for fewer instruments"
 BACKEND_MESSAGE = "the market data store cannot be read right now; try again later"
@@ -115,8 +106,9 @@ INSTRUMENTS_DESCRIPTION = (f"Tickers (store and live); FIGIs, CIKs and mof: inst
                            "characters")
 MODE_DESCRIPTION = ("auto: the store when it holds the instrument over the range, else a live fetch; store: never "
                     "live; live: never the store. Omitted = the server's MOF_MARKET_SOURCE")
-SOURCE_DESCRIPTION = ("A provider code to read from (e.g. tiingo, massive, private_history); live fetches take "
-                      "tiingo (default) or massive. Omitted = any source this client may read")
+SOURCE_DESCRIPTION = ("A source code to read from alone (e.g. tiingo, massive, or one of your own file sources: "
+                      "datasets_read_asof on `sources` lists them); live fetches take tiingo (default) or massive. "
+                      "Omitted = every source, in the server's precedence")
 
 #: ``(source_code, budget) -> Adapter``: the live adapter of a fetch (tests inject one); ``budget`` is the
 #: fetch's `_Budget` (its ``sleep`` and ``max_wait_s`` keep every wait inside the call's time budget)
@@ -154,36 +146,23 @@ async def _off_loop(fn, seconds: float):
 
 
 # --- the store (market-data's server profile) ---------------------------------------------------------
-_KINDS = ((api.UnknownInstrumentError, "unknown"), (api.NoDataError, "no_data"),
-          (api.RestrictedSourceError, "restricted"))
-_REASONS = {"unknown": NOT_IN_STORE, "no_data": STORE_NO_DATA, "restricted": STORE_SOURCE_RESTRICTED,
-            "unavailable": STORE_UNAVAILABLE}
+_KINDS = ((api.UnknownInstrumentError, "unknown"), (api.NoDataError, "no_data"))
+_REASONS = {"unknown": NOT_IN_STORE, "no_data": STORE_NO_DATA, "unavailable": STORE_UNAVAILABLE}
 
 
-def precedence_for(settings: Settings, allowed: frozenset[str], restricted: frozenset[str],
-                   registered: frozenset[str]) -> tuple[str, ...]:
-    """MOF_MARKET_PRECEDENCE for a caller who may read the restricted sources ``allowed``: its codes this
-    caller may read, in order, then the other sources it may read, alphabetically (market-data ignores the
-    sources a precedence leaves out). A restricted code outside ``allowed`` is never passed."""
-    readable = {c for c in registered if c not in restricted or c in allowed}
-    listed = [c for c in settings.market_precedence if c in readable]
-    return (*listed, *sorted(readable - set(listed)))
-
-
-def _store_answers(store, labels, start, end, source, adjust, allowed, precedence, how) -> dict:
+def _store_answers(store, labels, start, end, source, adjust, precedence, how) -> dict:
     """One store call: ``{"table", "raw", "failed": {input: kind}, "refusal"}``.
 
     All the inputs are read in one market-data call (one more, raw, for a total return: each session's
     provider). An error naming some inputs (unknown, no data from ``source``) sets them aside and the others
-    are read again; an error about all of them (a restricted ``source``) sets them all aside; an ambiguous
-    input or a conflict refuses the call (the caller's to fix, whatever the mode). In ``auto``, when fewer
+    are read again; an unknown source code, two unordered file sources, an ambiguous input or a conflict
+    refuse the call (the caller's or the configuration's to fix, whatever the mode). In ``auto``, when fewer
     instruments come back than inputs remain (two inputs naming one instrument, or one without a row in the
     range), each remaining input is read alone to know which has no row: the server profile keys its rows
     by instrument_id only."""
 
     def go(s):
-        kw = {"source": source, "profile": "server", "store": s, "allowed_restricted": allowed,
-              "precedence": precedence}
+        kw = {"source": source, "profile": "server", "store": s, "precedence": precedence}
         pending, failed = list(labels), {}
         table = raw = None
         while pending:
@@ -193,11 +172,15 @@ def _store_answers(store, labels, start, end, source, adjust, allowed, precedenc
                 break
             except api.AmbiguousInstrumentError as exc:  # handed back: a ValueError would read as a bad argument
                 return {"refusal": ("ambiguous", list(exc.inputs))}
+            except api.UnknownSourceError as exc:
+                return {"refusal": ("unknown_source", list(exc.codes))}
+            except api.AmbiguousSourceError as exc:
+                return {"refusal": ("ambiguous_source", list(exc.codes))}
             except api.ApiError as exc:
                 kind = next((name for cls, name in _KINDS if isinstance(exc, cls)), None)
                 if kind is None:  # several sources, or series, disagree on one session
                     return {"refusal": ("conflict", pending)}
-                named = set(getattr(exc, "inputs", ()) or ()) if kind != "restricted" else set(pending)
+                named = set(getattr(exc, "inputs", ()) or ())
                 hit = [label for label in pending if label in named] or pending
                 failed.update(dict.fromkeys(hit, kind))
                 pending = [label for label in pending if label not in hit]
@@ -228,15 +211,19 @@ def _store_refusal(kind: str, labels: list[str], source: str | None):
     """The error of a store-mode (or no-live-fallback) call for `labels` that the store cannot answer."""
     if kind in ("unknown", NOT_IN_STORE):
         return tool_error(MARKET_UNKNOWN_INSTRUMENT,
-                          f"{len(labels)} instrument(s) nothing this client may read names in the store: "
-                          f"{_listed(labels)}")
+                          f"{len(labels)} instrument(s) nothing in the store names: {_listed(labels)}")
     if kind in ("no_data", STORE_NO_DATA):
-        return tool_error(MARKET_NO_DATA, f"no stored price this client may read for {_listed(labels)} in the range"
+        return tool_error(MARKET_NO_DATA, f"no stored price for {_listed(labels)} in the range"
                                           + (f" from {source}" if source else ""))
-    if kind in ("restricted", STORE_SOURCE_RESTRICTED):
-        return tool_error(MARKET_SOURCE_RESTRICTED,
-                          f"{source!r} is a restricted source this client may not read from the store "
-                          "(MOF_MARKET_RESTRICTED_ALLOW); omit source to read the sources it may")
+    if kind == "unknown_source":  # `labels`: the codes
+        where = "source" if source else "MOF_MARKET_PRECEDENCE"
+        return tool_error(UNKNOWN_SOURCE, f"{_listed(labels)} ({where}): no such source in this store (neither "
+                                          "declared nor holding a series of the requested instruments); "
+                                          "datasets_read_asof on `sources` lists the declared ones")
+    if kind == "ambiguous_source":  # `labels`: the codes
+        return tool_error(AMBIGUOUS_SOURCE, f"file sources {_listed(labels)} both hold series of a requested "
+                                            "instrument: order them in MOF_MARKET_PRECEDENCE, or pass source to "
+                                            "read one")
     if kind == "ambiguous":
         return tool_error(MARKET_AMBIGUOUS_INSTRUMENT, f"{_listed(labels)} name several instruments: pass a "
                                                        "FIGI or an instrument id")
@@ -404,9 +391,8 @@ def _store_only(labels: list[str]) -> list[str]:
 def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
                          adapter_factory: AdapterFactory | None = None) -> FastMCP:
     """``store``: the CompaniesStore (its open-data-store holds the market datasets) or None.
-    ``adapter_factory``: tests only. Reads the source registry once (a ConfigError if it is broken)."""
-    restricted = registered_restricted_sources(TOOLSET)
-    registered = registered_sources(TOOLSET)
+    ``adapter_factory``: tests only. Reads no source registry: source codes are checked per call, against
+    the store's declarations (market-data)."""
     factory = adapter_factory or _live_adapter
     slots = _LiveSlots(settings.market_live_concurrency)
     mk = FastMCP("market", mask_error_details=True)
@@ -427,15 +413,14 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
         """Daily prices of a few instruments over a date range, raw or as a total-return index, from the
         store or fetched live (see `mode`). Every row says where it comes from (`source`: store or live,
         `reason` when auto fetched live) and its provider (`source_code`). Stored rows are keyed by
-        instrument_id only; live rows also carry the `input` they answer. Restricted providers are served
-        only to the clients allowed them. Refused, never cut, above the server's instrument, row and size
-        caps."""
+        instrument_id only; live rows also carry the `input` they answer. Refused, never cut, above the
+        server's instrument, row and size caps."""
         labels = _labels(instruments, settings)
         first, last = _date(start, "start"), _date(end, "end")
         if first > last:
             raise tool_error(INVALID_ARGUMENT, "start is after end")
         if source is not None and not _SOURCE_CODE.fullmatch(source):
-            raise tool_error(INVALID_ARGUMENT, "source must be a provider code: a-z 0-9 _, starting with a letter")
+            raise tool_error(INVALID_ARGUMENT, "source must be a source code: a-z 0-9 _, starting with a letter")
         how = mode or settings.market_source
         if how == STORE and store is None:
             raise tool_error(INVALID_ARGUMENT, "this server has no market store (MOF_COMPANIES_CATALOG unset): "
@@ -445,7 +430,6 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
         if how == LIVE and not live_possible:
             raise tool_error(INVALID_ARGUMENT, f"live fetches take source {' or '.join(api.LIVE_SOURCES)} "
                                                f"(default {api.DEFAULT_LIVE_SOURCE})")
-        client = caller_client_id(auth_enabled=auth_enabled)
 
         routes: dict[str, str | None] = {}  # input -> live reason (None: mode live); absent: the store
         rows: list[dict] = []
@@ -454,9 +438,8 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
         elif store is None:
             routes = dict.fromkeys(labels, NO_STORE)
         else:
-            allowed = allowed_restricted_for(client, settings)
-            order = None if source else precedence_for(settings, allowed, restricted, registered)
-            fn = partial(_store_answers, store, labels, first, last, source, adjust, allowed, order, how)
+            order = None if source else (settings.market_precedence or None)
+            fn = partial(_store_answers, store, labels, first, last, source, adjust, order, how)
             try:
                 answers = await _off_loop(fn, settings.companies_query_timeout_s)
             except Exception as exc:  # noqa: BLE001 -- the store failed: its text is never forwarded
@@ -475,11 +458,6 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
                     raise tool_error(INVALID_ARGUMENT, f"this server has no market store, and live fetches take "
                                                        f"source {' or '.join(api.LIVE_SOURCES)}")
                 raise _store_refusal(reason, [k for k, v in routes.items() if v == reason], source)
-            if live_code in restricted and live_code not in live_restricted_for(client, settings, restricted):
-                # first, whatever the names: no answer of a client not allowed live depends on them
-                raise tool_error(MARKET_SOURCE_RESTRICTED,
-                                 f"a live fetch from {live_code} uses this server's key: serving it is "
-                                 "redistribution, and this client is not allowed it (MOF_MARKET_RESTRICTED_ALLOW)")
             ciks = [label for label in live_labels if _CIK.fullmatch(label)]
             if ciks:
                 raise tool_error(MARKET_UNKNOWN_INSTRUMENT,

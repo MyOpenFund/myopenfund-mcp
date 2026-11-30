@@ -97,9 +97,8 @@ fetched live with your own key (step 4 below).
 free plan has a deep daily history, 50 requests an hour and 1,000 a day). In the `mcpServers` block above,
 `--from` becomes `myopenfund-mcp[companies,filings,market] @ git+https://github.com/MyOpenFund/myopenfund-mcp`
 and `env` gains `"TIINGO_API_KEY": "<your key>"`. The key stays in the server's process: it is never a tool
-argument, never logged and never shown. Prices you fetch with your own key and read yourself are your own
-data; see [Market prices](#market-prices) for the limits (a deployment that serves several people is
-different).
+argument, never logged and never shown. What you may do with the prices is the provider's licence: see
+[Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices).
 
 ### What is fetched, and where it is kept
 
@@ -204,11 +203,13 @@ python -m venv .venv
 
 The extras pick the toolsets: `[vault]` (documents and pipeline health), `[companies]` (company data:
 `pip install "myopenfund-mcp[companies]"`), `[rag]` (passage search: `pip install "myopenfund-mcp[rag]"`)
-and `[filings]` (the filing-text tools over a local index, with `[companies]`:
-`pip install "myopenfund-mcp[companies,filings]"`), combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`. The PyPI distribution is `myopenfund-mcp`; the
+`[filings]` (the filing-text tools over a local index, with `[companies]`:
+`pip install "myopenfund-mcp[companies,filings]"`) and `[market]` (share prices: `market_prices`),
+combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`. The PyPI distribution is `myopenfund-mcp`; the
 command (`myopenfund-mcp`), the import name (`myopenfund_mcp`) and the repository name are unchanged. The
 MyOpenFund packages it builds on (`myopenfund-vault-query`, `myopenfund-open-data-store`,
-`myopenfund-company-corpus`, `myopenfund-rag-engine`) are installed from PyPI by the extras.
+`myopenfund-company-corpus`, `myopenfund-rag-engine`, `myopenfund-market-data`) are installed from PyPI by
+the extras.
 
 **Migration.** If this environment installed the packages under their former names (from a clone or a git
 URL), run `pip uninstall -y vault-query open-data-store company-corpus rag-engine` before installing
@@ -311,7 +312,7 @@ the ones the CI tested:
   (`python:3.13.<patch>-slim-<debian>@sha256:...`); the variant without a built image in
   `compose.example.yaml` uses the same value. The image's Python and pip come with it.
 - **PyPI runtime dependencies**: [`constraints.txt`](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/constraints.txt), the exact version of every
-  dependency of `[vault,companies,rag,filings]` on that image (fastmcp and everything below it), passed with
+  dependency of `[vault,companies,rag,filings,market]` on that image (fastmcp and everything below it), passed with
   `-c`.
 - **Build backend**: this package is built from source at every install of the image, in an isolated
   build environment that `-c` does not reach; [`build-constraints.txt`](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/build-constraints.txt) pins its
@@ -319,7 +320,7 @@ the ones the CI tested:
   install), passed with `--build-constraint`. The `locked` job runs `scripts/check_constraints.py --build`,
   which fails when a build requirement is not pinned in the file at a version its specifier allows.
 - **The MyOpenFund packages** (`myopenfund-vault-query`, `myopenfund-open-data-store`,
-  `myopenfund-company-corpus`, `myopenfund-rag-engine`): ordinary PyPI dependencies, capped in
+  `myopenfund-company-corpus`, `myopenfund-rag-engine`, `myopenfund-market-data`): ordinary PyPI dependencies, capped in
   `pyproject.toml` below their next breaking release (`>=0.m.n,<0.(m+1)`, e.g.
   `myopenfund-rag-engine>=0.2.1,<0.3`) and pinned to one exact version in
   `constraints.txt`.
@@ -934,16 +935,13 @@ them `0700` for its own uid). Configuration:
 - **CSV.** `datasets_export_csv` takes the same arguments as `datasets_read_asof`; decimals are written
   exactly (a column's decimals share the widest scale, so `1.5` can appear as `1.500000`). With no rows, the
   header alone if `columns` is given, else an empty string.
-- **Restricted sources.** `datasets_read_asof` and `datasets_export_csv` drop the rows of a restricted
-  source (`source_code`: `massive`, `tiingo`, `private_history`, `manual`) unless the calling client is listed for
-  it in `MOF_MARKET_RESTRICTED_ALLOW` (none by default, none over stdio), before paging: they never reach a
-  page, `returned`, a cursor or the CSV. The market datasets (`prices`, `corporate_actions`,
-  `instrument_identifiers`, ...) are read strictly, like market-data reads them: a source the registry does
-  not declare is dropped too (so without the `[market]` extra, which declares the sources, no market row is
-  served). Other datasets, and datasets without a `source_code` column, are unchanged. The sources of
-  `MOF_MARKET_TOOL_ONLY_SOURCES` (default `private_history,manual`: their rows hold private tokens and labels, or an operator's own symbols) are never
-  served by these tools, whatever the allow-list: only `market_prices` serves them, by `instrument_id`. `datasets_list`'s
-  `rows_estimate` still counts every row of a table.
+- **Sources.** The `sources` dataset holds the store's declaration of each source code: its `licence`,
+  `terms_url`, `attribution`, the flags `redistribution`, `public_display` and `ml_training` (null: not
+  stated) and its `origin` (`adapter`, `file`: a history you imported, such as your broker's export, or
+  `operator`). Read it like any dataset (`datasets_read_asof` with `dataset` `sources`). One owner per
+  install: every row of every dataset is served, whatever its source; the declarations describe the
+  licences, they never filter. Respecting them is the owner's call (who the deployment serves, what is
+  shared).
 - **Time budget, and a store read over SMB.** One call, all its store reads together, gets
   `MOF_COMPANIES_QUERY_TIMEOUT_S` seconds (default 20) and then answers `[timeout]`. The default is sized
   for your store host, where the server runs next to the store and reads `lake/` from local disk. Read over SMB
@@ -955,37 +953,47 @@ them `0700` for its own uid). Configuration:
 ### Market prices
 
 `market_prices` (namespace `market`) is mounted whenever the `[market]` extra is installed, with no setting
-needed (`pip install ".[market]"`; it pins market-data and open-data-store 0.2.0 by commit, so git must be
-available). Without the extra the server starts without the tool (`server_info` reports
-`"market": "not installed"`), unless `MOF_MARKET_SOURCE` asks for `store` or `live`, which refuses to start.
-Reading the store (mode `store`, or `auto` with a store) also needs the `[companies]` extra and
-`MOF_COMPANIES_CATALOG`: the market datasets live in the same store as the datasets tools. The tool calls
-market-data's Python API (`market_data.api.prices`), the same code path as a notebook: nothing is computed
-here.
+needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` and
+`myopenfund-open-data-store` 0.4, from PyPI). Without the extra the server starts without the tool
+(`server_info` reports `"market": "not installed"`), unless `MOF_MARKET_SOURCE` asks for `store` or `live`,
+which refuses to start. Reading the store (mode `store`, or `auto` with a store) also needs the `[companies]`
+extra and `MOF_COMPANIES_CATALOG`: the market datasets live in the same store as the datasets tools. The
+tool calls market-data's Python API (`market_data.api.prices`), the same code path as a notebook: nothing is
+computed here.
 
 | Tool | What it does |
 |---|---|
-| `market_prices` | Daily prices of up to `MOF_MARKET_MAX_INSTRUMENTS` instruments from `start` to `end` (ISO dates, inclusive), `adjust` `raw` (close, volume, currency) or `total_return` (an index based 1.0 on the first session of the range with a price). `instruments`: tickers, live or from the store; FIGIs, CIKs and `mof:` instrument ids resolve through the store only (a live source takes tickers: a CIK, a `mof:` id or a `source:symbol` is never sent to it, `[market_unknown_instrument]`; a FIGI goes as typed and the provider answers). `source`: a provider code to read from (`tiingo`, `massive`, `private_history`, `manual`, ...); live fetches take `tiingo` (default) or `massive`. `mode`: `auto`, `store` or `live` (omitted = `MOF_MARKET_SOURCE`). |
+| `market_prices` | Daily prices of up to `MOF_MARKET_MAX_INSTRUMENTS` instruments from `start` to `end` (ISO dates, inclusive), `adjust` `raw` (close, volume, currency) or `total_return` (an index based 1.0 on the first session of the range with a price). `instruments`: tickers, live or from the store; FIGIs, CIKs and `mof:` instrument ids resolve through the store only (a live source takes tickers: a CIK, a `mof:` id or a `source:symbol` is never sent to it, `[market_unknown_instrument]`; a FIGI goes as typed and the provider answers). `source`: one source code to read alone (`tiingo`, `massive`, one of your own file sources, ...: the `sources` dataset lists them); live fetches take `tiingo` (default) or `massive`. `mode`: `auto`, `store` or `live` (omitted = `MOF_MARKET_SOURCE`). |
 
+- **One owner per install.** Every row of the store is served to every caller of the deployment, whatever
+  its source: the store's `sources` dataset describes each source's licence (see the datasets tools above)
+  and never gates. What may be shared, and with whom, is the owner's call: a deployment that serves other
+  people with a provider's data, or with the prices its own key fetches live, answers to that provider's
+  terms.
 - **Where each input is read.** `store` reads the store only (the same store as the datasets tools,
   `MOF_COMPANIES_CATALOG`), never a live source; `live` fetches only and never reads the store; `auto` reads
-  the store when it holds the input over the range (at least one row this client may read), else fetches
-  live, with a `reason`: `no_store`, `not_in_store`, `store_no_data`, `store_source_restricted` or
-  `store_unavailable`. Every row carries `source` (`store` or `live`), `reason` when `auto` went live, and
-  `source_code` (the provider of that price); `inputs` says where each input was read. The store is read in
-  one call for all the inputs (one more for a total return, to name each session's provider).
-- **Several sources on one instrument.** When two sources this client may read both price a session (the
-  private history and a daily provider, or Massive and Tiingo), the first of `MOF_MARKET_PRECEDENCE` wins
-  (default `private_history,massive,tiingo`): one series, each row naming its `source_code`. Sources this
-  client may not read are dropped from the order, never used; readable sources the setting leaves out come
-  after it, alphabetically. `source` reads one source only. Two series of one source that disagree on a
-  session are `[invalid_argument]`: pass `source`.
+  the store when it holds the input over the range (at least one row), else fetches live, with a `reason`:
+  `no_store`, `not_in_store`, `store_no_data` or `store_unavailable`. Every row carries `source` (`store` or
+  `live`), `reason` when `auto` went live, and `source_code` (the provider of that price); `inputs` says
+  where each input was read. The store is read in one call for all the inputs (one more for a total return,
+  to name each session's provider).
+- **Your own sources.** A history you imported into the store with market-data (a broker export, declared
+  in `sources` with origin `file`) is read like any provider: its rows carry its `source_code`, keyed by
+  `instrument_id`, and `source` reads it alone.
+- **Several sources on one instrument.** The first source with a price wins each session, in market-data's
+  order: the codes of `MOF_MARKET_PRECEDENCE` first, then the file sources (alphabetically), then the
+  adapters in market-data's adapter order, then the rest. So one series can span your own history, then the
+  daily provider continuing it; each row names its `source_code`. Two file sources on one instrument that
+  `MOF_MARKET_PRECEDENCE` leaves unordered are `[ambiguous_source]`, never a silent pick: list them in the
+  setting (or pass `source`). A code of `source` or of `MOF_MARKET_PRECEDENCE` that the store neither
+  declares nor holds is `[unknown_source]`, checked at each call against the store's declarations as they
+  stand (the server starts whatever the setting says). Both refuse the call in `auto` too: no fallback to a
+  live fetch. Two series of one source that disagree on a session are `[invalid_argument]`: pass `source`.
 - **No labels in stored rows.** Stored rows carry `instrument_id` only: never a ticker, a provider symbol or
-  a private-history label. Live rows also carry `input` (your own words). A live source is sent your inputs
-  as typed: do not type a private-history label or token in a live call (`auto` reads the store first, so a
-  name the store resolves for you stays there). Inputs that only the store resolves by their form (a `mof:`
-  id, a `source:symbol`, a CIK) are never sent: `[market_unknown_instrument]`. A client not allowed the live
-  source gets `[market_source_restricted]` first, whatever the inputs.
+  a label of your own history. Live rows also carry `input` (your own words). A live source is sent your
+  inputs as typed: do not type a private label in a live call (`auto` reads the store first, so a name the
+  store resolves stays there). Inputs that only the store resolves by their form (a `mof:` id, a
+  `source:symbol`, a CIK) are never sent: `[market_unknown_instrument]`.
 - **Keys.** A live fetch reads the key from the server's environment (`TIINGO_API_KEY`, `MASSIVE_API_KEY`):
   over stdio it is your own process, so your own key. A key is never a tool argument and never echoed:
   `[market_key_missing]` names the variable to set.
@@ -993,18 +1001,6 @@ here.
   budgets, Massive's spacing) in small files under `MOF_MARKET_STATE_DIR` (market-data's variable; `off`
   keeps none), else the user cache folder (`~/.cache/myopenfund/market-data` on Linux). Keep that folder between runs so
   the budgets hold across restarts; a container needs it on a volume.
-- **Restricted sources** (licences that forbid sharing: `massive`, `tiingo`, `private_history`, `manual`).
-  Stored rows of a restricted source are served only to a client listed for it in
-  `MOF_MARKET_RESTRICTED_ALLOW`: none by default, and none over stdio (the store's rows are not yours). A
-  live fetch over stdio uses your own key: your own data, not gated. Over HTTP a live fetch uses the
-  deployment's key, and serving it to someone is redistribution: only the sources the client is listed for,
-  else `[market_source_restricted]`. The same per-client list filters `datasets_read_asof` and
-  `datasets_export_csv` (above).
-- **The agents' token never gets a restricted source.** The guard is by client id: the allow-list may never
-  name a client of `MOF_MARKET_NO_RESTRICTED_CLIENTS` (default `agents`). It must name the client id of the
-  agents' real token: if their token was made with `myopenfund-mcp hash-token agent-1`, set
-  `MOF_MARKET_NO_RESTRICTED_CLIENTS=agent-1`. The server logs one warning at start when no client of
-  `MOF_MCP_TOKENS` is one of them (the guard then protects no token).
 - **Bounds.** More than `MOF_MARKET_MAX_INSTRUMENTS` instruments is `[too_many_instruments]`; more than
   `MOF_MARKET_MAX_ROWS` rows, or a result above `MOF_MCP_MAX_RESULT_CHARS`, is `[result_too_large]`: refused,
   never cut. Store reads get `MOF_COMPANIES_QUERY_TIMEOUT_S`, live fetches `MOF_MARKET_LIVE_TIMEOUT_S`.
@@ -1025,10 +1021,9 @@ here.
   (`MOF_MARKET_MAX_INSTRUMENTS=10`, `MOF_MARKET_LIVE_TIMEOUT_S=60`), ten Massive instruments do not fit the
   budget (the sixth request would wait past it: `[limit_exceeded]`): ask for at most about 5 per call, or
   raise `MOF_MARKET_LIVE_TIMEOUT_S` (and the client's own tool-call timeout).
-- **Private-history and manual rows** (`MOF_MARKET_TOOL_ONLY_SOURCES`, default `private_history,manual`) are
-  served by `market_prices` only, keyed by `instrument_id`: the dataset tools never serve them, whatever the
-  allow-list. The setting replaces its default (list every source to keep), and an unknown code refuses to
-  start.
+- **Removed settings.** `MOF_MARKET_RESTRICTED_ALLOW`, `MOF_MARKET_NO_RESTRICTED_CLIENTS` and
+  `MOF_MARKET_TOOL_ONLY_SOURCES` (an earlier draft's per-client gate) no longer exist: a value left in a
+  deployment's environment is ignored, with one warning at start naming it.
 
 ## Skills
 
@@ -1107,8 +1102,9 @@ branch on the code and show the message.
 | `index_unavailable` | The local filings index cannot be used: another process holds its folder (two MCP servers, or a server and `warm`, on one `MOF_CACHE_DIR`), or the server is shutting down. | Stop the other process, or give each its own `MOF_CACHE_DIR`. |
 | `too_many_instruments` | More instruments than `MOF_MARKET_MAX_INSTRUMENTS` in `market_prices`. | Split the request. |
 | `market_key_missing` | A live fetch has no key for its source in the server's environment, or the source refused it. The message names the variable (`TIINGO_API_KEY`, `MASSIVE_API_KEY`), never a value. | Set the variable (your own key) and restart. |
-| `market_source_restricted` | A restricted source this client may not read: from the store (`source=`), or live over HTTP (the deployment's key). | Omit `source`, or ask the operator (`MOF_MARKET_RESTRICTED_ALLOW`). |
-| `market_unknown_instrument` | Nothing this client may read names the input (store), the live source knows no such symbol, or an input only the store resolves by its form (a CIK, a `mof:` id, a `source:symbol`) was to go live. Inputs are listed as you wrote them. | Pass a ticker; check the symbol. |
+| `unknown_source` | `market_prices`: a `source`, or a code of `MOF_MARKET_PRECEDENCE`, that the store neither declares (its `sources` dataset) nor holds a series of for the requested instruments. | Pass a code the `sources` dataset lists; fix `MOF_MARKET_PRECEDENCE`. |
+| `ambiguous_source` | `market_prices`: two file sources hold series of one requested instrument and `MOF_MARKET_PRECEDENCE` orders neither. | Order them in `MOF_MARKET_PRECEDENCE`, or pass `source` to read one. |
+| `market_unknown_instrument` | Nothing in the store names the input, the live source knows no such symbol, or an input only the store resolves by its form (a CIK, a `mof:` id, a `source:symbol`) was to go live. Inputs are listed as you wrote them. | Pass a ticker; check the symbol. |
 | `market_ambiguous_instrument` | An input names several instruments in the store. | Pass a FIGI or an instrument id. |
 | `market_busy` | `MOF_MARKET_LIVE_CONCURRENCY` live fetches are already running (an abandoned, timed-out one included until it ends). Answered at once, never queued. | Retry in a moment. |
 | `market_no_data` | No price in the range: from the `source=` asked for, or from the live source. | Widen the range or try another source. |
@@ -1246,10 +1242,7 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_CHUNK_MAX_TOKENS` | `480` | Largest passage of the local filings index, in tokens (16-8192). |
 | `MOF_CHUNK_OVERLAP_TOKENS` | `32` | Tokens shared by neighbouring passages (0-2048, below `MOF_CHUNK_MAX_TOKENS`). |
 | `MOF_MARKET_SOURCE` | `auto` | Where `market_prices` reads when a call gives no `mode`: `auto` (the store when it holds the rows, else a live fetch), `store` (needs `MOF_COMPANIES_CATALOG` and the `[companies]` extra) or `live`. `store` or `live` without the `[market]` extra refuses to start. |
-| `MOF_MARKET_RESTRICTED_ALLOW` | unset | `client:source\|source,...`: the restricted sources (licences that forbid sharing: `massive`, `tiingo`, `private_history`, `manual`) whose stored rows each client of `MOF_MCP_TOKENS` may read. Unset = none, for every client and over stdio. Each source must be a restricted code of the installed source registry (needs the `[market]` extra). The list applies to HTTP tokens only: over stdio there is no client, so stored restricted rows are never served, and a live fetch uses your own key and is your own data: not gated. A client of `MOF_MARKET_NO_RESTRICTED_CLIENTS` is refused. Errors name the entry by position only. |
-| `MOF_MARKET_NO_RESTRICTED_CLIENTS` | `agents` | Client ids (comma-separated) that `MOF_MARKET_RESTRICTED_ALLOW` may never name: the agents' token never gets restricted sources (it may post publicly). Compared without regard to case (`Agents` is refused too). An empty value keeps the default; a value holding no id (`,`) is refused. The guard is by client id: set it to the client id of the agents' real token (e.g. `agent-1`); the server logs one warning at start when no client of `MOF_MCP_TOKENS` is one of these ids. |
-| `MOF_MARKET_TOOL_ONLY_SOURCES` | `private_history,manual` | Source codes (comma-separated, the registry's format) whose rows `datasets_read_asof` / `datasets_export_csv` never serve, whatever `MOF_MARKET_RESTRICTED_ALLOW`: they reach an allowed client only through `market_prices`, keyed by `instrument_id`. A value **replaces** the default: list every source to keep (`tiingo` alone re-opens `private_history` and `manual` to allowed clients). Each code must be a source of the installed registry (needs the `[market]` extra): an unknown code (a typo) refuses to start. A value holding no code (`,`) is refused. |
-| `MOF_MARKET_PRECEDENCE` | `private_history,massive,tiingo` | The order in which `market_prices` takes a session's price from the store when several sources the client may read have one: the first with a row wins per instrument and session, so one series spans the private history, then a daily provider. Codes the client may not read are dropped from the order (never passed); readable sources the list leaves out come after it, alphabetically. `source=` in a call still reads one source only. A value **replaces** the default; each code must be a source of the installed registry (an unknown code refuses to start). |
+| `MOF_MARKET_PRECEDENCE` | unset | Source codes (comma-separated) in the order `market_prices` takes a session's price from the store when several sources have one: the first with a row wins per instrument and session, so one series spans your own history, then a daily provider. Sources it leaves out follow in market-data's order (file sources, then the adapters, then the rest); unset, that order alone. Two file sources on one instrument that it leaves unordered are `[ambiguous_source]`. Only the code format is checked at start; a code the store neither declares nor holds is `[unknown_source]` at call time. `source=` in a call still reads one source only. |
 | `MOF_MARKET_LIVE_CONCURRENCY` | `1` | Live market-data fetches running at once (1-16); one more is `[market_busy]`, never queued. A timed-out fetch keeps its slot until its thread ends. |
 | `MOF_MARKET_MAX_INSTRUMENTS` | `10` | Instruments per `market_prices` call (1-100); more is refused. |
 | `MOF_MARKET_MAX_ROWS` | `5000` | Rows per `market_prices` result (1-1000000); more is refused, never cut (`MOF_MCP_MAX_RESULT_CHARS` applies too). |

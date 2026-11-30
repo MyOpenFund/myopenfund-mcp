@@ -435,33 +435,36 @@ def test_source_sec_with_a_catalogue_set_still_needs_the_contact():
 
 
 # --- Market data (MOF_MARKET_*) ----------------------------------------------------------------------
-# Synthetic registry: the restricted codes the open-data-store source registry would report.
-REGISTRY = frozenset({"massive", "tiingo", "private_history"})
-_D1, _D2, _D3 = "1" * 64, "2" * 64, "3" * 64
-TOKENS = f"notebook:{_D1}:read,agents:{_D2}:read,ops:{_D3}"
+#: the gate's settings, removed (one owner per install: licences are described, never enforced)
+REMOVED_MARKET_VARIABLES = ("MOF_MARKET_RESTRICTED_ALLOW", "MOF_MARKET_NO_RESTRICTED_CLIENTS",
+                            "MOF_MARKET_TOOL_ONLY_SOURCES")
 
 
-@pytest.fixture
-def registry(monkeypatch):
-    from myopenfund_mcp import auth
+def test_no_gate_settings(caplog):
+    """The removed variables are not settings; an old deployment's values are ignored with one start-up
+    warning naming them (the configuration stays bootable), never their values."""
+    fields = set(Settings.__dataclass_fields__)
+    assert not {"market_restricted_allow", "market_no_restricted_clients", "market_tool_only_sources"} & fields
+    env = {"MOF_MCP_TOKENS": "notebook:" + "1" * 64 + ":read",
+           "MOF_MARKET_RESTRICTED_ALLOW": "notebook:tiingo|secret_feed",
+           "MOF_MARKET_NO_RESTRICTED_CLIENTS": "agents", "MOF_MARKET_TOOL_ONLY_SOURCES": "manual"}
+    with caplog.at_level("WARNING", logger="myopenfund_mcp.config"):
+        s = Settings.from_env(env)
+    assert s == Settings.from_env({"MOF_MCP_TOKENS": env["MOF_MCP_TOKENS"]})
+    warned = [r for r in caplog.records if r.name == "myopenfund_mcp.config"]
+    assert len(warned) == 1 and warned[0].levelname == "WARNING"
+    for name in REMOVED_MARKET_VARIABLES:
+        assert name in warned[0].getMessage()
+    assert "secret_feed" not in caplog.text
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="myopenfund_mcp.config"):
+        Settings.from_env({"MOF_MARKET_TOOL_ONLY_SOURCES": ""})  # empty: unset, no warning
+    assert caplog.records == []
 
-    monkeypatch.setattr(auth, "registered_restricted_sources", lambda: REGISTRY)
 
-
-def _market(allow: str) -> dict:
-    return {"MOF_MCP_TOKENS": TOKENS, "MOF_MARKET_RESTRICTED_ALLOW": allow}
-
-
-def test_market_defaults_need_no_market_extra(monkeypatch):
-    from myopenfund_mcp import auth
-
-    def boom():
-        raise AssertionError("the registry must not be read when MOF_MARKET_RESTRICTED_ALLOW is unset")
-
-    monkeypatch.setattr(auth, "registered_restricted_sources", boom)
+def test_market_defaults_need_no_market_extra():
     s = Settings.from_env({})
-    assert s.market_source == "auto" and s.market_restricted_allow == {}
-    assert Settings.from_env({"MOF_MCP_TOKENS": TOKENS, "MOF_MARKET_RESTRICTED_ALLOW": " "}).market_restricted_allow == {}
+    assert s.market_source == "auto" and s.market_precedence == ()
 
 
 @pytest.mark.parametrize("source", ["auto", "store", "live"])
@@ -474,113 +477,6 @@ def test_market_source_vocabulary(source):
 def test_market_source_off_the_vocabulary_is_refused(source):
     with pytest.raises(ConfigError, match="MOF_MARKET_SOURCE must be one of auto, store, live"):
         Settings.from_env({"MOF_MARKET_SOURCE": source})
-
-
-def test_restricted_allow_is_parsed_per_client(registry):
-    s = Settings.from_env(_market(" notebook : massive | tiingo , ops:private_history|massive|massive "))
-    assert s.market_restricted_allow == {
-        "notebook": frozenset({"massive", "tiingo"}),
-        "ops": frozenset({"private_history", "massive"}),
-    }
-    assert "private_history" not in repr(s)
-
-
-def test_restricted_allow_without_tokens_is_refused(registry):
-    with pytest.raises(ConfigError, match="MOF_MARKET_RESTRICTED_ALLOW .*MOF_MCP_TOKENS"):
-        Settings.from_env({"MOF_MARKET_RESTRICTED_ALLOW": "notebook:massive"})
-
-
-def test_restricted_allow_without_the_registry_names_the_market_extra(monkeypatch):
-    import builtins
-
-    real_import = builtins.__import__
-
-    def no_registry(name, *args, **kwargs):
-        if name.startswith("open_data_store"):
-            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", no_registry)
-    with pytest.raises(ConfigError, match=r"\[market\] extra"):
-        Settings.from_env(_market("notebook:massive"))
-
-
-@pytest.mark.parametrize(
-    "allow,why",
-    [
-        ("notebook", "expected client:source"),
-        ("notebook:massive:tiingo", "expected client:source"),
-        ("stranger:massive", "not a client of MOF_MCP_TOKENS"),
-        ("Notebook:massive", "not a client of MOF_MCP_TOKENS"),
-        ("notebook:", "at least one source"),
-        ("notebook:massive||tiingo", "source code"),
-        ("notebook:Massive", "source code"),
-        ("notebook:openfigi", "not a restricted source"),
-        ("notebook:massive,notebook:tiingo", "already given"),
-        (",,", "holds no entry"),
-    ],
-)
-def test_restricted_allow_errors_name_the_entry_by_position(registry, allow, why):
-    with pytest.raises(ConfigError, match=why):
-        Settings.from_env(_market(allow))
-
-
-def test_config_error_never_echoes_entry(registry):
-    # A clear token pasted in the client field, a private symbol pasted as a source: neither is echoed.
-    token = "Zx9-q_secret-token-value-0123456789abcdefghijklm"
-    for allow in (f"{token}:massive", f"notebook:{token}", f"notebook:massive|{token}",
-                  "notebook:massive,ops:priv_symbol_xyz", f"notebook:massive,{token}"):
-        with pytest.raises(ConfigError) as err:
-            Settings.from_env(_market(allow))
-        message = str(err.value)
-        assert "MOF_MARKET_RESTRICTED_ALLOW" in message
-        for leaked in (token, "priv_symbol_xyz", "notebook", "ops"):
-            assert leaked not in message
-    with pytest.raises(ConfigError, match="entry 2"):
-        Settings.from_env(_market("notebook:massive,ops:priv_symbol_xyz"))
-
-
-def test_malformed_tokens_surface_through_the_allow_list(registry):
-    # The allow-list parses MOF_MCP_TOKENS for its clients: a bad token list raises its own position-only error.
-    with pytest.raises(ConfigError, match=r"^MOF_MCP_TOKENS entry 2: expected client:sha256") as err:
-        Settings.from_env({"MOF_MCP_TOKENS": f"notebook:{_D1},secret-token-pasted-here",
-                           "MOF_MARKET_RESTRICTED_ALLOW": "notebook:massive"})
-    assert "secret-token-pasted-here" not in str(err.value)
-
-
-def test_restricted_allow_is_immutable(registry):
-    s = Settings.from_env(_market("notebook:massive"))
-    with pytest.raises(TypeError):
-        s.market_restricted_allow["agents"] = frozenset({"massive"})
-    # Built in code (tests, embedding) from a plain dict: the same read-only view, a copy of the dict.
-    given = {"notebook": frozenset({"tiingo"})}
-    built = Settings(market_restricted_allow=given)
-    given["agents"] = frozenset({"tiingo"})
-    assert dict(built.market_restricted_allow) == {"notebook": frozenset({"tiingo"})}
-    with pytest.raises(TypeError):
-        built.market_restricted_allow["agents"] = frozenset({"tiingo"})
-
-
-def test_no_restricted_clients_are_refused_by_position(registry):
-    # Spec §13: the agents' token never gets restricted sources, whatever the allow-list says.
-    with pytest.raises(ConfigError, match=r"entry 2: .*MOF_MARKET_NO_RESTRICTED_CLIENTS") as err:
-        Settings.from_env(_market("notebook:massive,agents:tiingo"))
-    assert "agents" not in str(err.value).replace("MOF_MARKET_NO_RESTRICTED_CLIENTS", "")
-    env = {**_market("agents:tiingo"), "MOF_MARKET_NO_RESTRICTED_CLIENTS": "bots, publisher"}
-    s = Settings.from_env(env)
-    assert s.market_no_restricted_clients == ("bots", "publisher")
-    assert s.market_restricted_allow == {"agents": frozenset({"tiingo"})}
-    with pytest.raises(ConfigError, match="entry 1"):
-        Settings.from_env({**env, "MOF_MARKET_RESTRICTED_ALLOW": "bots:tiingo"})
-
-
-def test_no_restricted_clients_default_and_bad_ids():
-    assert Settings.from_env({}).market_no_restricted_clients == ("agents",)
-    assert Settings().market_no_restricted_clients == ("agents",)
-    token = "Zx9-q_secret-token-value-0123456789abcdefghijklm"
-    with pytest.raises(ConfigError, match=r"^MOF_MARKET_NO_RESTRICTED_CLIENTS entry 2: ") as err:
-        Settings.from_env({"MOF_MARKET_NO_RESTRICTED_CLIENTS": f"agents,{token}"})
-    assert token not in str(err.value)
 
 
 def test_market_bounds():
@@ -601,85 +497,41 @@ def test_market_store_mode_needs_a_store():
     assert s.market_source == "store"
 
 
-def test_real_registry_declares_the_restricted_sources():
-    """Un-monkeypatched: the source registry of the installed [market] extra (market-data's entry point)."""
-    pytest.importorskip("market_data", reason="the [market] extra is not installed")
-    from myopenfund_mcp import auth
-
-    assert {"massive", "tiingo", "private_history"} <= auth.registered_restricted_sources()
-    s = Settings.from_env(_market("notebook:massive|tiingo|private_history"))
-    assert s.market_restricted_allow == {"notebook": frozenset({"massive", "tiingo", "private_history"})}
-
-
-@pytest.mark.parametrize("value", [",", " , ", ",,"])
-def test_no_restricted_clients_set_without_an_id_is_refused(value):
-    # A set value holding no id would silently disable the guard: refused, never read as "none".
-    with pytest.raises(ConfigError, match=r"^MOF_MARKET_NO_RESTRICTED_CLIENTS is set but holds no client id"):
-        Settings.from_env({"MOF_MARKET_NO_RESTRICTED_CLIENTS": value})
-
-
-def test_no_restricted_clients_are_guarded_case_insensitively(monkeypatch):
-    from myopenfund_mcp import auth
-
-    monkeypatch.setattr(auth, "registered_restricted_sources", lambda: REGISTRY)
-    tokens = f"Agents:{_D1}:read,notebook:{_D2}:read"
-    with pytest.raises(ConfigError, match=r"entry 1: .*MOF_MARKET_NO_RESTRICTED_CLIENTS"):
-        Settings.from_env({"MOF_MCP_TOKENS": tokens, "MOF_MARKET_RESTRICTED_ALLOW": "Agents:tiingo"})
-    with pytest.raises(ConfigError, match=r"entry 1: .*MOF_MARKET_NO_RESTRICTED_CLIENTS"):
-        Settings.from_env({"MOF_MCP_TOKENS": tokens, "MOF_MARKET_RESTRICTED_ALLOW": "notebook:tiingo",
-                           "MOF_MARKET_NO_RESTRICTED_CLIENTS": "NOTEBOOK"})
-
-
-#: every code of the synthetic registry: the restricted ones and two open ones
-ALL_CODES = REGISTRY | {"manual", "openfigi", "sec"}
-
-
-@pytest.fixture
-def codes(monkeypatch):
-    from myopenfund_mcp import auth
-
-    monkeypatch.setattr(auth, "registered_sources", lambda variable: ALL_CODES)
-
-
-def test_tool_only_sources(codes):
-    assert Settings.from_env({}).market_tool_only_sources == ("private_history", "manual")
-    assert Settings().market_tool_only_sources == ("private_history", "manual")
-    s = Settings.from_env({"MOF_MARKET_TOOL_ONLY_SOURCES": " private_history , tiingo,tiingo"})
-    assert s.market_tool_only_sources == ("private_history", "tiingo")  # replaces the default
-    for bad, where in (("private_history,Tiingo", "entry 2"), ("x y", "entry 1"), (",", "holds no source"),
-                       ("private_history,tiingoo", "entry 2: .*not a source of the registry")):
-        with pytest.raises(ConfigError, match=rf"^MOF_MARKET_TOOL_ONLY_SOURCES.*{where}") as err:
-            Settings.from_env({"MOF_MARKET_TOOL_ONLY_SOURCES": bad})
-        assert "Tiingo" not in str(err.value) and "tiingoo" not in str(err.value)
-
-
-def test_precedence(codes):
-    assert Settings.from_env({}).market_precedence == ("private_history", "massive", "tiingo")
-    assert Settings().market_precedence == ("private_history", "massive", "tiingo")
-    s = Settings.from_env({"MOF_MARKET_PRECEDENCE": " tiingo, manual ,tiingo"})
-    assert s.market_precedence == ("tiingo", "manual")  # replaces the default
-    for bad, where in (("tiingo,Massive", "entry 2"), (",", "holds no source"),
-                       ("tiingo,unknown_feed", "entry 2: .*not a source of the registry")):
+def test_precedence():
+    """Default empty: market-data's own order applies (file sources, then the adapters, then the rest). A set
+    value is parsed in order without duplicates; only the code format is checked here: whether a code names a
+    source is the store's answer, at call time ([unknown_source])."""
+    assert Settings().market_precedence == () and Settings.from_env({}).market_precedence == ()
+    s = Settings.from_env({"MOF_MARKET_PRECEDENCE": " my_broker, tiingo ,my_broker"})
+    assert s.market_precedence == ("my_broker", "tiingo")
+    assert Settings.from_env({"MOF_MARKET_PRECEDENCE": "nope"}).market_precedence == ("nope",)
+    for bad, where in (("tiingo,Massive", "entry 2"), ("x y", "entry 1"), (",", "holds no source")):
         with pytest.raises(ConfigError, match=rf"^MOF_MARKET_PRECEDENCE.*{where}") as err:
             Settings.from_env({"MOF_MARKET_PRECEDENCE": bad})
-        assert "unknown_feed" not in str(err.value) and "Massive" not in str(err.value)
+        assert "Massive" not in str(err.value)
 
 
-def test_source_lists_need_the_registry_only_when_set(monkeypatch):
-    from myopenfund_mcp import auth
+def test_precedence_reads_no_source_registry(monkeypatch):
+    """Start-up never reads the installed source plugins or the store for MOF_MARKET_PRECEDENCE."""
+    import builtins
 
-    def boom(variable):
-        raise AssertionError("the registry must not be read for the defaults")
+    real_import = builtins.__import__
 
-    monkeypatch.setattr(auth, "registered_sources", boom)
-    Settings.from_env({})
+    def guarded(name, *args, **kwargs):
+        if name.startswith(("open_data_store", "market_data")):
+            raise AssertionError(f"start-up imported {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded)
+    assert Settings.from_env({"MOF_MARKET_PRECEDENCE": "nope,tiingo"}).market_precedence == ("nope", "tiingo")
 
 
 def test_settings_without_market_variables_import_no_auth_module():
-    """Settings.from_env without a market variable imports nothing new (auth imports fastmcp)."""
+    """Settings.from_env imports nothing new (auth imports fastmcp)."""
     import subprocess
 
-    code = ("import sys; from myopenfund_mcp.config import Settings; Settings.from_env({}); "
+    code = ("import sys; from myopenfund_mcp.config import Settings; "
+            "Settings.from_env({'MOF_MARKET_PRECEDENCE': 'nope'}); "
             "print('myopenfund_mcp.auth' in sys.modules, 'fastmcp' in sys.modules)")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.split() == ["False", "False"]

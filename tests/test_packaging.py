@@ -167,7 +167,7 @@ def test_sibling_dependencies_are_capped():
     siblings = [r for r in reqs if r.name.startswith("myopenfund-")]
     assert {r.name for r in siblings} == {
         "myopenfund-vault-query", "myopenfund-open-data-store", "myopenfund-company-corpus",
-        "myopenfund-rag-engine",
+        "myopenfund-rag-engine", "myopenfund-market-data",
     }
     for r in siblings:
         _assert_floor_and_cap(r)
