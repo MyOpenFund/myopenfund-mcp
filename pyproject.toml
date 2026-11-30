@@ -26,9 +26,10 @@ dependencies = ["fastmcp>=4.2.6,<5"]
 [project.optional-dependencies]
 vault = ["myopenfund-vault-query>=0.1.0,<0.2"]
 companies = [
-  "myopenfund-open-data-store[reader]>=0.1.0,<0.2",
-  # [live]: live SEC fetching (no-vault mode), new in company-corpus 0.2.0.
-  "myopenfund-company-corpus[live]>=0.3.0,<0.4",
+  # 0.4.0: the store's `sources` dataset and describe_sources (from 0.3.0), read by datasets_*.
+  "myopenfund-open-data-store[reader]>=0.4.0,<0.5",
+  # [live]: live SEC fetching (no-vault mode), new in company-corpus 0.2.0. 0.3.2 reads open-data-store 0.4.
+  "myopenfund-company-corpus[live]>=0.3.2,<0.4",
 ]
 # [onnx]: queries are embedded on the ONNX runtime (CPU), without PyTorch.
 # Same range as [filings]: the two extras resolve one myopenfund-rag-engine release.
@@ -36,6 +37,12 @@ rag = ["myopenfund-rag-engine[onnx]>=0.2.1,<0.3"]
 # [filings]: the local filings index (no-vault mode), new in rag-engine 0.2.0. [local] brings [onnx].
 # 0.2.1: the chunker keeps the text 0.2.0 lost (indexer.TEXT_FIX).
 filings = ["myopenfund-rag-engine[local,graph]>=0.2.1,<0.3"]
+# [market]: the market_prices tool (market-data's Python API: prices, effective_precedence). The reader
+# extra of open-data-store reads the store (server profile). Same open-data-store range as [companies].
+market = [
+  "myopenfund-market-data>=0.1.0,<0.2",
+  "myopenfund-open-data-store[reader]>=0.4.0,<0.5",
+]
 dev = ["pytest>=8.3", "ruff>=0.6", "pyyaml>=6"]
 
 [project.urls]
