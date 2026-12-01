@@ -148,7 +148,9 @@ def attributed(answer: str, given: dict[str, float]) -> set[str]:
 
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
            "november", "december")
-_HEADING = re.compile(r"^\s*(?:#{1,6}\s+.+|\*\*[^*]+\*\*:?|[^|]{1,80}:)\s*$")
+#: a heading line: markdown "#", a bold label alone (maybe with a parenthetical, one level nested: "**Alder Instruments**
+#: (CIK 0001910001, ADLR; fiscal year ends Dec 31)"), or a short line ending with ":"
+_HEADING = re.compile(r"^\s*(?:#{1,6}\s+.+|\*\*[^*]+\*\*(?:\s*\((?:[^()]|\([^()]*\)){1,300}\))?:?|[^|]{1,80}:)\s*$")
 
 
 def _blank(text: str, rx: re.Pattern) -> str:
@@ -260,14 +262,20 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
             continue
         cells = _cells(stripped)
         if header is None:
-            header = cells
+            header, group = cells, ""
             continue
         if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
             continue
+        # a grouped table leaves the first cell blank under its group's first row: fill it down
+        if cells and not cells[0].strip() and group and any(c.strip() for c in cells[1:]):
+            cells = [group, *cells[1:]]
+            row = "| " + " | ".join(cells) + " |"
+        else:
+            group, row = (cells[0] if cells else ""), stripped
         for j, cell in enumerate(cells):
             column = header[j] if j < len(header) else ""
             if _has_value(cell, value, pct=pct, quotes=quotes, scales=_scales(f"{heading} {units} {column}")):
-                out.append(f"{heading} ‖ {column} ‖ {cells[0]} ‖ {stripped} ‖ {cell}")
+                out.append(f"{heading} ‖ {column} ‖ {cells[0]} ‖ {row} ‖ {cell}")
     return out
 
 

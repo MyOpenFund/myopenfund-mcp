@@ -177,6 +177,32 @@ def test_value_contexts_take_the_units_line_above_a_table():
     assert not value_contexts(f"USD millions.\n\n{table}", 318_450_000_000)
 
 
+def test_value_contexts_bold_label_with_parenthetical_is_a_heading():
+    """Bench audit 2026-12-01: "**Alder Instruments** (CIK ..., ADLR; ...)" above a table names its company."""
+    text = ("**Alder Instruments** (CIK 0001910001, ADLR; fiscal year ends Dec 31)\n\n"
+            "| Period end | Revenue |\n|---|---|\n| 2024-03-31 | 410 |")
+    (context,) = value_contexts(text, 410e6)
+    assert context.startswith("**Alder Instruments**")
+    (context,) = value_contexts("**Alder** grew a lot (see below) and more.\n\n| Period end | Revenue |\n|---|---|\n"
+                                "| 2024-03-31 | 410 |", 410e6)
+    assert not context.startswith("**Alder**")
+
+
+def test_value_contexts_fill_down_a_grouped_table_and_nested_parenthetical_heading():
+    """Bench audit 2026-12-01: a blank first cell belongs to the group above; a bold label's parenthetical may
+    hold one nested parenthesis."""
+    grouped = ("| Company | Period end | Revenue |\n|---|---|---|\n| Alder Instruments (ADLR) | 2024-03-31 | 410 |\n"
+               "| | 2024-06-30 | 432 |\n| Birchwood Foods (BRCH) | 2024-03-31 | 590 |\n| | 2024-06-30 | 603 |")
+    (alder,) = value_contexts(grouped, 432e6)
+    (birch,) = value_contexts(grouped, 603e6)
+    assert "Alder" in alder.split(" \u2016 ")[2] and "Birchwood" in birch.split(" \u2016 ")[2]
+    assert "Alder" not in birch
+    nested = ("**Cedar Logistics** (CDRL; fiscal year ends Sep 30 (inferred from its 10-K period ends))\n\n"
+              "| Period end | Revenue |\n|---|---|\n| 2024-03-31 | 1,135 |")
+    (context,) = value_contexts(nested, 1_135e6)
+    assert context.startswith("**Cedar Logistics**")
+
+
 def test_quarter_and_year_labels():
     label = quarter_label(D(2026, 9, 30), 3, 2026)
     for text in ("Q3 2026", "Q3'26", "3Q26", "Q3 FY2026", "September 30, 2026", "Sep 2026", "2026-09-30",
