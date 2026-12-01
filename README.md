@@ -1037,8 +1037,8 @@ computed here.
 
 ## Skills
 
-The server also publishes [Agent Skills](https://github.com/modelcontextprotocol/ext-skills) (MCP skills
-extension): short instructions, as `skill://<name>/SKILL.md` resources, on answering common analyst
+The server can also publish [Agent Skills](https://github.com/modelcontextprotocol/ext-skills) (MCP skills
+extension; off by default, `MOF_SKILLS_ENABLED=true`): short instructions, as `skill://<name>/SKILL.md` resources, on answering common analyst
 questions with these tools. Base skills explain one family of tools; recipes produce a fixed deliverable.
 
 | Skill | Kind | For |
