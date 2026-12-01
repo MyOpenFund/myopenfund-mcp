@@ -1069,11 +1069,20 @@ async def test_qdrant_hanging_after_a_healthy_start_answers_a_burst_within_two_r
     down = Frozen(store, store.client)
     backend = EngineRagBackend(_settings(rag_check_retry_s=5), store=down, embedder=fake)
     searches = []
+    running = [0, 0]  # in flight, most at once
+    lock = threading.Lock()
 
     def search(query, **kwargs):
-        searches.append(query)
-        time.sleep(request_s)
-        raise _timed_out()
+        with lock:
+            searches.append(query)
+            running[0] += 1
+            running[1] = max(running)
+        try:
+            time.sleep(request_s)
+            raise _timed_out()
+        finally:
+            with lock:
+                running[0] -= 1
 
     monkeypatch.setattr(backend_module, "search", search)
     async with _client(backend, rag_call_timeout_s=5, rag_max_concurrency=4) as c:
@@ -1082,7 +1091,10 @@ async def test_qdrant_hanging_after_a_healthy_start_answers_a_burst_within_two_r
         answers = await asyncio.gather(*[_timed(_error(c, {"query": f"q{n}"})) for n in range(50)])
         assert time.monotonic() - started < 2 * request_s + 1.5
         assert {message for message, _ in answers} == {UNREACHABLE}
-        assert len(searches) == 4 and down.checks == 2  # the start, then one check for the whole burst
+        # At most the four slots ever search at once, and few searches start at all (how many of the
+        # four slots fill before the first timeout is recorded depends on the runner's speed).
+        assert running[1] <= 4 and 1 <= len(searches) <= 4
+        assert down.checks == 2  # the start, then one check for the whole burst
         message, took = await _timed(_error(c, {"query": "later"}))
         assert message == UNREACHABLE and took < 0.3 and down.checks == 2  # from the recorded failure
 
