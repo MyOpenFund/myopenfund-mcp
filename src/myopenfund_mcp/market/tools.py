@@ -101,9 +101,14 @@ ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": 
 SIZE_HINT = "narrow the date range or ask for fewer instruments"
 BACKEND_MESSAGE = "the market data store cannot be read right now; try again later"
 LIVE_MESSAGE = "the live market data source cannot be read right now; try again later"
-INSTRUMENTS_DESCRIPTION = (f"Tickers (store and live); FIGIs, CIKs and mof: instrument ids resolve through the "
-                           f"store only. At most the server maximum per call, each at most {MAX_INSTRUMENT_CHARS} "
-                           "characters")
+INSTRUMENTS_DESCRIPTION = ("Tickers (store and live), plain or qualified by their exchange (\"SAP GY\"); ISINs, "
+                           "FIGIs, CIKs and mof: instrument ids resolve through the store only. A ticker names who "
+                           "held it over the requested range (a delisted company included). On "
+                           "[market_ambiguous_instrument] ask the user which listed candidate they mean, never "
+                           "pick one. At most the server maximum per call, each at most "
+                           f"{MAX_INSTRUMENT_CHARS} characters")
+#: the candidates an ambiguous input lists in the error text, at most this many characters
+MAX_AMBIGUITY_CHARS = 4000
 MODE_DESCRIPTION = ("auto: the store when it holds the instrument over the range, else a live fetch; store: never "
                     "live; live: never the store. Omitted = the server's MOF_MARKET_SOURCE")
 SOURCE_DESCRIPTION = ("A source code to read from alone (e.g. tiingo, massive, or one of your own file sources: "
@@ -183,7 +188,7 @@ def _store_answers(store, labels, start, end, source, adjust, precedence, how) -
                 raw = api.prices(pending, start, end, adjust="raw", **kw) if adjust == "total_return" else None
                 break
             except api.AmbiguousInstrumentError as exc:  # handed back: a ValueError would read as a bad argument
-                return {"refusal": ("ambiguous", list(exc.inputs))}
+                return {"refusal": ("ambiguous", list(exc.inputs), _candidates_text(exc))}
             except api.UnknownSourceError as exc:
                 return {"refusal": ("unknown_source", list(exc.codes))}
             except api.AmbiguousSourceError as exc:
@@ -219,7 +224,15 @@ def _store_rows(table, raw) -> list[dict]:
     return [{**r, "source": STORE} for r in rows]
 
 
-def _store_refusal(kind: str, labels: list[str], source: str | None):
+def _candidates_text(exc) -> str:
+    """Each ambiguous input's candidates, one line each (market-data's own wording), bounded."""
+    candidates = getattr(exc, "candidates", None) or {}
+    lines = [f"{label}: {c.describe()}" for label in exc.inputs for c in candidates.get(label, ())]
+    text = "\n".join(lines)
+    return text if len(text) <= MAX_AMBIGUITY_CHARS else text[:MAX_AMBIGUITY_CHARS].rsplit("\n", 1)[0] + "\n..."
+
+
+def _store_refusal(kind: str, labels: list[str], source: str | None, detail: str = ""):
     """The error of a store-mode (or no-live-fallback) call for `labels` that the store cannot answer."""
     if kind in ("unknown", NOT_IN_STORE):
         return tool_error(MARKET_UNKNOWN_INSTRUMENT,
@@ -237,8 +250,10 @@ def _store_refusal(kind: str, labels: list[str], source: str | None):
                                             "instrument: order them in MOF_MARKET_PRECEDENCE, or pass source to "
                                             "read one")
     if kind == "ambiguous":
-        return tool_error(MARKET_AMBIGUOUS_INSTRUMENT, f"{_listed(labels)} name several instruments: pass a "
-                                                       "FIGI or an instrument id")
+        listed = f":\n{detail}\n" if detail else ": "
+        return tool_error(MARKET_AMBIGUOUS_INSTRUMENT, f"{_listed(labels)} name several instruments{listed}ask the "
+                                                       "user which one they mean (never pick one), then pass its "
+                                                       "qualified ticker (\"ABC LN\"), ISIN, FIGI or instrument id")
     if kind == "conflict":  # the server's own words: the caller's inputs only, and the argument it has
         return tool_error(INVALID_ARGUMENT, f"several sources (or two series of one source) give {_listed(labels)} "
                                             "different prices on one session: pass source to read one source")
@@ -249,8 +264,8 @@ def _route(answers: dict, labels: list[str], how: str, source: str | None):
     """``(routes, store_rows)``: each input the store cannot answer goes live in ``auto`` (with its reason)
     or fails the call in ``store``."""
     if answers.get("refusal"):
-        kind, hit = answers["refusal"]
-        raise _store_refusal(kind, hit, source)
+        kind, hit, *detail = answers["refusal"]
+        raise _store_refusal(kind, hit, source, *detail)
     routes = {label: _REASONS[answers["failed"][label]] for label in labels if label in answers["failed"]}
     if how == STORE and routes:
         reason = next(iter(routes.values()))

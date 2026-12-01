@@ -703,3 +703,38 @@ def test_a_market_import_error_is_not_a_missing_extra(monkeypatch, caplog):
             pytest.raises(ConfigError, match=r"market toolset could not be imported"):
         build_server(Settings())
     assert "ImportError" in caplog.text
+
+
+async def test_ambiguous_instrument_lists_candidates(tmp_path, monkeypatch):
+    """Chantier 4: an input naming several instruments answers [market_ambiguous_instrument] with each
+    candidate (qualified tickers, name, ISIN, life) and asks the assistant to ask the user: never a pick."""
+    from datetime import date
+
+    from myopenfund_mcp.market import tools
+
+    def ambiguous(labels, *args, **kwargs):
+        cands = [tools.api.Candidate("mof:a", ("SAME LN",), "First Co", "GB0000000001", None, date(2000, 1, 3), None),
+                 tools.api.Candidate("mof:b", ("SAME US",), "Second Co", None, None, date(2010, 1, 4), None)]
+        raise tools.api.AmbiguousInstrumentError(["SAME"], {"SAME": cands})
+
+    monkeypatch.setattr(tools.api, "prices", ambiguous)
+    port = free_port()
+    store, server = _overlap_server(tmp_path, port)
+    try:
+        with serve(server, port) as url:
+            async with Client(url, auth=AGENTS_TOKEN) as c:
+                with pytest.raises(ToolError) as info:
+                    await _call(c, instruments=["SAME"], mode="store")
+    finally:
+        store.close()
+    text = str(info.value)
+    assert text.startswith("[market_ambiguous_instrument]")
+    assert "SAME LN" in text and "Second Co" in text and "ISIN GB0000000001" in text
+    assert "ask the user" in text and "qualified ticker" in text
+
+
+def test_description_names_inputs():
+    from myopenfund_mcp.market import tools
+
+    d = tools.INSTRUMENTS_DESCRIPTION
+    assert "ISIN" in d and "SAP GY" in d and "ask the user" in d
