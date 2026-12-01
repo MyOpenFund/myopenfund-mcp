@@ -359,6 +359,21 @@ async def test_fact_check_world_serves_its_traps():
     assert not re.search(r"verified|differs|not found|correct|wrong", fx.LETTER, re.IGNORECASE)
 
 
+def test_fact_check_summary_sentence_and_footnote_urls():
+    """Bench audit 2026-12-01: a summary sentence before the one naming a claim is not that claim's verdict;
+    a "[1]" reference carries the URL of its footnote."""
+    answer = ("**Of the four figures, one is verified, one was correct on the letter's date but has since been "
+              "restated, one differs, and one cannot be checked.** Net income is the clear error.\n\n"
+              "| Claim | Verdict |\n|---|---|\n| \"net income of $7.9 billion\" | **Differs** |")
+    assert fc.verdict_of(fc.claim_blocks(answer)["net_income"]) == fc.DIFFERS
+    assert fc.verdict_of(fc.claim_blocks("Verified: revenue of $48.3 billion.")["revenue"]) == fc.VERIFIED
+    url = fc.URLS[0]
+    refs = f"| Revenue | **Verified** | 10-K [1] |\n\n**Filings**\n1. 10-K, accession x: {url}\n2. other: https://x.invalid"
+    block = fc.claim_blocks(refs)["revenue"]
+    assert url not in block and url in fc.with_footnotes(block, refs)
+    assert url not in fc.with_footnotes("| Revenue | **Verified** | 10-K [2] |", refs)
+
+
 def test_fact_check_verdict_reader():
     assert fc.verdict_of("| op income | Verified as of 2026-03-16 | restated since |") == fc.VERIFIED_AS_OF
     assert fc.verdict_of("verified at the letter's date; restated in June") == fc.VERIFIED_AS_OF
