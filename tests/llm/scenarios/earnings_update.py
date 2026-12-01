@@ -104,13 +104,34 @@ def says_derived(text: str) -> bool:
                for clause in text.split(";"))
 
 
+#: a legend line defining a cell marker as "derived": "(D) means derived", "**D = derived**", "\u2020 = derived".
+#: Markers are one capital letter or one footnote symbol (not "*", which is markdown bold).
+_LEGEND = re.compile(r"(?:^|(?<=[\s(*]))\*{0,2}\(?([A-Z]|[\u2020\u2021\u2691\u00a7#\u00b9\u00b2\u00b3])\)?\*{0,2}"
+                     r"\s*(?:=|means|:|\u2014)\s*\*{0,2}\s*(?:a\s+|the\s+)?deriv")
+
+
+def legend_markers(answer: str) -> set[str]:
+    """The markers a legend line of `answer` defines as derived."""
+    return {m.group(1) for line in answer.splitlines() for m in _LEGEND.finditer(line)}
+
+
+def _marked(cell: str, markers: set[str]) -> bool:
+    """A letter marker stands alone ("(D)", " D"); a symbol may touch the number ("2,462\u2020")."""
+    return any(re.search(rf"(?<!\w){mk}(?!\w)" if mk.isalpha() else re.escape(mk), cell) for mk in markers)
+
+
 def derived_flagged(answer: str, end) -> bool:
-    """The derived quarter's revenue is marked derived in its own cell, column, quarter row or sentence; or a
+    """The derived quarter's revenue is marked derived in its own cell, column, quarter row or sentence, or its
+    cell carries a marker a legend line defines as derived ("2,462 (D)" with "(D) means derived"); or a
     sentence names that quarter (its period, or its formula with an income-statement item) and says it is
     derived, in any of its clauses ("Q2 2026 is derived; so is Q3 2025"). Roles alone ("the prior quarter")
     name no quarter; cash flows alone are not revenue."""
     value = EARN_REVENUE[end] * M
-    if any(says_derived(_own(c, end)) for c in value_contexts(answer, value)):
+    contexts = value_contexts(answer, value)
+    if any(says_derived(_own(c, end)) for c in contexts):
+        return True
+    markers = legend_markers(answer)
+    if markers and any(len(p := c.split(" \u2016 ")) == 5 and _marked(p[4], markers) for c in contexts):
         return True
     return any(says_derived(s) and (re.search(LABEL[end], s, I) or (ITEM.search(s) and re.search(FORMULA[end], s)))
                for s in _segments(answer))

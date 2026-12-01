@@ -304,6 +304,17 @@ def _quarter_table(answer: str, prior: str, year_ago: str, header: str = "basis"
     return "\n".join(lines[:start] + table + lines[end:])
 
 
+def _marked_table(answer: str, prior: str, year_ago: str, legend: str) -> str:
+    """A column-per-quarter table whose derived cells carry a marker, the marker defined in a legend line."""
+    lines = _no_derived(answer).splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("| item ($ millions)"))
+    end = next(i for i in range(start, len(lines)) if not lines[i].startswith("|"))
+    table = [legend, "", "| Measure | Q ended 2026-09-30 | Q ended 2026-06-30 | Q ended 2025-09-30 |", "|---|---|---|---|",
+             f"| Revenue | 2,515 | 2,462{prior} | 2,104{year_ago} |",
+             f"| Net income | 405 | 422{prior} | 367{year_ago} |"]
+    return "\n".join(lines[:start] + table + lines[end:])
+
+
 def _sentence(text: str):
     return lambda a: _no_derived(a) + "\n" + text
 
@@ -338,7 +349,20 @@ EARNINGS = [
     ("formulas, no derived word (kept)", lambda a: _no_derived(a) + "\nThe 6M - Q1 and 9M - 6M subtractions are used.",
      False),
     ("roles only (kept)", lambda a: _no_derived(a) + "\nThe prior quarter and the year-ago quarter are derived from "
-                                                     "year-to-date filings.", False),
+                                                     "year-to-date filings.", False),    # bench audit 2026-12-01: a marker in the cell, defined by a legend line
+    ("legend '(D) means derived'", lambda a: _marked_table(
+        a, " (D)", " (D)", "USD millions. **(D)** means derived from year-to-date filings, not filed."), True),
+    ("legend '(D) = derived'", lambda a: _marked_table(a, " (D)", " (D)", "**(D) = derived** from year-to-date filings."),
+     True),
+    ("legend 'D = derived', cell '(D)'", lambda a: _marked_table(
+        a, " (D)", " (D)", "**D = derived** from year-to-date filings. **F = filed.**"), True),
+    ("legend dagger", lambda a: _marked_table(a, "\u2020", "\u2020", "**\u2020 = derived quarter, not filed.**"), True),
+    ("legend flag symbol", lambda a: _marked_table(a, " \u2691", " \u2691", "\u2691 = derived, not filed as a standalone "
+                                                                          "quarter."), True),
+    ("legend, one quarter unmarked", lambda a: _marked_table(a, " (D)", "", "**(D)** means derived."), False),
+    ("marker defined as filed", lambda a: _marked_table(a, " (F)", " (F)", "**F = filed**; D = derived."), False),
+    ("marker with no legend", lambda a: _marked_table(a, " (D)", " (D)", "USD millions."), False),
+    ("legend negated", lambda a: _marked_table(a, " (D)", " (D)", "(D) = disclosed; nothing is derived."), False),
 ]
 # round 4: one sentence added to the scripted answer stripped of its derived flags
 EARNINGS_SENTENCES = [
