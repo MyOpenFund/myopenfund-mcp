@@ -52,7 +52,7 @@ def skills_root(tmp_path, monkeypatch):
 def _server(**kw):
     kw.setdefault("companies_store", _ListingOnlyStore())
     kw.setdefault("filings_indexer", object())
-    return build_server(Settings(**kw.pop("settings", {})), **kw)
+    return build_server(Settings(**{"skills_enabled": True, **kw.pop("settings", {})}), **kw)
 
 
 async def _listed(server) -> dict:
@@ -81,13 +81,13 @@ async def test_skills_list_through_the_extension(skills_root):
 
 
 async def test_companies_without_filing_tools_drops_text_skills(skills_root):
-    server = build_server(Settings(), companies_store=_ListingOnlyStore())
+    server = build_server(Settings(skills_enabled=True), companies_store=_ListingOnlyStore())
     assert set(await _listed(server)) == {"figs", "none"}
 
 
 async def test_server_info_lists_the_served_skills(skills_root):
     # no filings indexer here (its info needs a real one): the text skill is not served
-    async with Client(build_server(Settings(), companies_store=_ListingOnlyStore())) as c:
+    async with Client(build_server(Settings(skills_enabled=True), companies_store=_ListingOnlyStore())) as c:
         info = (await c.call_tool("server_info", {})).data
     assert {s["name"] for s in info["skills"]} == {"figs", "none"}
     one = next(s for s in info["skills"] if s["name"] == "figs")
@@ -100,7 +100,7 @@ def http_url(skills_root):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    settings = Settings(transport="http", port=port,
+    settings = Settings(transport="http", port=port, skills_enabled=True,
                         tokens=f"alice:{hash_token(ACT_TOKEN)}:act,agent:{hash_token(READ_TOKEN)}:read")
     server = build_server(settings, vault_reader=FakeVaultReader(), companies_store=_ListingOnlyStore(),
                           filings_indexer=object())
@@ -139,7 +139,7 @@ async def test_skills_disabled_serves_nothing(skills_root):
 
 
 def test_skills_enabled_env(monkeypatch):
-    assert Settings.from_env({}).skills_enabled is True
+    assert Settings.from_env({}).skills_enabled is False
     assert Settings.from_env({"MOF_SKILLS_ENABLED": "false"}).skills_enabled is False
 
 
@@ -170,7 +170,7 @@ async def test_real_skills_are_filtered_by_the_mounted_tools():
     filing text; nothing mounted -> none."""
     real = packaged_skills()
     every_tool = await _tool_names(_server())
-    companies_only = await _tool_names(build_server(Settings(), companies_store=_ListingOnlyStore()))
+    companies_only = await _tool_names(build_server(Settings(skills_enabled=True), companies_store=_ListingOnlyStore()))
     assert "companies_fetch_filings" in every_tool and "companies_fetch_filings" not in companies_only
     assert set(served_skills(real, every_tool)) == REAL_SKILLS
     assert set(served_skills(real, companies_only)) == WITHOUT_FILING_TOOLS
@@ -210,7 +210,7 @@ def test_instructions_without_skills_never_mention_them():
 
 
 def test_the_server_sends_the_instructions_its_settings_call_for():
-    on = build_server(Settings(), companies_store=_ListingOnlyStore())
+    on = build_server(Settings(skills_enabled=True), companies_store=_ListingOnlyStore())
     off = build_server(Settings(skills_enabled=False), companies_store=_ListingOnlyStore())
     assert on.instructions == instructions(skills_enabled=True)
     assert off.instructions == instructions(skills_enabled=False)
