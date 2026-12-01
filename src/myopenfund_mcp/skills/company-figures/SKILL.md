@@ -3,7 +3,7 @@ name: company-figures
 description: Standard financials of SEC filers (revenue, capex, cash flow, debt, margins, ROE, TTM ratios) with companies_fundamentals; peers aligned by fiscal year; growth computed from rows. Use for any figure, trend or ratio question on US-listed companies. Not for raw XBRL tags (raw-xbrl-facts).
 metadata:
   kind: base
-  version: 0.3.0
+  version: 0.4.0
 ---
 
 # Company figures

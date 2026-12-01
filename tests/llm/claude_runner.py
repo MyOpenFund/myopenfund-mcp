@@ -100,9 +100,10 @@ MAX_TURNS_MARGIN = 8  # 3 skill loads x 2 turns + the final answer + 1 spare (no
 MAX_TURNS_SUBTYPE = "error_max_turns"
 FAKE_SERVER = Path(__file__).resolve().with_name("fake_server.py")
 
-#: Built-in plugins of Claude Code 2.1.332 (each brings skills or hooks): turned off.
+#: Built-in plugins of Claude Code 2.1.332 (each brings skills or hooks): turned off. 2.1.333 adds
+#: cc-plugin-verbs.
 BUILTIN_PLUGINS = ("cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy",
-                   "cc-plugin-plugin-authoring", "cc-plugin-easel")
+                   "cc-plugin-plugin-authoring", "cc-plugin-easel", "cc-plugin-verbs")
 #: Bundled skills of 2.1.332 that `disableBundledSkills` leaves listed: turned off one by one.
 KILL_SWITCH_SURVIVORS = ("design", "doctor")
 ISOLATION_SETTINGS = {

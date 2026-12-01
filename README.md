@@ -95,7 +95,7 @@ fetched live with your own key (step 4 below).
 
 **4. Share prices (optional).** Add the `market` extra and your own free Tiingo key (from tiingo.com: the
 free plan has a deep daily history, 50 requests an hour and 1,000 a day). In the `mcpServers` block above,
-`--from` becomes `myopenfund-mcp[companies,filings,market] @ git+https://github.com/MyOpenFund/myopenfund-mcp`
+`--from` becomes `myopenfund-mcp[companies,filings,market]`
 and `env` gains `"TIINGO_API_KEY": "<your key>"`. The key stays in the server's process: it is never a tool
 argument, never logged and never shown. What you may do with the prices is the provider's licence: see
 [Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices).
@@ -246,6 +246,14 @@ from its filed year-to-date values and marked (see "Derived quarters" under
 company that reports quarters are no longer listed (they stay in `companies_facts`). A client that read
 a first-quarter cash-flow value alone now gets Q2 to Q4 as well; one that read those 6-month rows from
 `companies_fundamentals` reads them from `companies_facts`. Nothing to re-index.
+
+**Upgrading from 0.3.x.** 0.4.0 needs `myopenfund-open-data-store` 0.4 and `myopenfund-company-corpus`
+0.3.2: `[companies]` now asks for `myopenfund-open-data-store>=0.4.0,<0.5` and
+`myopenfund-company-corpus>=0.3.2,<0.4`; upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the
+extras you use). 0.4.0 adds the `[market]` extra and its `market_prices` tool (see
+[Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices)) and ships the packaged Agent
+Skills, off by default until their bench passes (see [Skills](https://github.com/MyOpenFund/myopenfund-mcp#skills);
+`MOF_SKILLS_ENABLED=true` serves them). Nothing to re-index.
 
 To try the latest `main` before a release (the dependencies still come from PyPI):
 
@@ -1029,8 +1037,8 @@ computed here.
 
 ## Skills
 
-The server also publishes [Agent Skills](https://github.com/modelcontextprotocol/ext-skills) (MCP skills
-extension): short instructions, as `skill://<name>/SKILL.md` resources, on answering common analyst
+The server can also publish [Agent Skills](https://github.com/modelcontextprotocol/ext-skills) (MCP skills
+extension; off by default, `MOF_SKILLS_ENABLED=true`): short instructions, as `skill://<name>/SKILL.md` resources, on answering common analyst
 questions with these tools. Base skills explain one family of tools; recipes produce a fixed deliverable.
 
 | Skill | Kind | For |
@@ -1046,7 +1054,8 @@ questions with these tools. Base skills explain one family of tools; recipes pro
 
 A skill is served only when every tool it cites is mounted: without the filing-text tools, `filing-text`,
 `company-tear-sheet`, `earnings-update` and `fact-check` are not served. `server_info` lists the served
-skills with the digest of each `SKILL.md`. `MOF_SKILLS_ENABLED=false` serves none.
+skills with the digest of each `SKILL.md`. Skills are off by default in 0.4.0, until their bench passes:
+`MOF_SKILLS_ENABLED=true` serves them, `false` (the default) serves none.
 
 **Clients that load them** (beta everywhere, November 2026): Claude Code 2.1.331 or later, in interactive
 sessions only (not `claude -p`, cloud sessions or the Agent SDK; Anthropic models only), as
@@ -1239,7 +1248,7 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_SEARCH_RRF_K` | `60` | Constant k of the reciprocal-rank fusion of a filings search (1-1000). |
 | `MOF_SEARCH_CANDIDATES` | `50` | Passages each retriever hands to the fusion (1-1000). |
 | `MOF_SEARCH_EIGENMIND` | `false` | Select a filings search's passages for diversity (rag-engine's eigenmind selection over the fused candidates). Off: in the filings evaluation (rag-engine, 2026-11) it was no better than plain hybrid ranking, and worse when it changed the selection. Needs the `[filings]` extra. |
-| `MOF_SKILLS_ENABLED` | `true` | Serve the packaged Agent Skills (`skill://` resources, MCP skills extension). A skill is served only when every tool it cites is mounted on this server; `false` serves none and drops the extension. |
+| `MOF_SKILLS_ENABLED` | `false` | Serve the packaged Agent Skills (`skill://` resources, MCP skills extension). A skill is served only when every tool it cites is mounted on this server; `false` serves none and drops the extension. |
 | `MOF_FILINGS_DEFAULT_FORMS` | `10-K` | Comma-separated form types fetched when the caller names none. |
 | `MOF_CHUNK_MAX_TOKENS` | `480` | Largest passage of the local filings index, in tokens (16-8192). |
 | `MOF_CHUNK_OVERLAP_TOKENS` | `32` | Tokens shared by neighbouring passages (0-2048, below `MOF_CHUNK_MAX_TOKENS`). |

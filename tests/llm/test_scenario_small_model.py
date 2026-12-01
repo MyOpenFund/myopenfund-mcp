@@ -141,7 +141,7 @@ async def warm_server(tmp_path):
     from myopenfund_mcp.filings.indexer import FilingsIndexer
 
     settings = Settings(sec_contact="someone@example.invalid", cache_dir=str(tmp_path / "cache"),
-                        chunk_max_tokens=60, chunk_overlap_tokens=8)
+                        chunk_max_tokens=60, chunk_overlap_tokens=8, skills_enabled=True)
     embedder = FakeEmbedder(SPEC)
     indexer = FilingsIndexer(settings, sec=object(), embedder_factory=lambda: embedder,
                              tokenizer_factory=WordTokenizer, document_loader=load)
