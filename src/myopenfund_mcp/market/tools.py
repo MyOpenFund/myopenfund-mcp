@@ -156,13 +156,25 @@ def _store_answers(store, labels, start, end, source, adjust, precedence, how) -
     All the inputs are read in one market-data call (one more, raw, for a total return: each session's
     provider). An error naming some inputs (unknown, no data from ``source``) sets them aside and the others
     are read again; an unknown source code, two unordered file sources, an ambiguous input or a conflict
-    refuse the call (the caller's or the configuration's to fix, whatever the mode). In ``auto``, when fewer
+    refuse the call (the caller's or the configuration's to fix, whatever the mode); a conflict names only the
+    inputs whose own read hits it (each probed alone). In ``auto``, when fewer
     instruments come back than inputs remain (two inputs naming one instrument, or one without a row in the
     range), each remaining input is read alone to know which has no row: the server profile keys its rows
     by instrument_id only."""
 
     def go(s):
         kw = {"source": source, "profile": "server", "store": s, "precedence": precedence}
+
+        def clashing(inputs: list[str]) -> list[str]:
+            """The inputs whose own read hits the conflict (each read alone): a clean one is never blamed."""
+            out = []
+            for label in inputs:
+                try:
+                    api.prices([label], start, end, adjust=adjust, **kw)
+                except api.ApiError as exc:
+                    if type(exc) is api.ApiError:  # the conflict itself, not an error of another kind
+                        out.append(label)
+            return out
         pending, failed = list(labels), {}
         table = raw = None
         while pending:
@@ -179,7 +191,7 @@ def _store_answers(store, labels, start, end, source, adjust, precedence, how) -
             except api.ApiError as exc:
                 kind = next((name for cls, name in _KINDS if isinstance(exc, cls)), None)
                 if kind is None:  # several sources, or series, disagree on one session
-                    return {"refusal": ("conflict", pending)}
+                    return {"refusal": ("conflict", clashing(pending) or pending)}
                 named = set(getattr(exc, "inputs", ()) or ())
                 hit = [label for label in pending if label in named] or pending
                 failed.update(dict.fromkeys(hit, kind))

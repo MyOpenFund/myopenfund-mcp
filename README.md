@@ -982,13 +982,15 @@ computed here.
   `instrument_id`, and `source` reads it alone.
 - **Several sources on one instrument.** The first source with a price wins each session, in market-data's
   order: the codes of `MOF_MARKET_PRECEDENCE` first, then the file sources (alphabetically), then the
-  adapters in market-data's adapter order, then the rest. So one series can span your own history, then the
+  adapters in the order of market-data's `MOF_MARKET_ADAPTERS` (read from the server's environment), then
+  the rest. So one series can span your own history, then the
   daily provider continuing it; each row names its `source_code`. Two file sources on one instrument that
   `MOF_MARKET_PRECEDENCE` leaves unordered are `[ambiguous_source]`, never a silent pick: list them in the
   setting (or pass `source`). A code of `source` or of `MOF_MARKET_PRECEDENCE` that the store neither
   declares nor holds is `[unknown_source]`, checked at each call against the store's declarations as they
   stand (the server starts whatever the setting says). Both refuse the call in `auto` too: no fallback to a
-  live fetch. Two series of one source that disagree on a session are `[invalid_argument]`: pass `source`.
+  live fetch. They come from the store read, so they answer only calls that reach the store: in `auto`, an
+  input the store does not name goes live without the precedence being checked. Two series of one source that disagree on a session are `[invalid_argument]`: pass `source`.
 - **No labels in stored rows.** Stored rows carry `instrument_id` only: never a ticker, a provider symbol or
   a label of your own history. Live rows also carry `input` (your own words). A live source is sent your
   inputs as typed: do not type a private label in a live call (`auto` reads the store first, so a name the
@@ -1242,7 +1244,7 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_CHUNK_MAX_TOKENS` | `480` | Largest passage of the local filings index, in tokens (16-8192). |
 | `MOF_CHUNK_OVERLAP_TOKENS` | `32` | Tokens shared by neighbouring passages (0-2048, below `MOF_CHUNK_MAX_TOKENS`). |
 | `MOF_MARKET_SOURCE` | `auto` | Where `market_prices` reads when a call gives no `mode`: `auto` (the store when it holds the rows, else a live fetch), `store` (needs `MOF_COMPANIES_CATALOG` and the `[companies]` extra) or `live`. `store` or `live` without the `[market]` extra refuses to start. |
-| `MOF_MARKET_PRECEDENCE` | unset | Source codes (comma-separated) in the order `market_prices` takes a session's price from the store when several sources have one: the first with a row wins per instrument and session, so one series spans your own history, then a daily provider. Sources it leaves out follow in market-data's order (file sources, then the adapters, then the rest); unset, that order alone. Two file sources on one instrument that it leaves unordered are `[ambiguous_source]`. Only the code format is checked at start; a code the store neither declares nor holds is `[unknown_source]` at call time. `source=` in a call still reads one source only. |
+| `MOF_MARKET_PRECEDENCE` | unset | Source codes (comma-separated) in the order `market_prices` takes a session's price from the store when several sources have one: the first with a row wins per instrument and session, so one series spans your own history, then a daily provider. Sources it leaves out follow in market-data's order (file sources, then the adapters in the order of market-data's `MOF_MARKET_ADAPTERS`, read from the server's environment, then the rest); unset, that order alone. Two file sources on one instrument that it leaves unordered are `[ambiguous_source]`. Only the code format is checked at start; a code the store neither declares nor holds is `[unknown_source]` at call time. `source=` in a call still reads one source only. |
 | `MOF_MARKET_LIVE_CONCURRENCY` | `1` | Live market-data fetches running at once (1-16); one more is `[market_busy]`, never queued. A timed-out fetch keeps its slot until its thread ends. |
 | `MOF_MARKET_MAX_INSTRUMENTS` | `10` | Instruments per `market_prices` call (1-100); more is refused. |
 | `MOF_MARKET_MAX_ROWS` | `5000` | Rows per `market_prices` result (1-1000000); more is refused, never cut (`MOF_MCP_MAX_RESULT_CHARS` applies too). |

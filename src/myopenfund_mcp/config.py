@@ -173,7 +173,7 @@ def _check_rag_host(host: str) -> None:
 
 
 _SOURCE_CODE = re.compile(r"[a-z][a-z0-9_]{0,62}")  # open-data-store's source-code rule, written out
-#: The settings of the restricted-source gate, removed: one owner per install, every row of the store is
+#: Settings of an earlier draft (per-client source filtering), removed: one owner per install, every row of the store is
 #: readable, and the store's `sources` dataset describes each source's licence without enforcing it. A value
 #: left in an old deployment's environment is ignored with one start-up warning naming the variables.
 REMOVED_MARKET_VARIABLES = ("MOF_MARKET_RESTRICTED_ALLOW", "MOF_MARKET_NO_RESTRICTED_CLIENTS",

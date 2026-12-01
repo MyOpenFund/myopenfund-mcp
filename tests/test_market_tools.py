@@ -442,6 +442,7 @@ async def test_precedence_codes_checked_at_call_time(market_store):
                 await _call(c, instruments=["AAA"], mode=mode)
         with pytest.raises(ToolError, match=r"^\[unknown_source\].*nope_either"):
             await _call(c, instruments=["AAA"], mode="store", source="nope_either")
+        assert requests == []  # refused before any live request, auto included
         live = await _call(c, instruments=["AAA"], mode="live")
     assert requests and live["returned"] == 5
 
@@ -487,6 +488,22 @@ async def test_conflicting_series_get_the_servers_own_message(tmp_path):
     finally:
         store.close()
     assert "precedence" not in str(err.value) and "AAZ" not in str(err.value)
+
+
+@pytest.mark.parametrize("adjust", ["raw", "total_return"])
+async def test_a_conflict_names_only_the_clashing_inputs(tmp_path, adjust):
+    """AAA's two tiingo series disagree; the user's label is clean: only AAA is blamed."""
+    port = free_port()
+    store, server = _overlap_server(tmp_path, port, conflict=True)
+    try:
+        with serve(server, port) as url:
+            async with Client(url, auth=NOTEBOOK_TOKEN) as c:
+                for mode in ("store", "auto"):
+                    with pytest.raises(ToolError, match=r"^\[invalid_argument\].*AAA.*pass source") as err:
+                        await _call(c, instruments=[USER_LABEL, "AAA"], mode=mode, adjust=adjust)
+                    assert USER_LABEL not in str(err.value)
+    finally:
+        store.close()
 
 
 # --- one store read per call ------------------------------------------------------------------------
