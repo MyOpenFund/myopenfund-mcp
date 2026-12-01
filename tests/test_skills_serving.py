@@ -139,7 +139,7 @@ async def test_skills_disabled_serves_nothing(skills_root):
 
 
 def test_skills_enabled_env(monkeypatch):
-    assert Settings.from_env({}).skills_enabled is False
+    assert Settings.from_env({}).skills_enabled is True
     assert Settings.from_env({"MOF_SKILLS_ENABLED": "false"}).skills_enabled is False
 
 
