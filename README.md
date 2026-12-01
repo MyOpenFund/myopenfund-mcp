@@ -248,10 +248,13 @@ a first-quarter cash-flow value alone now gets Q2 to Q4 as well; one that read t
 `companies_fundamentals` reads them from `companies_facts`. Nothing to re-index.
 
 **Upgrading from 0.4.2.** 0.4.3 needs `myopenfund-company-corpus` 0.4.0 (`[companies]` asks for
-`>=0.4.0,<0.5`), whose fundamentals view `companies_fundamentals` now calls. Two visible changes: every
+`>=0.4.0,<0.5`), whose fundamentals view `companies_fundamentals` now calls. Visible changes: every
 concept row carries `period_published` / `period_accession` (they were null on filed rows), and a metric row
 resting on a derived quarter, TTM included, says `derived input` (was `from derived quarter values`, and
-null on TTM rows). Upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the extras you use).
+null on TTM rows). company-corpus 0.4.0 also changes what is shown: a quarterly filer's 6-month row is hidden
+where a quarter derived in a year with a filed quarter ends, a fiscal year-end H2 included; older semiannual
+years of a company that later files quarters get their metrics; and competing derivations of one quarter
+give no quarter rather than one picked by row order. Upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the extras you use).
 
 **Upgrading from 0.4.1.** 0.4.2 needs `myopenfund-market-data` 0.1.1 (`[market]` asks for `>=0.1.1,<0.2`):
 `market_prices` accepts ISINs and exchange-qualified tickers (`"SAP GY"`), resolves a ticker on the requested
@@ -936,8 +939,8 @@ them `0700` for its own uid). Configuration:
     row's period (for a derived quarter, the 10-Q for Q2/Q3, the 10-K for Q4); null when unknown.
 
   The filed 6-month year-to-date rows of a company that files quarters are derivation inputs: they are
-  hidden at the period ends where it filed a quarter or where a derived Q2 (`6M - Q1`, which needs a filed
-  Q1) ends, and `companies_facts` still shows them. A company that files no quarters (a semiannual reporter)
+  hidden where a filed quarter ends, where a quarter derived in a fiscal year with a filed quarter ends, and
+  as a lone second half (H2) in such a year (company-corpus 0.4.0); `companies_facts` still shows them. A company that files no quarters (a semiannual reporter)
   keeps its 6-month rows. A semiannual reporter that also files a 9-month value gets derived Q3 and Q4
   (`9M - 6M`, `FY - 9M`; its H1 and H2 rows stay): their values are right, but `period_published` and
   `period_accession` are null on them and no quarterly metric is computed from them. The quarterly TTM gains the derived
