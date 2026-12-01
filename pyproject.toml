@@ -28,8 +28,8 @@ vault = ["myopenfund-vault-query>=0.1.0,<0.2"]
 companies = [
   # 0.4.0: the store's `sources` dataset and describe_sources (from 0.3.0), read by datasets_*.
   "myopenfund-open-data-store[reader]>=0.4.0,<0.5",
-  # [live]: live SEC fetching (no-vault mode), new in company-corpus 0.2.0. 0.3.2 reads open-data-store 0.4.
-  "myopenfund-company-corpus[live]>=0.3.2,<0.4",
+  # [live]: live SEC fetching (no-vault mode), new in company-corpus 0.2.0. 0.4.0 brings the fundamentals view (fundamentals_rows).
+  "myopenfund-company-corpus[live]>=0.4.0,<0.5",
 ]
 # [onnx]: queries are embedded on the ONNX runtime (CPU), without PyTorch.
 # Same range as [filings]: the two extras resolve one myopenfund-rag-engine release.

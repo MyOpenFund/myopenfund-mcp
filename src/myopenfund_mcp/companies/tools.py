@@ -2,7 +2,7 @@
 
 Concepts and ratios come from company-corpus through the store adapter or the live SEC source, chosen
 per company by the source router (`MOF_COMPANIES_SOURCE`); nothing is computed here (the derived
-quarters of `companies_fundamentals` are company-corpus's `with_derived_quarters`). Every row says
+quarters, hiding and marks of `companies_fundamentals` are company-corpus's `fundamentals_rows`). Every row says
 where it comes from (`source`, and `reason` when `auto` answered live). Every argument is checked
 before any source is touched, and each call has ONE time budget (`companies_query_timeout_s`, plus
 `sec_call_budget_s` when SEC may be reached) shared by all its reads; the companies of a call are
@@ -59,10 +59,6 @@ from .store import covered_forms, fallback_acceptance
 Frequency = Literal["annual", "semiannual", "quarterly", "instant"]
 #: as filed in the store; ytd9 = the 9-month year-to-date, which derives Q3 (9M - 6M) and Q4 (FY - 9M)
 FactsFrequency = Literal[*get_args(Frequency), "ytd9"]
-#: stored frequencies that exist only to derive other values (derived quarters, TTM): never output by
-#: companies_fundamentals (a quarterly filer's 6-month rows are derivation inputs too, hidden per period:
-#: see `_hidden_semiannual`)
-_DERIVATION_ONLY = frozenset({"ytd9"})
 SECTOR = ("unknown (SIC not in the store): sector_relevant is null for the ratios that depend on the "
           "sector (banks, insurers)")
 COMPANIES_DESCRIPTION = ("CIKs, tickers or entity_ids, at most the server maximum per call; with only a "
@@ -79,19 +75,6 @@ MAX_QUERY_CHARS = 200
 #: one company identifier (CIK, ticker, entity_id); same bound as companies_resolve's query
 CompanyId = Annotated[str, Field(max_length=MAX_QUERY_CHARS)]
 MAX_CURSOR_CHARS = 200
-#: company-corpus's PeriodSummary frequency labels -> the store's
-_SUMMARY_FREQUENCY = {"semi-annual": "semiannual"}
-#: a metric row's `derived` when the metric rests on a derived quarter (its value moves without it)
-FROM_DERIVED = "from derived quarter values"
-
-
-def _hidden_semiannual(sel: list[dict], hidden_semiannual, formula_q2: str) -> set[dt.date]:
-    """One company's 6-month period ends hidden from companies_fundamentals (derivation inputs):
-    those where the company FILED a quarter, or where a derived Q2 (``formula_q2``, 6M - Q1) ends,
-    whose existence proves a filed Q1 that fiscal year. Derived Q3/Q4 (9M - 6M, FY - 9M) hide
-    nothing, so a semiannual reporter that also files a 9-month value keeps its H1/H2 rows."""
-    return hidden_semiannual([r for r in sel if not (r["frequency"] == "quarterly"
-                                                     and r.get("derived") not in (None, formula_q2))])
 
 
 def _in_range(day: dt.date, period_from: dt.date | None, period_to: dt.date | None) -> bool:
@@ -362,12 +345,12 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         from SEC: call again. Derived quarters: rows with `derived` set are standalone quarters
         computed from filed year-to-date values (Q2 = 6M - Q1, Q3 = 9M - 6M, Q4 = FY - 9M); filed
         rows have it null. `derived` on a concept row = that formula (location 'derived',
-        original_tag 'derived:<tag>'); on a metric row = 'from derived quarter values' when the
-        metric rests on one; null otherwise, including computed totals (location 'derived',
-        original_tag 'computed:<tag>') and TTM rows (a TTM built on derived quarters carries
-        `derived` null too). On a derived concept row `filing_ref` and `known_at` are the latest
-        filing used (often a later re-filing), `period_accession` and `period_published` the filing
-        that first published the period (null when unknown, and on filed rows). The filed 6- and
+        original_tag 'derived:<tag>'); on a metric row = 'derived input' when the metric, TTM
+        included, rests on one; null otherwise, including computed totals (location 'derived',
+        original_tag 'computed:<tag>'). On every concept row `period_accession` and
+        `period_published` are the filing that first published the period (null when unknown); on a
+        derived row `filing_ref` and `known_at` are the latest filing used (often a later
+        re-filing). The filed 6- and
         9-month year-to-date values stay in companies_facts (see `frequency`). As filed: Amazon's `annual` rows include trailing twelve-month values from
         its 10-Qs (at quarter ends); total_debt may be at face value."""
         concept_labels, metric_keys = catalogs()
@@ -382,25 +365,21 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
             raise tool_error(UNKNOWN_METRIC, f"unknown {bad}; valid: 'all' or {', '.join(sorted(metric_keys))}")
         page, offset = check(companies, period_from, period_to, limit, cursor)
         when = parse_as_of(as_of)
-        from company_corpus.concepts.quarters import (  # lazy, as the sources import company-corpus
-            FORMULA_Q2,
-            hidden_semiannual,
-            metrics_from_derived,
-            with_derived_quarters,
-        )
+        # lazy, as the sources import company-corpus. The view applies the derived quarters, the hiding
+        # of redundant 6-month inputs and of ytd9, the period provenance and the derived marks
+        # (company-corpus 0.4.0); the filters, identity, origin and order stay here.
+        from company_corpus.concepts.view import KIND_CONCEPT, fundamentals_rows
 
-        def keep(day, freq, hidden):  # a duration period (or, for frequency='instant', a balance-sheet date)
-            # output filter only: store.summaries below still receives the whole selection (ytd9 included).
-            # `hidden`: the company's 6-month year-to-date period ends that are derivation inputs of a
-            # quarterly filer (`_hidden_semiannual`), its concept rows and summaries alike
-            return (freq not in _DERIVATION_ONLY and not (freq == "semiannual" and day in hidden)
-                    and (frequency is None or freq == frequency) and _in_range(day, period_from, period_to))
+        def in_scope(day, freq):  # a duration period (or, for frequency='instant', a balance-sheet date)
+            return (frequency is None or freq == frequency) and _in_range(day, period_from, period_to)
 
-        def keep_concept(r, period_ends, hidden):
-            """F1's period model: a duration frequency brings the instants dated at its period ends."""
+        def keep_concept(r, period_ends):
+            if concepts and r["concept"] not in concepts:
+                return False
+            # F1's period model: a duration frequency brings the instants dated at its period ends
             if frequency not in (None, "instant") and r["frequency"] == "instant":
                 return r["valid_date"] in period_ends
-            return keep(r["valid_date"], r["frequency"], hidden)
+            return in_scope(r["valid_date"], r["frequency"])
 
         async def one(h, routes, budget):
             route, got = routes[h["cik"]], None
@@ -413,21 +392,10 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
                 route, got = await on_live(h, route, budget, "concept_rows", cik=h["cik"], as_of=when,
                                            period_from=period_from, period_to=period_to)
             sel, vintages = got
-            # the standalone quarters of a year-to-date filer (company-corpus; idempotent, so the
-            # summaries computing them again from this selection give the same quarters)
-            sel = with_derived_quarters(sel)
-            hidden = _hidden_semiannual(sel, hidden_semiannual, FORMULA_Q2)
-            # ends of this company's included duration periods (any concept, before the concept filter)
-            period_ends = {r["valid_date"] for r in sel if keep(r["valid_date"], r["frequency"], hidden)}
-            out = [r for r in sel if not (concepts and r["concept"] not in concepts)
-                   and keep_concept(r, period_ends, hidden)]
-            summaries = []
-            # metrics, or the output's derived concept rows, which take their period's publication
-            # from its summary
-            if sel and (wanted or any(r.get("derived") is not None for r in out)):
-                summaries = await call(router.source(route).summaries, cik=h["cik"], name=h["current_name"],
-                                       rows=sel, vintages=vintages)
-            return route, sel, out, summaries, hidden
+            # every concept row takes its period's publication from its summary; metrics come from them
+            summaries = (await call(router.source(route).summaries, cik=h["cik"], name=h["current_name"],
+                                    rows=sel, vintages=vintages) if sel else [])
+            return route, sel, fundamentals_rows(sel, summaries)
 
         rows, version = [], None
         with time_budget(settings, budget_s) as scope:
@@ -435,40 +403,32 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
             hits = await lookup(companies)
             routes = await plan(hits, when, budget)
             found = await per_company(hits, lambda h: one(h, routes, budget))
-            for h, (route, sel, out, summaries, hidden) in zip(hits, found, strict=True):
+            for h, (route, sel, view) in zip(hits, found, strict=True):
                 cik, name, origin = h["cik"], h["current_name"], _origin(route)
                 version = version or next((r["dictionary_version"] for r in sel
                                            if r.get("dictionary_version")), None)
-                first = {(s.period_end, _SUMMARY_FREQUENCY.get(s.frequency, s.frequency)): s
-                         for s in summaries}
-                for r in out:
-                    formula = r.get("derived")
-                    period = first.get((r["valid_date"], r["frequency"])) if formula is not None else None
-                    rows.append({"cik": cik, "name": name, "period_end": r["valid_date"],
-                                 "frequency": r["frequency"], "kind": "concept", "key": r["concept"],
-                                 "label": concept_labels.get(r["concept"], r["concept"]), "value": r["value"],
-                                 "unit": r["unit"], "original_tag": r["original_tag"],
-                                 "filing_ref": r["filing_ref"], "source_doc_id": r["source_doc_id"],
-                                 "known_at": r["known_at"], "location": r["location"],
-                                 "conflict": r["conflict"], "derived": formula,
-                                 "period_published": period.publication_date if period else None,
-                                 "period_accession": (period.accession or None) if period else None,
-                                 **origin})
-                for s in summaries if wanted else ():
-                    freq = _SUMMARY_FREQUENCY.get(s.frequency, s.frequency)
-                    if s.period_end is None or not keep(s.period_end, freq, hidden):
-                        continue
-                    on_derived = metrics_from_derived(s)
-                    for is_ttm, block in ((False, s.derived), (True, s.ttm)):
-                        for key, m in block.items():
-                            if key in wanted and m.get("value") is not None:
-                                rows.append({"cik": cik, "name": name, "period_end": s.period_end,
-                                             "frequency": freq, "kind": "metric", "key": key,
-                                             "label": m.get("label"), "value": m["value"],
-                                             "unit": m.get("unit"), "ttm": is_ttm,
-                                             "sector_relevant": m.get("sector_relevant"),
-                                             "derived": FROM_DERIVED if not is_ttm and key in on_derived
-                                             else None, **origin})
+                concept_view = [r for r in view if r["kind"] == KIND_CONCEPT]
+                # ends of this company's included periods (any concept, before the concept filter)
+                period_ends = {r["valid_date"] for r in concept_view if in_scope(r["valid_date"], r["frequency"])}
+                for r in concept_view:
+                    if keep_concept(r, period_ends):
+                        rows.append({"cik": cik, "name": name, "period_end": r["valid_date"],
+                                     "frequency": r["frequency"], "kind": "concept", "key": r["concept"],
+                                     "label": concept_labels.get(r["concept"], r["concept"]),
+                                     "value": r["value"], "unit": r["unit"], "original_tag": r["original_tag"],
+                                     "filing_ref": r["filing_ref"], "source_doc_id": r["source_doc_id"],
+                                     "known_at": r["known_at"], "location": r["location"],
+                                     "conflict": r["conflict"], "derived": r["derived"],
+                                     "period_published": r["period_published"],
+                                     "period_accession": r["period_accession"], **origin})
+                for m in view:
+                    if (m["kind"] != KIND_CONCEPT and m["key"] in wanted
+                            and in_scope(m["period_end"], m["frequency"])):
+                        rows.append({"cik": cik, "name": name, "period_end": m["period_end"],
+                                     "frequency": m["frequency"], "kind": "metric", "key": m["key"],
+                                     "label": m["label"], "value": m["value"], "unit": m["unit"],
+                                     "ttm": m["ttm"], "sector_relevant": m["sector_relevant"],
+                                     "derived": m["derived"], **origin})
         rows.sort(key=lambda r: (r["cik"], _newest_first(r["period_end"]), r["frequency"],
                                  r["kind"] != "concept", r["key"]))
         chunk, nxt = page_of(rows, page, offset)

@@ -247,6 +247,12 @@ company that reports quarters are no longer listed (they stay in `companies_fact
 a first-quarter cash-flow value alone now gets Q2 to Q4 as well; one that read those 6-month rows from
 `companies_fundamentals` reads them from `companies_facts`. Nothing to re-index.
 
+**Upgrading from 0.4.2.** 0.4.3 needs `myopenfund-company-corpus` 0.4.0 (`[companies]` asks for
+`>=0.4.0,<0.5`), whose fundamentals view `companies_fundamentals` now calls. Two visible changes: every
+concept row carries `period_published` / `period_accession` (they were null on filed rows), and a metric row
+resting on a derived quarter, TTM included, says `derived input` (was `from derived quarter values`, and
+null on TTM rows). Upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the extras you use).
+
 **Upgrading from 0.4.1.** 0.4.2 needs `myopenfund-market-data` 0.1.1 (`[market]` asks for `>=0.1.1,<0.2`):
 `market_prices` accepts ISINs and exchange-qualified tickers (`"SAP GY"`), resolves a ticker on the requested
 range (a delisted company included), and an ambiguous input lists its candidates for the user to choose.
@@ -921,14 +927,13 @@ them `0700` for its own uid). Configuration:
   per-share values and balance-sheet values are never derived; a negative difference is kept as it is.
   Each row says what it is:
   - `derived`: on a concept row, the formula (`6M - Q1`, `9M - 6M`, `FY - 9M`; `location` is `derived`,
-    `original_tag` is `derived:<tag>`); on a metric row, `from derived quarter values` when the ratio rests
-    on a derived quarter; null on filed rows, on computed totals (`computed:<tag>`) and on TTM rows (even a
-    TTM built on derived quarters).
+    `original_tag` is `derived:<tag>`); on a metric row, `derived input` when the ratio, TTM included,
+    rests on a derived quarter; null on filed rows and on computed totals (`computed:<tag>`).
   - `filing_ref` and `known_at` of a derived row: the latest filing used (often a later 10-Q re-reporting
     the 6-month value as a comparative), so the quarter exists from the filing of its later input on
     (`as_of` before it: absent).
-  - `period_published` and `period_accession`: the filing that first published the quarter's period (the
-    10-Q for Q2/Q3, the 10-K for Q4); null on filed rows and when unknown.
+  - `period_published` and `period_accession`, on every concept row: the filing that first published the
+    row's period (for a derived quarter, the 10-Q for Q2/Q3, the 10-K for Q4); null when unknown.
 
   The filed 6-month year-to-date rows of a company that files quarters are derivation inputs: they are
   hidden at the period ends where it filed a quarter or where a derived Q2 (`6M - Q1`, which needs a filed

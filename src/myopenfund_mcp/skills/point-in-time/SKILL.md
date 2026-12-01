@@ -3,7 +3,7 @@ name: point-in-time
 description: What was publicly known about an SEC filer's figures at a past date (as_of), when each value became public (known_at), restatements, filing times (accepted_utc) for backtests and event studies. Use for "as of", "known then", "restated?", "when was it filed". Not for latest figures (company-figures).
 metadata:
   kind: base
-  version: 0.4.0
+  version: 0.4.3
 ---
 
 # Point in time
@@ -12,7 +12,7 @@ metadata:
 2. **Always state the `as_of` used** (the result echoes it in `as_of`).
 3. **Read on each row:**
    - `known_at` = when that value became public (its filing, `filing_ref`). In a backtest, a value is usable from `known_at`, never from `period_end`.
-   - `period_published` (with `period_accession`) on a `derived` quarter row = when the period was first published; there `known_at` is the latest filing used, often a later one. Both are null on filed rows.
+   - `period_published` (with `period_accession`) = when the row's period was first published. On a `derived` quarter row `known_at` is the latest filing used, often a later one.
 4. **Restatement:** run the same call at two `as_of` dates (just after the original filing, and now) and compare `value`, `filing_ref` and `known_at`. A different value = restated: give both, each with its filing. For a raw tag: `companies_facts(companies=['AAPL'], tags=['us-gaap:NetIncomeLoss'], frequency='annual', as_of='2023-01-01T00:00:00Z')`. A later restatement replaces the value only from its own filing date. `conflict` true on a fundamentals row = the candidate tags disagree or a later filing changed the value: say so and compare two `as_of`.
 5. **Event time:** `companies_filings(companies=['NVDA'], forms=['10-Q'], period_from='2024-01-01')`. `accepted_utc` is the moment the filing became public on EDGAR: the event time. `filed` is only the date; `report_date` the period reported on; `period_from`/`period_to` filter `report_date`, not the filing date. `companies_filings` takes no `as_of`.
    - `accepted_is_fallback` true = EDGAR gave no time: `accepted_utc` is 23:59:59 New York on the filing day, a bound. Treat the time as unknown and use the next trading day as the event date; say so.
