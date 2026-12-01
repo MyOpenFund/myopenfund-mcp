@@ -95,7 +95,7 @@ fetched live with your own key (step 4 below).
 
 **4. Share prices (optional).** Add the `market` extra and your own free Tiingo key (from tiingo.com: the
 free plan has a deep daily history, 50 requests an hour and 1,000 a day). In the `mcpServers` block above,
-`--from` becomes `myopenfund-mcp[companies,filings,market] @ git+https://github.com/MyOpenFund/myopenfund-mcp`
+`--from` becomes `myopenfund-mcp[companies,filings,market]`
 and `env` gains `"TIINGO_API_KEY": "<your key>"`. The key stays in the server's process: it is never a tool
 argument, never logged and never shown. What you may do with the prices is the provider's licence: see
 [Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices).
@@ -246,6 +246,14 @@ from its filed year-to-date values and marked (see "Derived quarters" under
 company that reports quarters are no longer listed (they stay in `companies_facts`). A client that read
 a first-quarter cash-flow value alone now gets Q2 to Q4 as well; one that read those 6-month rows from
 `companies_fundamentals` reads them from `companies_facts`. Nothing to re-index.
+
+**Upgrading from 0.3.x.** 0.4.0 needs `myopenfund-open-data-store` 0.4 and `myopenfund-company-corpus`
+0.3.2: `[companies]` now asks for `myopenfund-open-data-store>=0.4.0,<0.5` and
+`myopenfund-company-corpus>=0.3.2,<0.4`; upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the
+extras you use). 0.4.0 adds the `[market]` extra and its `market_prices` tool (see
+[Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices)) and serves the packaged Agent
+Skills by default (see [Skills](https://github.com/MyOpenFund/myopenfund-mcp#skills);
+`MOF_SKILLS_ENABLED=false` serves none). Nothing to re-index.
 
 To try the latest `main` before a release (the dependencies still come from PyPI):
 
