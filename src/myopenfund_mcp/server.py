@@ -71,7 +71,7 @@ def instructions(skills_enabled: bool) -> str:
     )
 
 
-#: the instructions with skills served (MOF_SKILLS_ENABLED=true; off by default)
+#: the instructions with skills served (the default; MOF_SKILLS_ENABLED=false serves none)
 INSTRUCTIONS = instructions(skills_enabled=True)
 
 
@@ -323,7 +323,7 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
         index), or `status` with the reason they are not available; `graph`: not available yet.
         `toolsets.market`: market_prices, enabled or not installed (the [market] extra).
         `skills`: the skills served as skill:// resources (`name`, `uri`, `digest` of its SKILL.md); empty
-        unless MOF_SKILLS_ENABLED=true (off by default), or when no skill matches the mounted tools.
+        when MOF_SKILLS_ENABLED=false or no skill matches the mounted tools.
         `companies_source` (auto, store or sec: where company data comes from), `sec_contact_configured`
         (whether SEC can be reached; never the contact itself), `cache` (`dir`: the SEC cache folder,
         `bytes`: its size, null while no cache is open).

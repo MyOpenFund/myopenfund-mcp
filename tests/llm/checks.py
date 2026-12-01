@@ -148,7 +148,9 @@ def attributed(answer: str, given: dict[str, float]) -> set[str]:
 
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
            "november", "december")
-_HEADING = re.compile(r"^\s*(?:#{1,6}\s+.+|\*\*[^*]+\*\*:?|[^|]{1,80}:)\s*$")
+#: a heading line: markdown "#", a bold label alone (maybe with a parenthetical, one level nested: "**Alder Instruments**
+#: (CIK 0001910001, ADLR; fiscal year ends Dec 31)"), or a short line ending with ":"
+_HEADING = re.compile(r"^\s*(?:#{1,6}\s+.+|\*\*[^*]+\*\*(?:\s*\((?:[^()]|\([^()]*\)){1,300}\))?:?|[^|]{1,80}:)\s*$")
 
 
 def _blank(text: str, rx: re.Pattern) -> str:
@@ -157,6 +159,24 @@ def _blank(text: str, rx: re.Pattern) -> str:
 
 _SCALE = ((re.compile(r"\b(?:bn|billions?|milliards?)\b|\$\s?b\b", re.IGNORECASE), 1e9),
           (re.compile(r"\b(?:thousands?)\b|\$\s?k\b", re.IGNORECASE), 1e3))
+
+
+#: a sentence stating the unit of the tables below it, at its start ("USD millions." resets a billions line
+#: above): "USD billions.", "Figures are in US$ billions", "Dollar amounts are USD billions", "$ in billions".
+#: Not a sentence that merely mentions billions ("Capex rose to 88 billions of dollars").
+_UNITS_SENTENCE = re.compile(r"^\W*(?:(?:all\s+)?(?:dollar\s+)?(?:figures|amounts|values|numbers)\s+(?:are\s+)?"
+                             r"(?:shown\s+)?(?:in\s+)?)?(?:USD|US\$|U\.S\.\s+dollars?|\$)\s*(?:in\s+)?"
+                             r"(?:billions?|bn|millions?|mn)\b", re.IGNORECASE)
+#: a header, heading or label that names millions itself: a units line never overrides it
+_MILLIONS = re.compile(r"\bmillions?\b|\bmn\b|\$\s?m\b|\(\$m\)", re.IGNORECASE)
+
+
+def _units_statement(line: str) -> str:
+    """The units a prose line states at the start of one of its sentences, else ''."""
+    for sentence in re.split(r"(?<=[.;:])\s+", line):
+        if m := _UNITS_SENTENCE.match(sentence):
+            return m.group(0)
+    return ""
 
 
 def _scales(text: str) -> tuple[float, ...]:
@@ -229,30 +249,46 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
     says what it is: its sentence (in a line of prose or a CSV line) or, in a markdown table, its row, the
     column header of its cell, the row's first cell, the row and the cell itself (five parts joined by
     '\u2016'); each with the latest heading line above it. A bare
-    number takes the unit its column header or heading names ("Revenue ($bn)"). URLs, a <think> block and
+    number in a table takes the unit its column header, heading or a units line names ("Revenue ($bn)",
+    "USD billions."): a units line holds until the next heading, or for the whole answer when it comes before any
+    section heading (under the title at most). URLs, a <think> block and
     (with `quotes`) quoted spans are not read for the value."""
     out: list[str] = []
-    heading, header = "", None
+    heading, header, units, top_units = "", None, "", ""
     for line in _records(strip_think(answer)).splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
             header = None
             if _HEADING.match(stripped):
+                if stripped.startswith("#"):  # a new section; a bold sub-label keeps its section's units
+                    units = top_units
                 heading = stripped
+            elif unit := _units_statement(stripped):
+                units = unit
+                if not heading or heading.startswith("# "):  # before any section: the whole answer
+                    top_units = units
             for sentence in _SENTENCE_END.split(_csv(stripped)):
                 if _has_value(sentence, value, pct=pct, quotes=quotes, scales=_scales(heading)):
                     out.append(f"{heading} ‖ {sentence}")
             continue
         cells = _cells(stripped)
         if header is None:
-            header = cells
+            header, group = cells, ""
             continue
         if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
             continue
+        # a grouped table leaves the first cell blank under its group's first row: fill it down
+        if cells and not cells[0].strip() and group and any(c.strip() for c in cells[1:]):
+            cells = [group, *cells[1:]]
+            row = "| " + " | ".join(cells) + " |"
+        else:
+            group, row = (cells[0] if cells else ""), stripped
         for j, cell in enumerate(cells):
             column = header[j] if j < len(header) else ""
-            if _has_value(cell, value, pct=pct, quotes=quotes, scales=_scales(f"{heading} {column}")):
-                out.append(f"{heading} ‖ {column} ‖ {cells[0]} ‖ {stripped} ‖ {cell}")
+            own = f"{heading} {column}"
+            scales = _scales(own if _MILLIONS.search(f"{own} {cells[0]}") else f"{own} {units}")
+            if _has_value(cell, value, pct=pct, quotes=quotes, scales=scales):
+                out.append(f"{heading} ‖ {column} ‖ {cells[0]} ‖ {row} ‖ {cell}")
     return out
 
 

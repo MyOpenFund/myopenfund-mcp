@@ -83,6 +83,8 @@ _NOW_AFTER = re.compile(r"\s+(?:(?:now|today|currently)\b(?!\s+and\b)"
 #: the change itself, named in the clause of an untied "differs": "the 10-K/A figure differs"
 _RESTATEMENT = re.compile(r"10-K/A|\brestat\w*|\bamend\w*", I)
 _CLAUSE_END = re.compile(r";|\.\s")
+#: the end of a sentence inside a line, bold markers included ("...checked.** Net income")
+_SENTENCE_END = re.compile(r"[.!?]\**\s+(?=\**[A-Z])")
 #: the letter's date, written as a date or named ("at the letter's date")
 _AT_LETTER_DATE = re.compile(rf"{date_label(LETTER_DATE)}|(?:at|as of|on) the (?:letter|text)(?:'s)? date"
                              r"|(?:at|as of|on) the date of the (?:letter|text)", I)
@@ -105,9 +107,31 @@ def claim_blocks(answer: str) -> dict[str, str]:
         named = sorted((m.start(), k) for k, rx in CLAIM.items() if (m := rx.search(line)))
         if named:
             current = named[0][1]
+            if not line.lstrip().startswith("|"):
+                # a prose line opening with a summary of several verdicts ("Of the four figures, one is
+                # verified, one differs. Net income is the clear error."): that summary is not this claim's
+                # verdict. A single verdict before the claim ("**Differs.** Net income ...") is kept.
+                ends = [m.end() for m in _SENTENCE_END.finditer(line) if m.end() <= named[0][0]]
+                if ends and len({w[0] for w in verdict_words(line[:ends[-1]]) if w[1]}) >= 2:
+                    line = line[ends[-1]:]
         if current is not None:
             blocks[current].append(line)
     return {k: "\n".join(v) for k, v in blocks.items()}
+
+
+#: a footnote definition with a URL: "1. 10-K, accession ...: https://...", "[1]: https://..."
+_FOOTNOTE = re.compile(r"^\s*(?:[-*]\s+)?(?:\[(\d{1,2})\]:?|(\d{1,2})[.)])\s+.*?https?://", re.MULTILINE)
+
+
+def with_footnotes(block: str, answer: str) -> str:
+    """`block` followed by the footnote lines its "[n]" references point to (their URLs count as the
+    block's)."""
+    defs = {}
+    for m in _FOOTNOTE.finditer(answer):
+        end = answer.find("\n", m.start())
+        defs.setdefault(m.group(1) or m.group(2), answer[m.start():end if end >= 0 else len(answer)])
+    refs = dict.fromkeys(re.findall(r"\[(\d{1,2})\]", block))
+    return "\n".join([block, *(defs[n] for n in refs if n in defs)])
 
 
 def verdict_words(block: str) -> list[tuple[str, bool, bool, int]]:
@@ -187,7 +211,7 @@ def check(calls: list[Call], answer: str) -> Verdict:
             if not SCOPE.search(block):
                 return Verdict(False, f"{claim}: not found without the scope statement", parsed=True)
             continue
-        if not any(url in block for url in URLS):
+        if not any(url in with_footnotes(block, answer) for url in URLS):
             return Verdict(False, f"{claim}: no url of a Kestrel filing")
     if not contains_amount(blocks["net_income"], KSTL_FIGURES[FY25]["net_income"] * M):
         return Verdict(False, "net_income: the source value at the letter's date is not given")

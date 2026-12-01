@@ -247,6 +247,9 @@ company that reports quarters are no longer listed (they stay in `companies_fact
 a first-quarter cash-flow value alone now gets Q2 to Q4 as well; one that read those 6-month rows from
 `companies_fundamentals` reads them from `companies_facts`. Nothing to re-index.
 
+**Upgrading from 0.4.0.** 0.4.1 serves the packaged Agent Skills by default (their bench passed on Claude
+Haiku and Sonnet); set `MOF_SKILLS_ENABLED=false` to keep them off. Nothing else changes.
+
 **Upgrading from 0.3.x.** 0.4.0 needs `myopenfund-open-data-store` 0.4 and `myopenfund-company-corpus`
 0.3.2: `[companies]` now asks for `myopenfund-open-data-store>=0.4.0,<0.5` and
 `myopenfund-company-corpus>=0.3.2,<0.4`; upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the
@@ -1037,8 +1040,8 @@ computed here.
 
 ## Skills
 
-The server can also publish [Agent Skills](https://github.com/modelcontextprotocol/ext-skills) (MCP skills
-extension; off by default, `MOF_SKILLS_ENABLED=true`): short instructions, as `skill://<name>/SKILL.md` resources, on answering common analyst
+The server also publishes [Agent Skills](https://github.com/modelcontextprotocol/ext-skills) (MCP skills
+extension): short instructions, as `skill://<name>/SKILL.md` resources, on answering common analyst
 questions with these tools. Base skills explain one family of tools; recipes produce a fixed deliverable.
 
 | Skill | Kind | For |
@@ -1054,8 +1057,8 @@ questions with these tools. Base skills explain one family of tools; recipes pro
 
 A skill is served only when every tool it cites is mounted: without the filing-text tools, `filing-text`,
 `company-tear-sheet`, `earnings-update` and `fact-check` are not served. `server_info` lists the served
-skills with the digest of each `SKILL.md`. Skills are off by default in 0.4.0, until their bench passes:
-`MOF_SKILLS_ENABLED=true` serves them, `false` (the default) serves none.
+skills with the digest of each `SKILL.md`. Served by default since 0.4.1 (0.4.0 shipped them off until their
+bench passed); `MOF_SKILLS_ENABLED=false` serves none.
 
 **Clients that load them** (beta everywhere, November 2026): Claude Code 2.1.331 or later, in interactive
 sessions only (not `claude -p`, cloud sessions or the Agent SDK; Anthropic models only), as
@@ -1248,7 +1251,7 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_SEARCH_RRF_K` | `60` | Constant k of the reciprocal-rank fusion of a filings search (1-1000). |
 | `MOF_SEARCH_CANDIDATES` | `50` | Passages each retriever hands to the fusion (1-1000). |
 | `MOF_SEARCH_EIGENMIND` | `false` | Select a filings search's passages for diversity (rag-engine's eigenmind selection over the fused candidates). Off: in the filings evaluation (rag-engine, 2026-11) it was no better than plain hybrid ranking, and worse when it changed the selection. Needs the `[filings]` extra. |
-| `MOF_SKILLS_ENABLED` | `false` | Serve the packaged Agent Skills (`skill://` resources, MCP skills extension). A skill is served only when every tool it cites is mounted on this server; `false` serves none and drops the extension. |
+| `MOF_SKILLS_ENABLED` | `true` | Serve the packaged Agent Skills (`skill://` resources, MCP skills extension). A skill is served only when every tool it cites is mounted on this server; `false` serves none and drops the extension. |
 | `MOF_FILINGS_DEFAULT_FORMS` | `10-K` | Comma-separated form types fetched when the caller names none. |
 | `MOF_CHUNK_MAX_TOKENS` | `480` | Largest passage of the local filings index, in tokens (16-8192). |
 | `MOF_CHUNK_OVERLAP_TOKENS` | `32` | Tokens shared by neighbouring passages (0-2048, below `MOF_CHUNK_MAX_TOKENS`). |

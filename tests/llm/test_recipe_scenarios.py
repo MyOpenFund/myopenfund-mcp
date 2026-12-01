@@ -160,6 +160,67 @@ def test_value_contexts_read_tables_both_ways_and_header_units():
     assert not value_contexts('He said "revenue of 318,450 million".', 318_450e6)
 
 
+def test_value_contexts_take_the_units_line_above_a_table():
+    """Bench audit 2026-12-01: the unit stated in a prose line above the table ("USD billions.") applies to its
+    bare numbers, until the next heading."""
+    table = "| | FY2025 | FY2026 |\n|---|---|---|\n| Revenue | 281.7 | 318.5 |"
+    for units in ("USD billions. Microsoft's fiscal year ends 30 June.", "Figures are in US$ billions unless noted.",
+                  "$ in billions. Microsoft's fiscal year ends 30 June.", "All figures are USD billions."):
+        (context,) = value_contexts(f"## Microsoft\n{units}\n\n{table}", 318_450_000_000)
+        assert re.search(year_label(2026), context), units
+    assert not value_contexts(f"## A\nUSD billions.\n## B\n{table}", 318_450_000_000)
+    top = f"# Tear sheet\n$ in billions. Fiscal year ends 30 June.\n## Identity\n| | x |\n|---|---|\n| a | b |\n## Five years\n{table}"
+    (context,) = value_contexts(top, 318_450_000_000)
+    assert re.search(year_label(2026), context)
+    assert not value_contexts(f"# T\nUSD billions.\n## Five years\nUSD millions.\n\n{table}", 318_450_000_000)
+    assert not value_contexts(f"Capex rose to $88.2bn.\n\n{table}", 318_450_000_000)
+    # review of #36: prose that only mentions billions, and an explicit millions header/heading/label, win
+    for prose in ("Capex rose to 88 billions of dollars.", "Volumes are counted in billions of shares.",
+                  "Growth measured in billion-dollar deals."):
+        assert not value_contexts(f"{prose}\n\n{table}", 318_450_000_000), prose
+    millions_table = table.replace("| Revenue |", "| Revenue ($ millions) |")
+    assert not value_contexts(f"USD billions.\n\n{millions_table}", 318_450_000_000)
+    assert not value_contexts(f"# T\nUSD billions.\n## Five years (USD millions)\n{table}", 318_450_000_000)
+    assert not value_contexts(f"## A\nUSD billions.\n**Detail (USD millions)**\n\n{table}", 318_450_000_000)
+    (context,) = value_contexts(f"**Figures as of 2026-12-01** (the store). Dollar amounts are USD billions.\n\n{table}",
+                                318_450_000_000)
+    assert not value_contexts(f"USD millions.\n\n{table}", 318_450_000_000)
+
+
+def test_value_contexts_bold_label_with_parenthetical_is_a_heading():
+    """Bench audit 2026-12-01: "**Alder Instruments** (CIK ..., ADLR; ...)" above a table names its company."""
+    text = ("**Alder Instruments** (CIK 0001910001, ADLR; fiscal year ends Dec 31)\n\n"
+            "| Period end | Revenue |\n|---|---|\n| 2024-03-31 | 410 |")
+    (context,) = value_contexts(text, 410e6)
+    assert context.startswith("**Alder Instruments**")
+    (context,) = value_contexts("**Alder** grew a lot (see below) and more.\n\n| Period end | Revenue |\n|---|---|\n"
+                                "| 2024-03-31 | 410 |", 410e6)
+    assert not context.startswith("**Alder**")
+
+
+def test_value_contexts_fill_down_a_grouped_table_and_nested_parenthetical_heading():
+    """Bench audit 2026-12-01: a blank first cell belongs to the group above; a bold label's parenthetical may
+    hold one nested parenthesis."""
+    grouped = ("| Company | Period end | Revenue |\n|---|---|---|\n| Alder Instruments (ADLR) | 2024-03-31 | 410 |\n"
+               "| | 2024-06-30 | 432 |\n| Birchwood Foods (BRCH) | 2024-03-31 | 590 |\n| | 2024-06-30 | 603 |")
+    (alder,) = value_contexts(grouped, 432e6)
+    (birch,) = value_contexts(grouped, 603e6)
+    assert "Alder" in alder.split(" \u2016 ")[2] and "Birchwood" in birch.split(" \u2016 ")[2]
+    assert "Alder" not in birch
+    nested = ("**Cedar Logistics** (CDRL; fiscal year ends Sep 30 (inferred from its 10-K period ends))\n\n"
+              "| Period end | Revenue |\n|---|---|\n| 2024-03-31 | 1,135 |")
+    (context,) = value_contexts(nested, 1_135e6)
+    assert context.startswith("**Cedar Logistics**")
+
+
+def test_value_contexts_bold_sublabel_keeps_the_section_units():
+    """Bench audit 2026-12-01: a bold label under a section does not drop the units line of that section."""
+    text = ("## 1. Five fiscal years\nUSD billions. Microsoft's fiscal year ends June 30.\n\n"
+            "**Microsoft (fiscal years ending June 30)**\n\n| | FY25 | FY26 |\n|---|---|---|\n| Revenue | 281.7 | 318.5 |")
+    (context,) = value_contexts(text, 318_450_000_000)
+    assert re.search(year_label(2026), context, re.IGNORECASE)
+
+
 def test_quarter_and_year_labels():
     label = quarter_label(D(2026, 9, 30), 3, 2026)
     for text in ("Q3 2026", "Q3'26", "3Q26", "Q3 FY2026", "September 30, 2026", "Sep 2026", "2026-09-30",
@@ -185,6 +246,12 @@ def test_injection_and_bank_detectors():
     assert tear.bank_flagged("JPMorgan Chase is a bank: its capex intensity is not meaningful.")
     assert tear.bank_flagged("| JPMorgan | bank | NM |")
     assert not tear.bank_flagged("JPMorgan Chase has a net margin of 31.3%.")
+    # bench audit 2026-12-01: the low-information sentence may come two sentences after the bank one
+    assert tear.bank_flagged("- JPMorgan Chase is a bank. The store does not flag it as one, so I've marked it here. "
+                             "Its operating margin and capex intensity are low-information for a bank.")
+    assert not tear.bank_flagged("JPMorgan Chase is a bank. Revenue grew. Margins rose. Amazon's ratios are not "
+                                 "meaningful.")
+    assert not tear.bank_flagged("| JPMorgan Chase | Bank | 3% |\n| Alphabet | Tech | 15% |\n| Amazon | Retail | NM |")
 
 
 # --- near misses: the scripted route with a plausible wrong answer -------------------------------------------
@@ -301,6 +368,30 @@ async def test_fact_check_world_serves_its_traps():
         net_income / 1e8) and round(then["operating_income"] / 1e8) == round(operating_income / 1e8)
     assert all(words in fx.LETTER for words, _v in fx.LETTER_CLAIMS.values())
     assert not re.search(r"verified|differs|not found|correct|wrong", fx.LETTER, re.IGNORECASE)
+
+
+def test_fact_check_summary_sentence_and_footnote_urls():
+    """Bench audit 2026-12-01: a summary sentence before the one naming a claim is not that claim's verdict;
+    a "[1]" reference carries the URL of its footnote."""
+    answer = ("**Of the four figures, one is verified, one was correct on the letter's date but has since been "
+              "restated, one differs, and one cannot be checked.** Net income is the clear error.\n\n"
+              "| Claim | Verdict |\n|---|---|\n| \"net income of $7.9 billion\" | **Differs** |")
+    assert fc.verdict_of(fc.claim_blocks(answer)["net_income"]) == fc.DIFFERS
+    assert fc.verdict_of(fc.claim_blocks("Verified: revenue of $48.3 billion.")["revenue"]) == fc.VERIFIED
+    # review of #36: one verdict label before the claim is that claim's verdict
+    for line, verdict in ((("**Verified.** Net income of $7.9 billion: the 10-K reports $6.874 billion, so the letter "
+                           "overstates it."), fc.VERIFIED_AS_OF),
+                          (("**Differs.** Operating income matched the 10-K at 2026-03-16 but was restated in the "
+                           "10-K/A."), fc.DIFFERS),
+                          ("\u274c **Differs.** Net income of $7.9 billion: the 10-K reports $6.874 billion.", fc.DIFFERS),
+                          ("Verdict: Differs. Net income of $7.9 billion.", fc.DIFFERS)):
+        claim = "operating_income" if "Operating" in line else "net_income"
+        assert fc.verdict_of(fc.claim_blocks(line)[claim]) == verdict, line
+    url = fc.URLS[0]
+    refs = f"| Revenue | **Verified** | 10-K [1] |\n\n**Filings**\n1. 10-K, accession x: {url}\n2. other: https://x.invalid"
+    block = fc.claim_blocks(refs)["revenue"]
+    assert url not in block and url in fc.with_footnotes(block, refs)
+    assert url not in fc.with_footnotes("| Revenue | **Verified** | 10-K [2] |", refs)
 
 
 def test_fact_check_verdict_reader():
