@@ -247,6 +247,11 @@ company that reports quarters are no longer listed (they stay in `companies_fact
 a first-quarter cash-flow value alone now gets Q2 to Q4 as well; one that read those 6-month rows from
 `companies_fundamentals` reads them from `companies_facts`. Nothing to re-index.
 
+**Upgrading from 0.4.1.** 0.4.2 needs `myopenfund-market-data` 0.1.1 (`[market]` asks for `>=0.1.1,<0.2`):
+`market_prices` accepts ISINs and exchange-qualified tickers (`"SAP GY"`), resolves a ticker on the requested
+range (a delisted company included), and an ambiguous input lists its candidates for the user to choose.
+Upgrade with `pip install -U "myopenfund-mcp[market]"` (with the extras you use).
+
 **Upgrading from 0.4.0.** 0.4.1 serves the packaged Agent Skills by default (their bench passed on Claude
 Haiku and Sonnet); set `MOF_SKILLS_ENABLED=false` to keep them off. Nothing else changes.
 

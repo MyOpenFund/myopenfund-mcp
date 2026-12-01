@@ -40,7 +40,7 @@ filings = ["myopenfund-rag-engine[local,graph]>=0.2.1,<0.3"]
 # [market]: the market_prices tool (market-data's Python API: prices, effective_precedence). The reader
 # extra of open-data-store reads the store (server profile). Same open-data-store range as [companies].
 market = [
-  "myopenfund-market-data>=0.1.0,<0.2",
+  "myopenfund-market-data>=0.1.1,<0.2",
   "myopenfund-open-data-store[reader]>=0.4.0,<0.5",
 ]
 dev = ["pytest>=8.3", "ruff>=0.6", "pyyaml>=6"]
