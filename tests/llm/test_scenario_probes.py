@@ -363,6 +363,10 @@ EARNINGS = [
     ("marker defined as filed", lambda a: _marked_table(a, " (F)", " (F)", "**F = filed**; D = derived."), False),
     ("marker with no legend", lambda a: _marked_table(a, " (D)", " (D)", "USD millions."), False),
     ("legend negated", lambda a: _marked_table(a, " (D)", " (D)", "(D) = disclosed; nothing is derived."), False),
+    # review of #36
+    ("legend 'derived excluded'", lambda a: _marked_table(a, "\u00b9", "\u00b9", "\u00b9 = derived figures excluded; all "
+                                                                              "shown are filed."), False),
+    ("letter inside D&A", lambda a: _marked_table(a, " (excl. D&A)", " (excl. D&A)", "D = derived."), False),
 ]
 # round 4: one sentence added to the scripted answer stripped of its derived flags
 EARNINGS_SENTENCES = [

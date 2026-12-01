@@ -111,13 +111,14 @@ _LEGEND = re.compile(r"(?:^|(?<=[\s(*]))\*{0,2}\(?([A-Z]|[\u2020\u2021\u2691\u00
 
 
 def legend_markers(answer: str) -> set[str]:
-    """The markers a legend line of `answer` defines as derived."""
-    return {m.group(1) for line in answer.splitlines() for m in _LEGEND.finditer(line)}
+    """The markers a legend line of `answer` defines as derived (not "derived figures excluded", "... not")."""
+    return {m.group(1) for line in answer.splitlines() for m in _LEGEND.finditer(line)
+            if not re.match(r"\w*\s+(?:\w+\s+){0,2}?(?:exclud|omitt|not\b|none\b)", line[m.end():], I)}
 
 
 def _marked(cell: str, markers: set[str]) -> bool:
     """A letter marker stands alone ("(D)", " D"); a symbol may touch the number ("2,462\u2020")."""
-    return any(re.search(rf"(?<!\w){mk}(?!\w)" if mk.isalpha() else re.escape(mk), cell) for mk in markers)
+    return any(re.search(rf"(?<![\w&/]){mk}(?![\w&/])" if mk.isalpha() else re.escape(mk), cell) for mk in markers)
 
 
 def derived_flagged(answer: str, end) -> bool:

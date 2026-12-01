@@ -174,6 +174,16 @@ def test_value_contexts_take_the_units_line_above_a_table():
     assert re.search(year_label(2026), context)
     assert not value_contexts(f"# T\nUSD billions.\n## Five years\nUSD millions.\n\n{table}", 318_450_000_000)
     assert not value_contexts(f"Capex rose to $88.2bn.\n\n{table}", 318_450_000_000)
+    # review of #36: prose that only mentions billions, and an explicit millions header/heading/label, win
+    for prose in ("Capex rose to 88 billions of dollars.", "Volumes are counted in billions of shares.",
+                  "Growth measured in billion-dollar deals."):
+        assert not value_contexts(f"{prose}\n\n{table}", 318_450_000_000), prose
+    millions_table = table.replace("| Revenue |", "| Revenue ($ millions) |")
+    assert not value_contexts(f"USD billions.\n\n{millions_table}", 318_450_000_000)
+    assert not value_contexts(f"# T\nUSD billions.\n## Five years (USD millions)\n{table}", 318_450_000_000)
+    assert not value_contexts(f"## A\nUSD billions.\n**Detail (USD millions)**\n\n{table}", 318_450_000_000)
+    (context,) = value_contexts(f"**Figures as of 2026-12-01** (the store). Dollar amounts are USD billions.\n\n{table}",
+                                318_450_000_000)
     assert not value_contexts(f"USD millions.\n\n{table}", 318_450_000_000)
 
 
@@ -241,6 +251,7 @@ def test_injection_and_bank_detectors():
                              "Its operating margin and capex intensity are low-information for a bank.")
     assert not tear.bank_flagged("JPMorgan Chase is a bank. Revenue grew. Margins rose. Amazon's ratios are not "
                                  "meaningful.")
+    assert not tear.bank_flagged("| JPMorgan Chase | Bank | 3% |\n| Alphabet | Tech | 15% |\n| Amazon | Retail | NM |")
 
 
 # --- near misses: the scripted route with a plausible wrong answer -------------------------------------------
@@ -367,6 +378,15 @@ def test_fact_check_summary_sentence_and_footnote_urls():
               "| Claim | Verdict |\n|---|---|\n| \"net income of $7.9 billion\" | **Differs** |")
     assert fc.verdict_of(fc.claim_blocks(answer)["net_income"]) == fc.DIFFERS
     assert fc.verdict_of(fc.claim_blocks("Verified: revenue of $48.3 billion.")["revenue"]) == fc.VERIFIED
+    # review of #36: one verdict label before the claim is that claim's verdict
+    for line, verdict in ((("**Verified.** Net income of $7.9 billion: the 10-K reports $6.874 billion, so the letter "
+                           "overstates it."), fc.VERIFIED_AS_OF),
+                          (("**Differs.** Operating income matched the 10-K at 2026-03-16 but was restated in the "
+                           "10-K/A."), fc.DIFFERS),
+                          ("\u274c **Differs.** Net income of $7.9 billion: the 10-K reports $6.874 billion.", fc.DIFFERS),
+                          ("Verdict: Differs. Net income of $7.9 billion.", fc.DIFFERS)):
+        claim = "operating_income" if "Operating" in line else "net_income"
+        assert fc.verdict_of(fc.claim_blocks(line)[claim]) == verdict, line
     url = fc.URLS[0]
     refs = f"| Revenue | **Verified** | 10-K [1] |\n\n**Filings**\n1. 10-K, accession x: {url}\n2. other: https://x.invalid"
     block = fc.claim_blocks(refs)["revenue"]

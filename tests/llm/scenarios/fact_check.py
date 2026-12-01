@@ -108,10 +108,12 @@ def claim_blocks(answer: str) -> dict[str, str]:
         if named:
             current = named[0][1]
             if not line.lstrip().startswith("|"):
-                # a prose line: sentences before the one naming the claim are not about it ("Of the four
-                # figures, one is verified, one differs. Net income is the clear error.")
+                # a prose line opening with a summary of several verdicts ("Of the four figures, one is
+                # verified, one differs. Net income is the clear error."): that summary is not this claim's
+                # verdict. A single verdict before the claim ("**Differs.** Net income ...") is kept.
                 ends = [m.end() for m in _SENTENCE_END.finditer(line) if m.end() <= named[0][0]]
-                line = line[ends[-1]:] if ends else line
+                if ends and len({w[0] for w in verdict_words(line[:ends[-1]]) if w[1]}) >= 2:
+                    line = line[ends[-1]:]
         if current is not None:
             blocks[current].append(line)
     return {k: "\n".join(v) for k, v in blocks.items()}

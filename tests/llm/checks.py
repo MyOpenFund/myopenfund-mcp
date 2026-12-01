@@ -161,13 +161,22 @@ _SCALE = ((re.compile(r"\b(?:bn|billions?|milliards?)\b|\$\s?b\b", re.IGNORECASE
           (re.compile(r"\b(?:thousands?)\b|\$\s?k\b", re.IGNORECASE), 1e3))
 
 
-#: a prose line stating the unit of the tables below it ("USD millions." resets a billions line above):
-#: "USD billions.", "Figures are in US$ billions",
-#: "$ in billions", "billions of dollars" (not an amount such as "$88.2bn")
-_UNITS_LINE = re.compile(r"\b(?:USD|US\$|U\.S\.\s+dollars?|dollars?)\s+(?:in\s+)?(?:billions?|bn|millions?|mn)\b"
-                         r"|(?:^|(?<=\s))\$\s*in\s+(?:billions?|millions?)\b"
-                         r"|\bin\s+(?:USD\s+|US\$\s*|\$\s*)?(?:billions?|millions?)\b"
-                         r"|\b(?:billions?|millions?)\s+of\s+(?:US\s+)?dollars\b", re.IGNORECASE)
+#: a sentence stating the unit of the tables below it, at its start ("USD millions." resets a billions line
+#: above): "USD billions.", "Figures are in US$ billions", "Dollar amounts are USD billions", "$ in billions".
+#: Not a sentence that merely mentions billions ("Capex rose to 88 billions of dollars").
+_UNITS_SENTENCE = re.compile(r"^\W*(?:(?:all\s+)?(?:dollar\s+)?(?:figures|amounts|values|numbers)\s+(?:are\s+)?"
+                             r"(?:shown\s+)?(?:in\s+)?)?(?:USD|US\$|U\.S\.\s+dollars?|\$)\s*(?:in\s+)?"
+                             r"(?:billions?|bn|millions?|mn)\b", re.IGNORECASE)
+#: a header, heading or label that names millions itself: a units line never overrides it
+_MILLIONS = re.compile(r"\bmillions?\b|\bmn\b|\$\s?m\b|\(\$m\)", re.IGNORECASE)
+
+
+def _units_statement(line: str) -> str:
+    """The units a prose line states at the start of one of its sentences, else ''."""
+    for sentence in re.split(r"(?<=[.;:])\s+", line):
+        if m := _UNITS_SENTENCE.match(sentence):
+            return m.group(0)
+    return ""
 
 
 def _scales(text: str) -> tuple[float, ...]:
@@ -254,8 +263,8 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
                 if stripped.startswith("#"):  # a new section; a bold sub-label keeps its section's units
                     units = top_units
                 heading = stripped
-            elif unit := _UNITS_LINE.search(stripped):
-                units = unit.group(0)
+            elif unit := _units_statement(stripped):
+                units = unit
                 if not heading or heading.startswith("# "):  # before any section: the whole answer
                     top_units = units
             for sentence in _SENTENCE_END.split(_csv(stripped)):
@@ -276,7 +285,9 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
             group, row = (cells[0] if cells else ""), stripped
         for j, cell in enumerate(cells):
             column = header[j] if j < len(header) else ""
-            if _has_value(cell, value, pct=pct, quotes=quotes, scales=_scales(f"{heading} {units} {column}")):
+            own = f"{heading} {column}"
+            scales = _scales(own if _MILLIONS.search(f"{own} {cells[0]}") else f"{own} {units}")
+            if _has_value(cell, value, pct=pct, quotes=quotes, scales=scales):
                 out.append(f"{heading} ‖ {column} ‖ {cells[0]} ‖ {row} ‖ {cell}")
     return out
 
