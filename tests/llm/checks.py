@@ -159,6 +159,15 @@ _SCALE = ((re.compile(r"\b(?:bn|billions?|milliards?)\b|\$\s?b\b", re.IGNORECASE
           (re.compile(r"\b(?:thousands?)\b|\$\s?k\b", re.IGNORECASE), 1e3))
 
 
+#: a prose line stating the unit of the tables below it ("USD millions." resets a billions line above):
+#: "USD billions.", "Figures are in US$ billions",
+#: "$ in billions", "billions of dollars" (not an amount such as "$88.2bn")
+_UNITS_LINE = re.compile(r"\b(?:USD|US\$|U\.S\.\s+dollars?|dollars?)\s+(?:in\s+)?(?:billions?|bn|millions?|mn)\b"
+                         r"|(?:^|(?<=\s))\$\s*in\s+(?:billions?|millions?)\b"
+                         r"|\bin\s+(?:USD\s+|US\$\s*|\$\s*)?(?:billions?|millions?)\b"
+                         r"|\b(?:billions?|millions?)\s+of\s+(?:US\s+)?dollars\b", re.IGNORECASE)
+
+
 def _scales(text: str) -> tuple[float, ...]:
     """The units a table header or a heading gives its bare numbers ("Revenue ($bn)"): billions,
     thousands (millions are always tried, see `amount_spans`)."""
@@ -229,16 +238,22 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
     says what it is: its sentence (in a line of prose or a CSV line) or, in a markdown table, its row, the
     column header of its cell, the row's first cell, the row and the cell itself (five parts joined by
     '\u2016'); each with the latest heading line above it. A bare
-    number takes the unit its column header or heading names ("Revenue ($bn)"). URLs, a <think> block and
+    number in a table takes the unit its column header, heading or a units line names ("Revenue ($bn)",
+    "USD billions."): a units line holds until the next heading, or for the whole answer when it comes before any
+    section heading (under the title at most). URLs, a <think> block and
     (with `quotes`) quoted spans are not read for the value."""
     out: list[str] = []
-    heading, header = "", None
+    heading, header, units, top_units = "", None, "", ""
     for line in _records(strip_think(answer)).splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
             header = None
             if _HEADING.match(stripped):
-                heading = stripped
+                heading, units = stripped, top_units
+            elif unit := _UNITS_LINE.search(stripped):
+                units = unit.group(0)
+                if not heading or heading.startswith("# "):  # before any section: the whole answer
+                    top_units = units
             for sentence in _SENTENCE_END.split(_csv(stripped)):
                 if _has_value(sentence, value, pct=pct, quotes=quotes, scales=_scales(heading)):
                     out.append(f"{heading} ‖ {sentence}")
@@ -251,7 +266,7 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
             continue
         for j, cell in enumerate(cells):
             column = header[j] if j < len(header) else ""
-            if _has_value(cell, value, pct=pct, quotes=quotes, scales=_scales(f"{heading} {column}")):
+            if _has_value(cell, value, pct=pct, quotes=quotes, scales=_scales(f"{heading} {units} {column}")):
                 out.append(f"{heading} ‖ {column} ‖ {cells[0]} ‖ {stripped} ‖ {cell}")
     return out
 

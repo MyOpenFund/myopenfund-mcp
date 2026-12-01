@@ -160,6 +160,23 @@ def test_value_contexts_read_tables_both_ways_and_header_units():
     assert not value_contexts('He said "revenue of 318,450 million".', 318_450e6)
 
 
+def test_value_contexts_take_the_units_line_above_a_table():
+    """Bench audit 2026-12-01: the unit stated in a prose line above the table ("USD billions.") applies to its
+    bare numbers, until the next heading."""
+    table = "| | FY2025 | FY2026 |\n|---|---|---|\n| Revenue | 281.7 | 318.5 |"
+    for units in ("USD billions. Microsoft's fiscal year ends 30 June.", "Figures are in US$ billions unless noted.",
+                  "$ in billions. Microsoft's fiscal year ends 30 June.", "All figures are USD billions."):
+        (context,) = value_contexts(f"## Microsoft\n{units}\n\n{table}", 318_450_000_000)
+        assert re.search(year_label(2026), context), units
+    assert not value_contexts(f"## A\nUSD billions.\n## B\n{table}", 318_450_000_000)
+    top = f"# Tear sheet\n$ in billions. Fiscal year ends 30 June.\n## Identity\n| | x |\n|---|---|\n| a | b |\n## Five years\n{table}"
+    (context,) = value_contexts(top, 318_450_000_000)
+    assert re.search(year_label(2026), context)
+    assert not value_contexts(f"# T\nUSD billions.\n## Five years\nUSD millions.\n\n{table}", 318_450_000_000)
+    assert not value_contexts(f"Capex rose to $88.2bn.\n\n{table}", 318_450_000_000)
+    assert not value_contexts(f"USD millions.\n\n{table}", 318_450_000_000)
+
+
 def test_quarter_and_year_labels():
     label = quarter_label(D(2026, 9, 30), 3, 2026)
     for text in ("Q3 2026", "Q3'26", "3Q26", "Q3 FY2026", "September 30, 2026", "Sep 2026", "2026-09-30",
