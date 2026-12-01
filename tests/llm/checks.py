@@ -251,7 +251,9 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
         if not stripped.startswith("|"):
             header = None
             if _HEADING.match(stripped):
-                heading, units = stripped, top_units
+                if stripped.startswith("#"):  # a new section; a bold sub-label keeps its section's units
+                    units = top_units
+                heading = stripped
             elif unit := _UNITS_LINE.search(stripped):
                 units = unit.group(0)
                 if not heading or heading.startswith("# "):  # before any section: the whole answer

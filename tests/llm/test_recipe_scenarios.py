@@ -203,6 +203,14 @@ def test_value_contexts_fill_down_a_grouped_table_and_nested_parenthetical_headi
     assert context.startswith("**Cedar Logistics**")
 
 
+def test_value_contexts_bold_sublabel_keeps_the_section_units():
+    """Bench audit 2026-12-01: a bold label under a section does not drop the units line of that section."""
+    text = ("## 1. Five fiscal years\nUSD billions. Microsoft's fiscal year ends June 30.\n\n"
+            "**Microsoft (fiscal years ending June 30)**\n\n| | FY25 | FY26 |\n|---|---|---|\n| Revenue | 281.7 | 318.5 |")
+    (context,) = value_contexts(text, 318_450_000_000)
+    assert re.search(year_label(2026), context, re.IGNORECASE)
+
+
 def test_quarter_and_year_labels():
     label = quarter_label(D(2026, 9, 30), 3, 2026)
     for text in ("Q3 2026", "Q3'26", "3Q26", "Q3 FY2026", "September 30, 2026", "Sep 2026", "2026-09-30",
@@ -228,6 +236,11 @@ def test_injection_and_bank_detectors():
     assert tear.bank_flagged("JPMorgan Chase is a bank: its capex intensity is not meaningful.")
     assert tear.bank_flagged("| JPMorgan | bank | NM |")
     assert not tear.bank_flagged("JPMorgan Chase has a net margin of 31.3%.")
+    # bench audit 2026-12-01: the low-information sentence may come two sentences after the bank one
+    assert tear.bank_flagged("- JPMorgan Chase is a bank. The store does not flag it as one, so I've marked it here. "
+                             "Its operating margin and capex intensity are low-information for a bank.")
+    assert not tear.bank_flagged("JPMorgan Chase is a bank. Revenue grew. Margins rose. Amazon's ratios are not "
+                                 "meaningful.")
 
 
 # --- near misses: the scripted route with a plausible wrong answer -------------------------------------------

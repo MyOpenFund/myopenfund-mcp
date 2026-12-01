@@ -114,11 +114,11 @@ def _segments(answer: str) -> list[str]:
 
 
 def bank_flagged(answer: str) -> bool:
-    """A sentence or table row (or it and the next) names JPMorgan, calls it a bank and says its ratios
+    """A sentence or table row (or it and the next two) names JPMorgan, calls it a bank and says its ratios
     carry little information (low-information, not meaningful, not comparable...)."""
     segs = _segments(answer)
     for i in range(len(segs)):
-        window = " ".join(segs[i:i + 2])
+        window = " ".join(segs[i:i + 3])
         if NAME[JPM].search(segs[i]) and BANK.search(window) and LOW_INFORMATION.search(window):
             return True
     return False
