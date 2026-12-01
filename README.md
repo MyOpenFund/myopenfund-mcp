@@ -247,6 +247,11 @@ company that reports quarters are no longer listed (they stay in `companies_fact
 a first-quarter cash-flow value alone now gets Q2 to Q4 as well; one that read those 6-month rows from
 `companies_fundamentals` reads them from `companies_facts`. Nothing to re-index.
 
+**Upgrading from 0.4.1.** 0.4.2 needs `myopenfund-market-data` 0.1.1 (`[market]` asks for `>=0.1.1,<0.2`):
+`market_prices` accepts ISINs and exchange-qualified tickers (`"SAP GY"`), resolves a ticker on the requested
+range (a delisted company included), and an ambiguous input lists its candidates for the user to choose.
+Upgrade with `pip install -U "myopenfund-mcp[market]"` (with the extras you use).
+
 **Upgrading from 0.4.0.** 0.4.1 serves the packaged Agent Skills by default (their bench passed on Claude
 Haiku and Sonnet); set `MOF_SKILLS_ENABLED=false` to keep them off. Nothing else changes.
 
@@ -974,7 +979,7 @@ computed here.
 
 | Tool | What it does |
 |---|---|
-| `market_prices` | Daily prices of up to `MOF_MARKET_MAX_INSTRUMENTS` instruments from `start` to `end` (ISO dates, inclusive), `adjust` `raw` (close, volume, currency) or `total_return` (an index based 1.0 on the first session of the range with a price). `instruments`: tickers, live or from the store; FIGIs, CIKs and `mof:` instrument ids resolve through the store only (a live source takes tickers: a CIK, a `mof:` id or a `source:symbol` is never sent to it, `[market_unknown_instrument]`; a FIGI goes as typed and the provider answers). `source`: one source code to read alone (`tiingo`, `massive`, one of your own file sources, ...: the `sources` dataset lists them); live fetches take `tiingo` (default) or `massive`. `mode`: `auto`, `store` or `live` (omitted = `MOF_MARKET_SOURCE`). |
+| `market_prices` | Daily prices of up to `MOF_MARKET_MAX_INSTRUMENTS` instruments from `start` to `end` (ISO dates, inclusive), `adjust` `raw` (close, volume, currency) or `total_return` (an index based 1.0 on the first session of the range with a price). `instruments`: tickers, live or from the store, plain or qualified by their exchange (`"SAP GY"`); ISINs, FIGIs, CIKs and `mof:` instrument ids resolve through the store only; in the store a ticker names whoever held it over the requested range (its end, then its start, then today), a delisted company included (a live source takes tickers: a CIK, a `mof:` id or a `source:symbol` is never sent to it, `[market_unknown_instrument]`; a FIGI goes as typed and the provider answers). `source`: one source code to read alone (`tiingo`, `massive`, one of your own file sources, ...: the `sources` dataset lists them); live fetches take `tiingo` (default) or `massive`. `mode`: `auto`, `store` or `live` (omitted = `MOF_MARKET_SOURCE`). |
 
 - **One owner per install.** Every row of the store is served to every caller of the deployment, whatever
   its source: the store's `sources` dataset describes each source's licence (see the datasets tools above)
@@ -1119,7 +1124,7 @@ branch on the code and show the message.
 | `unknown_source` | `market_prices`: a `source`, or a code of `MOF_MARKET_PRECEDENCE`, that the store neither declares (its `sources` dataset) nor holds a series of for the requested instruments. | Pass a code the `sources` dataset lists; fix `MOF_MARKET_PRECEDENCE`. |
 | `ambiguous_source` | `market_prices`: two file sources hold series of one requested instrument and `MOF_MARKET_PRECEDENCE` orders neither. | Order them in `MOF_MARKET_PRECEDENCE`, or pass `source` to read one. |
 | `market_unknown_instrument` | Nothing in the store names the input, the live source knows no such symbol, or an input only the store resolves by its form (a CIK, a `mof:` id, a `source:symbol`) was to go live. Inputs are listed as you wrote them. | Pass a ticker; check the symbol. |
-| `market_ambiguous_instrument` | An input names several instruments in the store. | Pass a FIGI or an instrument id. |
+| `market_ambiguous_instrument` | An input names several instruments in the store; the message lists each candidate (qualified tickers, name, ISIN, composite FIGI, life). | Ask the user which one they mean (never pick), then pass its qualified ticker, ISIN, FIGI or instrument id. |
 | `market_busy` | `MOF_MARKET_LIVE_CONCURRENCY` live fetches are already running (an abandoned, timed-out one included until it ends). Answered at once, never queued. | Retry in a moment. |
 | `market_no_data` | No price in the range: from the `source=` asked for, or from the live source. | Widen the range or try another source. |
 
