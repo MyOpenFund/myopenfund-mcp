@@ -283,3 +283,76 @@ def test_rows_to_csv_writes_decimals_exactly():
     assert lines[1] == '123456789012345678.123456,"a,b"'
     assert Decimal(lines[2].split(",")[0]) == Decimal("0.1")
     assert "e" not in lines[2].lower().split(",")[0]
+
+
+# --- the market store: one owner, every row readable; `sources` describes the licences -----------------
+
+@pytest.fixture
+def market_store(tmp_path):
+    # open-data-store alone (the [companies] extra) writes and reads the market contracts: no [market] needed
+    from market_fixture import seed_market
+
+    cfg = seed_market(tmp_path)
+    s = CompaniesStore(str(cfg.data_root), cfg.catalog)
+    yield s
+    s.close()
+
+
+async def test_datasets_read_sources_dataset(market_store):
+    """`sources` is listed like any dataset, and reading it returns the stored declarations: licence, terms,
+    flags and origin per source code, the user's own file source included."""
+    from market_fixture import DECLARED, USER_SOURCE
+
+    async with _client(market_store) as c:
+        listed = (await c.call_tool("datasets_list", {})).data
+        read = (await c.call_tool("datasets_read_asof", {"dataset": "sources"})).data
+        csv = (await c.call_tool("datasets_export_csv", {"dataset": "sources",
+                                                         "filters": {"source_code": USER_SOURCE}})).data
+    assert "sources" in {d["name"] for d in listed["datasets"]}
+    by_code = {r["source_code"]: r for r in read["rows"]}
+    assert set(by_code) == {d.code for d in DECLARED} and read["returned"] == len(DECLARED)
+    mine = by_code[USER_SOURCE]
+    assert (mine["licence"], mine["origin"], mine["redistribution"]) == (
+        "my own broker export, personal use", "file", False)
+    assert by_code["openfigi"]["redistribution"] is None  # not stated
+    assert csv["returned"] == 1 and USER_SOURCE in csv["csv"] and "file" in csv["csv"]
+
+
+async def test_datasets_serve_every_market_row_whatever_the_source(market_store):
+    """No source filter: a market dataset reads in full, over stdio as over HTTP, every token alike."""
+    from http_server import free_port, serve
+    from market_fixture import N_TIINGO, N_USER, USER_SOURCE
+
+    from myopenfund_mcp.auth import hash_token
+
+    async with _client(market_store) as c:
+        stdio = (await c.call_tool("datasets_read_asof", {"dataset": "prices"})).data["rows"]
+        ids = (await c.call_tool("datasets_export_csv", {"dataset": "instrument_identifiers"})).data
+    port, one, other = free_port(), "t-notebook-" + "n" * 40, "t-agents-" + "a" * 40
+    settings = Settings(transport="http", port=port,
+                        tokens=f"notebook:{hash_token(one)}:read,agents:{hash_token(other)}:read")
+    answers = []
+    with serve(build_server(settings, companies_store=market_store), port) as url:
+        for token in (one, other):
+            async with Client(url, auth=token) as c:
+                answers.append((await c.call_tool("datasets_read_asof", {"dataset": "prices"})).data["rows"])
+    by_source = {s: sum(r["source_code"] == s for r in stdio) for s in {r["source_code"] for r in stdio}}
+    assert by_source == {"tiingo": N_TIINGO, USER_SOURCE: N_USER}
+    assert ids["returned"] == 6
+    assert answers[0] == answers[1] == stdio
+
+
+def test_store_read_has_no_source_filter(market_store, monkeypatch):
+    """The datasets read passes the caller's filters only: no ``source_code`` filter is added."""
+    from open_data_store.reader import Store
+
+    seen: list = []
+    real = Store.read_asof
+
+    def spy(self, dataset, *args, **kwargs):
+        seen.append((dataset, kwargs.get("filters")))
+        return real(self, dataset, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "read_asof", spy)
+    rows = market_store.read("prices", as_of=dt.datetime.now(dt.UTC), filters=None, columns=None, limit=None)
+    assert seen == [("prices", None)] and len(rows) == 10

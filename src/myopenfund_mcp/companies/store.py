@@ -372,7 +372,9 @@ class CompaniesStore:
              columns: list[str] | None, limit: int | None, vintages: bool = False) -> list[dict]:
         """Rows knowable at ``as_of``, sorted by the dataset's natural key then ``known_at`` so
         pages are stable across calls; ``limit`` and ``columns`` apply after the sort. A dataset
-        approved but not yet published reads as empty (it has no columns to check against)."""
+        approved but not yet published reads as empty (it has no columns to check against). Every row
+        is served, whatever its source: one owner per install (the ``sources`` dataset describes the
+        licences, it never filters)."""
         if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)
                                   or limit < 0):
             raise StoreBadArgument("limit must be a non-negative int")
@@ -399,6 +401,12 @@ class CompaniesStore:
 
     def datasets(self) -> list[dict]:
         return self._run(lambda s: s.datasets())
+
+    def call(self, fn):
+        """``fn(store)`` on the open-data-store ``Store``, with this adapter's slots, lifecycle and error
+        masking: for another brick's reader binding (market-data's ``prices``, server profile). ``fn``
+        returns the errors it means to hand back (its own ValueErrors would read as bad arguments)."""
+        return self._run(fn)
 
     def describe(self, dataset: str) -> dict:
         return self._run(lambda s: s.describe(dataset))

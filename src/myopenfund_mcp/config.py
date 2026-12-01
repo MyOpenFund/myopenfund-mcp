@@ -7,6 +7,7 @@ the server at start with the variable named — never a silent fallback.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import math
 import os
 import re
@@ -26,6 +27,9 @@ Q4_RULES = ("ytd9", "sum_of_quarters")
 RAG_DATE_FILTER_MODES = ("auto", "interval", "legacy")
 COMPANIES_SOURCES = ("auto", "store", "sec")  # MOF_COMPANIES_SOURCE: auto = the store when configured, else SEC
 CACHE_MODES = ("on", "off")  # MOF_CACHE
+# MOF_MARKET_SOURCE: where market_prices reads (MCP chantier 3 Q9): auto = the store when it holds the rows,
+# else a live fetch with the caller's own key | store | live
+MARKET_SOURCES = ("auto", "store", "live")
 # rag-engine's ONNX execution providers (OnnxEmbedder `provider`); written out, like the modes above.
 ONNX_PROVIDERS = ("cpu", "coreml")
 #: Largest MOF_SEC_MAX_RPS: SEC's fair-access limit is 10 requests per second.
@@ -166,6 +170,42 @@ def _check_rag_host(host: str) -> None:
     if _HOST.fullmatch(host) is None:
         raise ConfigError(f"{name} must be a host name or an address, without scheme, port or path "
                           "(the port is MOF_RAG_QDRANT_PORT, TLS is MOF_RAG_QDRANT_HTTPS)")
+
+
+_SOURCE_CODE = re.compile(r"[a-z][a-z0-9_]{0,62}")  # open-data-store's source-code rule, written out
+#: Settings of an earlier draft (per-client source filtering), removed: one owner per install, every row of the store is
+#: readable, and the store's `sources` dataset describes each source's licence without enforcing it. A value
+#: left in an old deployment's environment is ignored with one start-up warning naming the variables.
+REMOVED_MARKET_VARIABLES = ("MOF_MARKET_RESTRICTED_ALLOW", "MOF_MARKET_NO_RESTRICTED_CLIENTS",
+                            "MOF_MARKET_TOOL_ONLY_SOURCES")
+
+
+def _warn_removed(env: Mapping[str, str]) -> None:
+    """One WARNING naming the removed variables that are set (never their values)."""
+    found = [name for name in REMOVED_MARKET_VARIABLES if _get(env, name) is not None]
+    if found:
+        logging.getLogger("myopenfund_mcp.config").warning(
+            "ignored: %s no longer exist (one owner per install: every stored row is readable, licences are "
+            "described in the store's sources dataset, never enforced); remove them from the configuration",
+            ", ".join(found))
+
+
+def _source_codes(env: Mapping[str, str], name: str) -> tuple[str, ...]:
+    """A list of source codes: comma-separated, without duplicates, in order; unset = empty. Only the code
+    format is checked here: whether a code names a source of the store is answered at call time, against the
+    store's declarations (market-data's ``describe_sources``), never at start-up. Errors name the entry by
+    position."""
+    raw = _get(env, name)
+    if raw is None:
+        return ()
+    codes = [item.strip() for item in raw.split(",") if item.strip()]
+    if not codes:
+        raise ConfigError(f"{name} is set but holds no source code (an empty value keeps the default: none)")
+    for position, code in enumerate(codes, start=1):
+        if not _SOURCE_CODE.fullmatch(code):
+            raise ConfigError(f"{name} entry {position}: a source code is 1-63 characters of a-z 0-9 _, "
+                              "starting with a letter")
+    return tuple(dict.fromkeys(codes))
 
 
 @dataclass(frozen=True)
@@ -326,6 +366,18 @@ class Settings:
     skills_enabled: bool = True  # MOF_SKILLS_ENABLED: serve the packaged skills (skill:// resources)
     chunk_max_tokens: int = 480  # MOF_CHUNK_MAX_TOKENS: largest passage, in tokens
     chunk_overlap_tokens: int = 32  # MOF_CHUNK_OVERLAP_TOKENS: tokens shared by neighbouring passages
+    market_source: str = "auto"  # MOF_MARKET_SOURCE: auto | store | live
+    market_max_instruments: int = 10  # MOF_MARKET_MAX_INSTRUMENTS: instruments per market_prices call
+    market_max_rows: int = 5000  # MOF_MARKET_MAX_ROWS: rows per market_prices result (refused above, never cut)
+    market_live_timeout_s: int = 60  # MOF_MARKET_LIVE_TIMEOUT_S: time budget of a live market-data fetch
+    # MOF_MARKET_LIVE_CONCURRENCY: live fetches running at once (an abandoned one keeps its slot until it ends);
+    # one more is answered [market_busy], never queued
+    market_live_concurrency: int = 1
+    # MOF_MARKET_PRECEDENCE: source codes in order, the first with a price wins a session (market_prices, store
+    # reads); the sources it leaves out follow in market-data's own order. Empty (default): that order alone
+    # (file sources, then the adapters of MOF_MARKET_ADAPTERS, then the rest). Checked against the store's
+    # declarations at call time ([unknown_source]).
+    market_precedence: tuple[str, ...] = ()
 
     def cache_path(self) -> str:
         """The cache folder: MOF_CACHE_DIR, or the platform default (ConfigError when there is none)."""
@@ -337,6 +389,7 @@ class Settings:
         transport = _get(env, "MOF_MCP_TRANSPORT") or "stdio"
         if transport not in ("stdio", "http"):
             raise ConfigError(f"MOF_MCP_TRANSPORT must be 'stdio' or 'http', got {transport!r}")
+        _warn_removed(env)
         settings = cls(
             transport=transport,
             host=_get(env, "MOF_MCP_HOST") or "127.0.0.1",
@@ -418,7 +471,19 @@ class Settings:
             filings_default_forms=_forms(_get(env, "MOF_FILINGS_DEFAULT_FORMS") or "10-K"),
             chunk_max_tokens=_int(env, "MOF_CHUNK_MAX_TOKENS", 480, minimum=16, maximum=8192),
             chunk_overlap_tokens=_int(env, "MOF_CHUNK_OVERLAP_TOKENS", 32, minimum=0, maximum=2048),
+            market_source=_get(env, "MOF_MARKET_SOURCE") or "auto",
+            market_max_instruments=_int(env, "MOF_MARKET_MAX_INSTRUMENTS", 10, maximum=100),
+            market_max_rows=_int(env, "MOF_MARKET_MAX_ROWS", 5000, maximum=1_000_000),
+            market_live_timeout_s=_int(env, "MOF_MARKET_LIVE_TIMEOUT_S", 60, maximum=3600),
+            market_live_concurrency=_int(env, "MOF_MARKET_LIVE_CONCURRENCY", 1, maximum=16),
+            market_precedence=_source_codes(env, "MOF_MARKET_PRECEDENCE"),
         )
+        if settings.market_source not in MARKET_SOURCES:
+            raise ConfigError(f"MOF_MARKET_SOURCE must be one of {', '.join(MARKET_SOURCES)}, "
+                              f"got {settings.market_source!r}")
+        if settings.market_source == "store" and not settings.companies_catalog:
+            raise ConfigError("MOF_MARKET_SOURCE=store requires MOF_COMPANIES_CATALOG "
+                              "(and MOF_COMPANIES_DATA_ROOT): market prices are read from the same store")
         if settings.companies_source not in COMPANIES_SOURCES:
             raise ConfigError(f"MOF_COMPANIES_SOURCE must be one of {', '.join(COMPANIES_SOURCES)}, "
                               f"got {settings.companies_source!r}")

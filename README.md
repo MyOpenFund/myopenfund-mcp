@@ -89,10 +89,16 @@ nothing listens on the network.
 The assistant resolves the companies (`companies_resolve`), reads their capital expenditure and debt
 (`companies_fundamentals`, `companies_facts`), gets the date each annual report became public
 (`companies_filings`, the `accepted_utc` of each 10-K is the event date), and quotes the reports
-(`companies_fetch_filings`, then `companies_search_filings` and `companies_read_filing`). Share prices are
-not in this server: they come from the market-data toolset, which is not part of this server yet, so the
-"how did the shares perform" part needs another source of prices; the event dates are what this server
-gives it.
+(`companies_fetch_filings`, then `companies_search_filings` and `companies_read_filing`). For "how the
+shares performed", `market_prices` gives their daily prices or a total-return index around each event date,
+fetched live with your own key (step 4 below).
+
+**4. Share prices (optional).** Add the `market` extra and your own free Tiingo key (from tiingo.com: the
+free plan has a deep daily history, 50 requests an hour and 1,000 a day). In the `mcpServers` block above,
+`--from` becomes `myopenfund-mcp[companies,filings,market] @ git+https://github.com/MyOpenFund/myopenfund-mcp`
+and `env` gains `"TIINGO_API_KEY": "<your key>"`. The key stays in the server's process: it is never a tool
+argument, never logged and never shown. What you may do with the prices is the provider's licence: see
+[Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices).
 
 ### What is fetched, and where it is kept
 
@@ -197,11 +203,13 @@ python -m venv .venv
 
 The extras pick the toolsets: `[vault]` (documents and pipeline health), `[companies]` (company data:
 `pip install "myopenfund-mcp[companies]"`), `[rag]` (passage search: `pip install "myopenfund-mcp[rag]"`)
-and `[filings]` (the filing-text tools over a local index, with `[companies]`:
-`pip install "myopenfund-mcp[companies,filings]"`), combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`. The PyPI distribution is `myopenfund-mcp`; the
+`[filings]` (the filing-text tools over a local index, with `[companies]`:
+`pip install "myopenfund-mcp[companies,filings]"`) and `[market]` (share prices: `market_prices`),
+combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`. The PyPI distribution is `myopenfund-mcp`; the
 command (`myopenfund-mcp`), the import name (`myopenfund_mcp`) and the repository name are unchanged. The
 MyOpenFund packages it builds on (`myopenfund-vault-query`, `myopenfund-open-data-store`,
-`myopenfund-company-corpus`, `myopenfund-rag-engine`) are installed from PyPI by the extras.
+`myopenfund-company-corpus`, `myopenfund-rag-engine`, `myopenfund-market-data`) are installed from PyPI by
+the extras.
 
 **Migration.** If this environment installed the packages under their former names (from a clone or a git
 URL), run `pip uninstall -y vault-query open-data-store company-corpus rag-engine` before installing
@@ -304,7 +312,7 @@ the ones the CI tested:
   (`python:3.13.<patch>-slim-<debian>@sha256:...`); the variant without a built image in
   `compose.example.yaml` uses the same value. The image's Python and pip come with it.
 - **PyPI runtime dependencies**: [`constraints.txt`](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/constraints.txt), the exact version of every
-  dependency of `[vault,companies,rag,filings]` on that image (fastmcp and everything below it), passed with
+  dependency of `[vault,companies,rag,filings,market]` on that image (fastmcp and everything below it), passed with
   `-c`.
 - **Build backend**: this package is built from source at every install of the image, in an isolated
   build environment that `-c` does not reach; [`build-constraints.txt`](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/build-constraints.txt) pins its
@@ -312,7 +320,7 @@ the ones the CI tested:
   install), passed with `--build-constraint`. The `locked` job runs `scripts/check_constraints.py --build`,
   which fails when a build requirement is not pinned in the file at a version its specifier allows.
 - **The MyOpenFund packages** (`myopenfund-vault-query`, `myopenfund-open-data-store`,
-  `myopenfund-company-corpus`, `myopenfund-rag-engine`): ordinary PyPI dependencies, capped in
+  `myopenfund-company-corpus`, `myopenfund-rag-engine`, `myopenfund-market-data`): ordinary PyPI dependencies, capped in
   `pyproject.toml` below their next breaking release (`>=0.m.n,<0.(m+1)`, e.g.
   `myopenfund-rag-engine>=0.2.1,<0.3`) and pinned to one exact version in
   `constraints.txt`.
@@ -927,6 +935,13 @@ them `0700` for its own uid). Configuration:
 - **CSV.** `datasets_export_csv` takes the same arguments as `datasets_read_asof`; decimals are written
   exactly (a column's decimals share the widest scale, so `1.5` can appear as `1.500000`). With no rows, the
   header alone if `columns` is given, else an empty string.
+- **Sources.** The `sources` dataset holds the store's declaration of each source code: its `licence`,
+  `terms_url`, `attribution`, the flags `redistribution`, `public_display` and `ml_training` (null: not
+  stated) and its `origin` (`adapter`, `file`: a history you imported, such as your broker's export, or
+  `operator`). Read it like any dataset (`datasets_read_asof` with `dataset` `sources`). One owner per
+  install: every row of every dataset is served, whatever its source; the declarations describe the
+  licences, they never filter. Respecting them is the owner's call (who the deployment serves, what is
+  shared).
 - **Time budget, and a store read over SMB.** One call, all its store reads together, gets
   `MOF_COMPANIES_QUERY_TIMEOUT_S` seconds (default 20) and then answers `[timeout]`. The default is sized
   for your store host, where the server runs next to the store and reads `lake/` from local disk. Read over SMB
@@ -934,6 +949,83 @@ them `0700` for its own uid). Configuration:
   warm, so the default fails cold calls. A deployment that reads the store over SMB (or another network
   share) should raise `MOF_COMPANIES_QUERY_TIMEOUT_S`, e.g. to 90; the client's own tool-call timeout must
   then be longer than that too.
+
+### Market prices
+
+`market_prices` (namespace `market`) is mounted whenever the `[market]` extra is installed, with no setting
+needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` and
+`myopenfund-open-data-store` 0.4, from PyPI). Without the extra the server starts without the tool
+(`server_info` reports `"market": "not installed"`), unless `MOF_MARKET_SOURCE` asks for `store` or `live`,
+which refuses to start. Reading the store (mode `store`, or `auto` with a store) also needs the `[companies]`
+extra and `MOF_COMPANIES_CATALOG`: the market datasets live in the same store as the datasets tools. The
+tool calls market-data's Python API (`market_data.api.prices`), the same code path as a notebook: nothing is
+computed here.
+
+| Tool | What it does |
+|---|---|
+| `market_prices` | Daily prices of up to `MOF_MARKET_MAX_INSTRUMENTS` instruments from `start` to `end` (ISO dates, inclusive), `adjust` `raw` (close, volume, currency) or `total_return` (an index based 1.0 on the first session of the range with a price). `instruments`: tickers, live or from the store; FIGIs, CIKs and `mof:` instrument ids resolve through the store only (a live source takes tickers: a CIK, a `mof:` id or a `source:symbol` is never sent to it, `[market_unknown_instrument]`; a FIGI goes as typed and the provider answers). `source`: one source code to read alone (`tiingo`, `massive`, one of your own file sources, ...: the `sources` dataset lists them); live fetches take `tiingo` (default) or `massive`. `mode`: `auto`, `store` or `live` (omitted = `MOF_MARKET_SOURCE`). |
+
+- **One owner per install.** Every row of the store is served to every caller of the deployment, whatever
+  its source: the store's `sources` dataset describes each source's licence (see the datasets tools above)
+  and never gates. What may be shared, and with whom, is the owner's call: a deployment that serves other
+  people with a provider's data, or with the prices its own key fetches live, answers to that provider's
+  terms.
+- **Where each input is read.** `store` reads the store only (the same store as the datasets tools,
+  `MOF_COMPANIES_CATALOG`), never a live source; `live` fetches only and never reads the store; `auto` reads
+  the store when it holds the input over the range (at least one row), else fetches live, with a `reason`:
+  `no_store`, `not_in_store`, `store_no_data` or `store_unavailable`. Every row carries `source` (`store` or
+  `live`), `reason` when `auto` went live, and `source_code` (the provider of that price); `inputs` says
+  where each input was read. The store is read in one call for all the inputs (one more for a total return,
+  to name each session's provider).
+- **Your own sources.** A history you imported into the store with market-data (a broker export, declared
+  in `sources` with origin `file`) is read like any provider: its rows carry its `source_code`, keyed by
+  `instrument_id`, and `source` reads it alone.
+- **Several sources on one instrument.** The first source with a price wins each session, in market-data's
+  order: the codes of `MOF_MARKET_PRECEDENCE` first, then the file sources (alphabetically), then the
+  adapters in the order of market-data's `MOF_MARKET_ADAPTERS` (read from the server's environment), then
+  the rest. So one series can span your own history, then the
+  daily provider continuing it; each row names its `source_code`. Two file sources on one instrument that
+  `MOF_MARKET_PRECEDENCE` leaves unordered are `[ambiguous_source]`, never a silent pick: list them in the
+  setting (or pass `source`). A code of `source` or of `MOF_MARKET_PRECEDENCE` that the store neither
+  declares nor holds is `[unknown_source]`, checked at each call against the store's declarations as they
+  stand (the server starts whatever the setting says). Both refuse the call in `auto` too: no fallback to a
+  live fetch. They come from the store read, so they answer only calls that reach the store: in `auto`, an
+  input the store does not name goes live without the precedence being checked. Two series of one source that disagree on a session are `[invalid_argument]`: pass `source`.
+- **No labels in stored rows.** Stored rows carry `instrument_id` only: never a ticker, a provider symbol or
+  a label of your own history. Live rows also carry `input` (your own words). A live source is sent your
+  inputs as typed: do not type a private label in a live call (`auto` reads the store first, so a name the
+  store resolves stays there). Inputs that only the store resolves by their form (a `mof:` id, a
+  `source:symbol`, a CIK) are never sent: `[market_unknown_instrument]`.
+- **Keys.** A live fetch reads the key from the server's environment (`TIINGO_API_KEY`, `MASSIVE_API_KEY`):
+  over stdio it is your own process, so your own key. A key is never a tool argument and never echoed:
+  `[market_key_missing]` names the variable to set.
+- **Quota files.** The live adapters remember the requests they sent (Tiingo's hourly, daily and monthly
+  budgets, Massive's spacing) in small files under `MOF_MARKET_STATE_DIR` (market-data's variable; `off`
+  keeps none), else the user cache folder (`~/.cache/myopenfund/market-data` on Linux). Keep that folder between runs so
+  the budgets hold across restarts; a container needs it on a volume.
+- **Bounds.** More than `MOF_MARKET_MAX_INSTRUMENTS` instruments is `[too_many_instruments]`; more than
+  `MOF_MARKET_MAX_ROWS` rows, or a result above `MOF_MCP_MAX_RESULT_CHARS`, is `[result_too_large]`: refused,
+  never cut. Store reads get `MOF_COMPANIES_QUERY_TIMEOUT_S`, live fetches `MOF_MARKET_LIVE_TIMEOUT_S`.
+- **Live fetches spend the key's quota, and never wait past the call's budget.** At most
+  `MOF_MARKET_LIVE_CONCURRENCY` (default 1) run at once; one more is answered `[market_busy]` at once, never
+  queued. When the provider's budget asks the fetch to wait longer than the time left of
+  `MOF_MARKET_LIVE_TIMEOUT_S` (Tiingo's free plan allows 50 requests in any hour: the 51st waits until the
+  oldest is an hour old; a `Retry-After`), the call answers `[limit_exceeded]` at once with the wait in
+  seconds, without sending the request: ask again after it. Tiingo's daily (1,000 requests) and monthly (500 distinct symbols) caps
+  are `[limit_exceeded]` too. A fetch that runs past `MOF_MARKET_LIVE_TIMEOUT_S` all the same (a slow answer)
+  answers `[timeout]`, but its worker thread cannot be stopped: it may go on and finish its fetch (the quota
+  is spent, the rows are dropped), and it keeps its slot until it ends, so calls meanwhile are
+  `[market_busy]`.
+- **Massive's free plan** allows 5 requests a minute and about two years of history: a start before its
+  window is `[invalid_argument]` before any request (use `tiingo` for older prices), and a request outside
+  the plan (HTTP 403) is `[limit_exceeded]`. A raw fetch is about one request per instrument, and a total
+  return through Massive pages through every dividend and split of the range. With the defaults
+  (`MOF_MARKET_MAX_INSTRUMENTS=10`, `MOF_MARKET_LIVE_TIMEOUT_S=60`), ten Massive instruments do not fit the
+  budget (the sixth request would wait past it: `[limit_exceeded]`): ask for at most about 5 per call, or
+  raise `MOF_MARKET_LIVE_TIMEOUT_S` (and the client's own tool-call timeout).
+- **Removed settings.** `MOF_MARKET_RESTRICTED_ALLOW`, `MOF_MARKET_NO_RESTRICTED_CLIENTS` and
+  `MOF_MARKET_TOOL_ONLY_SOURCES` (an earlier draft's per-client gate) no longer exist: a value left in a
+  deployment's environment is ignored, with one warning at start naming it.
 
 ## Skills
 
@@ -989,12 +1081,12 @@ branch on the code and show the message.
 |---|---|---|
 | `invalid_argument` | A bad argument: `limit` outside `[1, MOF_MCP_MAX_ROWS]`, a cursor this server did not issue, `date_from` after `date_to`, a `doc_type` filter or grouping without `corpus` (the message lists each corpus's codes: ask the user which corpus, or infer it), a value the vault database refuses (a `since` offset beyond ±15:59, a NUL character in a text argument); for companies and datasets, `period_from` after `period_to`, a filter value of the wrong type for its column, `'all'` combined with other metrics; for `rag_search`, a blank query, a string where a JSON array is expected, an empty array, a date not written `YYYY-MM-DD`, an `include_undated` that is not a JSON `true` or `false`, a filter value the collection does not hold (the message lists the valid ones). | Fix the argument; pass `next_cursor` unchanged. |
 | `not_found` | No document with that `doc_id` (in that `corpus`, when one is given: omit `corpus` to look in every corpus). For `companies_read_filing`: no stored chunk with that `chunk_id`, or no such `section` in the document (the message lists its sections). | Find ids with `vault_search_documents`; for a filing, take `doc_id` and `chunk_id` from `companies_search_filings`. |
-| `timeout` | The vault query, the company store read or the SEC requests exceeded the call's time budget (`MOF_MCP_QUERY_TIMEOUT_S` / `MOF_COMPANIES_QUERY_TIMEOUT_S`, plus `MOF_SEC_CALL_BUDGET_S` when SEC is read). A `companies_fetch_filings` timeout says whether the documents may already be queued. | Narrow the filters; for SEC, call again (the cache keeps what was read). |
+| `timeout` | The vault query, the company store read or the SEC requests exceeded the call's time budget (`MOF_MCP_QUERY_TIMEOUT_S` / `MOF_COMPANIES_QUERY_TIMEOUT_S`, plus `MOF_SEC_CALL_BUDGET_S` when SEC is read); for `market_prices`, the store read (`MOF_COMPANIES_QUERY_TIMEOUT_S`) or a live fetch that answered too slowly (`MOF_MARKET_LIVE_TIMEOUT_S`: the fetch may still finish and spend its quota). A `companies_fetch_filings` timeout says whether the documents may already be queued. | Narrow the filters; for SEC, call again (the cache keeps what was read). |
 | `schema_outdated` | The vault database lacks a column or table the pinned vault-query reads: the vault is older than this server (see Minimum vault schema under [Tools](https://github.com/MyOpenFund/myopenfund-mcp#tools)). | Deploy the vault (and run its ingestion) first; check the deployment. |
-| `backend_unavailable` | The vault database or the company data store is unreachable (or refused the query); on a company read from SEC, an SEC answer that cannot be read (the message then names SEC, not the store); for the filings tools, an unexpected failure of the local index. | Retry later; check the deployment. |
+| `backend_unavailable` | The vault database or the company data store is unreachable (or refused the query); on a company read from SEC, an SEC answer that cannot be read (the message then names SEC, not the store); for the filings tools, an unexpected failure of the local index; for `market_prices`, the store in `store` mode, or the live source failed (the log names the class only). | Retry later; check the deployment. |
 | `rag_unavailable` | `rag_search` cannot answer. The message starts with a reason: `qdrant_unreachable` (connection refused, or no answer within `MOF_RAG_QDRANT_TIMEOUT`; also the answer given at once while a failed collection check is remembered), `qdrant_auth` (API key refused), `qdrant_error` (another error from Qdrant), `collection_missing`, `collection_mismatch` (vector size or distance), `model_unavailable`, `model_integrity`, `search_refused` (Qdrant refused this one search, most often a filter on a field without a payload index: the other searches are served), `timeout` (the call's own budget, `MOF_RAG_CALL_TIMEOUT_S`, ended while its search was running), `busy` (it ended before one of the `MOF_RAG_MAX_CONCURRENCY` slots was free), `internal_error` (the search failed with an error the server does not expect; the log names its class). It never holds the host, the key, Qdrant's response or the engine's own error text. | Retry later for `qdrant_unreachable`, `qdrant_error`, `timeout` and `busy`; for `internal_error`, retry and report it if it lasts; for `search_refused`, retry with fewer filters (without the date bounds first); the others need the deployment fixed. |
-| `limit_exceeded` | `rag_search` was asked for more passages than `MOF_RAG_MAX_LIMIT`; `companies_search_filings` for more than `MOF_FILINGS_SEARCH_MAX_LIMIT`; `companies_fetch_filings` matched more filings than `MOF_FILINGS_MAX_DOCS`. | Ask for at most the maximum the message names; narrow `forms` or the period, or fetch fewer companies at once. |
-| `result_too_large` | The result exceeds `MOF_MCP_MAX_RESULT_CHARS`. Results are refused, never silently cut. | Ask for a smaller `limit` (`rag_search` names the largest that fits). |
+| `limit_exceeded` | `rag_search` was asked for more passages than `MOF_RAG_MAX_LIMIT`; `companies_search_filings` for more than `MOF_FILINGS_SEARCH_MAX_LIMIT`; `companies_fetch_filings` matched more filings than `MOF_FILINGS_MAX_DOCS`. For `market_prices`, the live source's budget: a wait longer than the time left of `MOF_MARKET_LIVE_TIMEOUT_S` (the message gives it in seconds), Tiingo's daily or monthly cap, or a Massive request outside its plan (HTTP 403). | Ask for at most the maximum the message names; narrow `forms` or the period, or fetch fewer companies at once; for market prices, ask again after the wait, or for fewer instruments. |
+| `result_too_large` | The result exceeds `MOF_MCP_MAX_RESULT_CHARS` (for `market_prices`, also `MOF_MARKET_MAX_ROWS` rows). Results are refused, never silently cut. | Ask for a smaller `limit` (`rag_search` names the largest that fits). |
 | `ambiguous_company` | A company reference matches several companies. | Pick a candidate from the message and pass its CIK. |
 | `unknown_company` | No company matches the reference. | Use `companies_resolve`. |
 | `unknown_concept` | A concept key is not in the catalogue. | The message lists valid keys. |
@@ -1010,6 +1102,14 @@ branch on the code and show the message.
 | `not_fetched` | `companies_search_filings` or `companies_read_filing` on filings never fetched (for these companies, forms or period). | Call `companies_fetch_filings` first. |
 | `index_not_ready` | Nothing is searchable yet among the fetched filings in scope; the message gives the progress and says whether indexing is in progress. | Call again in a minute; if nothing is in progress (partial or failed documents), call `companies_fetch_filings` again. |
 | `index_unavailable` | The local filings index cannot be used: another process holds its folder (two MCP servers, or a server and `warm`, on one `MOF_CACHE_DIR`), or the server is shutting down. | Stop the other process, or give each its own `MOF_CACHE_DIR`. |
+| `too_many_instruments` | More instruments than `MOF_MARKET_MAX_INSTRUMENTS` in `market_prices`. | Split the request. |
+| `market_key_missing` | A live fetch has no key for its source in the server's environment, or the source refused it. The message names the variable (`TIINGO_API_KEY`, `MASSIVE_API_KEY`), never a value. | Set the variable (your own key) and restart. |
+| `unknown_source` | `market_prices`: a `source`, or a code of `MOF_MARKET_PRECEDENCE`, that the store neither declares (its `sources` dataset) nor holds a series of for the requested instruments. | Pass a code the `sources` dataset lists; fix `MOF_MARKET_PRECEDENCE`. |
+| `ambiguous_source` | `market_prices`: two file sources hold series of one requested instrument and `MOF_MARKET_PRECEDENCE` orders neither. | Order them in `MOF_MARKET_PRECEDENCE`, or pass `source` to read one. |
+| `market_unknown_instrument` | Nothing in the store names the input, the live source knows no such symbol, or an input only the store resolves by its form (a CIK, a `mof:` id, a `source:symbol`) was to go live. Inputs are listed as you wrote them. | Pass a ticker; check the symbol. |
+| `market_ambiguous_instrument` | An input names several instruments in the store. | Pass a FIGI or an instrument id. |
+| `market_busy` | `MOF_MARKET_LIVE_CONCURRENCY` live fetches are already running (an abandoned, timed-out one included until it ends). Answered at once, never queued. | Retry in a moment. |
+| `market_no_data` | No price in the range: from the `source=` asked for, or from the live source. | Widen the range or try another source. |
 
 Arguments that do not match a tool's input schema (wrong type, string too long, e.g. an over-long company
 id) are rejected by the MCP framework before a tool runs, without a `[code]`. An unexpected internal failure reaches the client as a generic error
@@ -1143,6 +1243,12 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_FILINGS_DEFAULT_FORMS` | `10-K` | Comma-separated form types fetched when the caller names none. |
 | `MOF_CHUNK_MAX_TOKENS` | `480` | Largest passage of the local filings index, in tokens (16-8192). |
 | `MOF_CHUNK_OVERLAP_TOKENS` | `32` | Tokens shared by neighbouring passages (0-2048, below `MOF_CHUNK_MAX_TOKENS`). |
+| `MOF_MARKET_SOURCE` | `auto` | Where `market_prices` reads when a call gives no `mode`: `auto` (the store when it holds the rows, else a live fetch), `store` (needs `MOF_COMPANIES_CATALOG` and the `[companies]` extra) or `live`. `store` or `live` without the `[market]` extra refuses to start. |
+| `MOF_MARKET_PRECEDENCE` | unset | Source codes (comma-separated) in the order `market_prices` takes a session's price from the store when several sources have one: the first with a row wins per instrument and session, so one series spans your own history, then a daily provider. Sources it leaves out follow in market-data's order (file sources, then the adapters in the order of market-data's `MOF_MARKET_ADAPTERS`, read from the server's environment, then the rest); unset, that order alone. Two file sources on one instrument that it leaves unordered are `[ambiguous_source]`. Only the code format is checked at start; a code the store neither declares nor holds is `[unknown_source]` at call time. `source=` in a call still reads one source only. |
+| `MOF_MARKET_LIVE_CONCURRENCY` | `1` | Live market-data fetches running at once (1-16); one more is `[market_busy]`, never queued. A timed-out fetch keeps its slot until its thread ends. |
+| `MOF_MARKET_MAX_INSTRUMENTS` | `10` | Instruments per `market_prices` call (1-100); more is refused. |
+| `MOF_MARKET_MAX_ROWS` | `5000` | Rows per `market_prices` result (1-1000000); more is refused, never cut (`MOF_MCP_MAX_RESULT_CHARS` applies too). |
+| `MOF_MARKET_LIVE_TIMEOUT_S` | `60` | Time budget of one live market-data fetch, in seconds (1-3600); then `[timeout]`. A wait the provider's budget asks for beyond the time left is `[limit_exceeded]` at once, never slept. |
 
 Read by `compose.example.yaml` only, not by the server: `MOF_MCP_BIND_ADDR` (host address the port is
 published on, default `127.0.0.1`), `MOF_MCP_BIND_PORT` (default `8000`), `MOF_VAULT_DOCKER_NETWORK` (the
@@ -1170,7 +1276,7 @@ schema, to help models call them correctly.
 
 ```bash
 python -m venv .venv
-.venv/bin/pip install -e ".[vault,companies,rag,filings,dev]"
+.venv/bin/pip install -e ".[vault,companies,rag,filings,market,dev]"
 .venv/bin/ruff check .
 .venv/bin/python -m pytest -q
 ```

@@ -1,0 +1,705 @@
+"""The `market_prices` tool: one code path (market-data's `prices`). One owner per install: every stored row
+is readable by every client, whatever its source's licence (described in the store's `sources`, never
+enforced); the user's own file sources are served like any other. Synthetic store and fake live source:
+tests/market_fixture.py.
+"""
+import json
+import sys
+import threading
+import time
+
+import anyio
+import anyio.lowlevel
+import httpx
+import pytest
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
+from http_server import free_port, serve
+
+pytest.importorskip("market_data", reason="the [market] extra is not installed")
+
+from market_fixture import (
+    CIK1,
+    DAYS,
+    END,
+    FIGI1,
+    I1,
+    I2,
+    KEY,
+    MASSIVE_CLOSES,
+    NOW,
+    OTHER_FILE_CLOSES,
+    OTHER_FILE_SOURCE,
+    START,
+    USER_LABEL,
+    USER_SOURCE,
+    USER_TOKEN,
+    fake_tiingo,
+    seed_market,
+)
+
+from myopenfund_mcp.auth import hash_token
+from myopenfund_mcp.companies.store import CompaniesStore
+from myopenfund_mcp.config import ConfigError, Settings
+from myopenfund_mcp.server import build_server
+
+pytestmark = pytest.mark.anyio
+
+RANGE = {"start": START.isoformat(), "end": END.isoformat()}
+NOTEBOOK_TOKEN = "t-notebook-" + "n" * 40
+AGENTS_TOKEN = "t-agents-" + "a" * 40
+RAW_STORE_KEYS = {"instrument_id", "session_date", "close", "volume", "currency", "source_code", "source"}
+
+
+@pytest.fixture(autouse=True)
+def _no_keys(monkeypatch, tmp_path):
+    # Never a real key or quota file from the developer's environment.
+    monkeypatch.setenv("MOF_MARKET_STATE_DIR", str(tmp_path / "quota"))  # market-data's quota files
+    for var in ("TIINGO_API_KEY", "MASSIVE_API_KEY", "MOF_MARKET_ADAPTERS"):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture
+def market_store(tmp_path):
+    cfg = seed_market(tmp_path)
+    store = CompaniesStore(str(cfg.data_root), cfg.catalog)
+    yield store
+    store.close()
+
+
+def _factory(requests: list | None = None):
+    def make(code: str, budget=None):
+        assert code == "tiingo", code
+        return fake_tiingo(requests)
+    return make
+
+
+def _client(settings=None, *, store=None, requests=None, adapter=True):
+    return Client(build_server(settings or Settings(), companies_store=store,
+                               market_adapter=_factory(requests) if adapter else None))
+
+
+async def _call(client, **args):
+    return (await client.call_tool("market_prices", {**RANGE, **args})).data
+
+
+# --- listing ----------------------------------------------------------------------------------------
+async def test_tool_is_listed_without_a_key_argument():
+    async with _client() as c:
+        tools = {t.name: t for t in await c.list_tools()}
+        info = (await c.call_tool("server_info", {})).data
+    tool = tools["market_prices"]
+    assert tool.annotations.read_only_hint is True
+    assert set(tool.input_schema["properties"]) == {"instruments", "start", "end", "source", "adjust", "mode"}
+    assert info["toolsets"]["market"] == "enabled"
+
+
+async def test_without_the_market_extra_the_server_starts_without_the_tool(monkeypatch):
+    monkeypatch.delitem(sys.modules, "myopenfund_mcp.market.tools", raising=False)
+    monkeypatch.setitem(sys.modules, "market_data", None)  # import market_data -> ModuleNotFoundError
+    monkeypatch.setitem(sys.modules, "market_data.api", None)
+    async with Client(build_server(Settings())) as c:
+        names = {t.name for t in await c.list_tools()}
+        info = (await c.call_tool("server_info", {})).data
+    assert "market_prices" not in names
+    assert info["toolsets"]["market"] == "not installed"
+
+    # A mode asked for explicitly without the extra is a deployment mistake: refuse to start.
+    with pytest.raises(ConfigError, match=r"MOF_MARKET_SOURCE is set to live but the \[market\] extra"):
+        build_server(Settings(market_source="live"))
+
+
+# --- live fetches over stdio: the caller's own key, no gate -----------------------------------------
+async def test_live_fetch_uses_caller_key_no_gate():
+    requests: list = []
+    async with _client(requests=requests) as c:
+        out = await _call(c, instruments=["AAA", "BBB"])
+        live = await _call(c, instruments=["AAA"], mode="live")
+    assert len(requests) == 3  # the caller's own key: every request is sent
+    assert all(r.headers["Authorization"] == f"Token {KEY}" for r in requests)
+    assert out["returned"] == 10 and out["mode"] == "auto"
+    assert {(r["source"], r["reason"], r["source_code"]) for r in out["rows"]} == {("live", "no_store", "tiingo")}
+    assert {r["input"] for r in out["rows"]} == {"AAA", "BBB"}
+    assert out["inputs"] == [{"input": "AAA", "source": "live", "reason": "no_store"},
+                             {"input": "BBB", "source": "live", "reason": "no_store"}]
+    assert all("reason" not in r and r["source"] == "live" for r in live["rows"])  # mode live: no fallback
+
+
+async def test_live_key_comes_from_the_environment_and_is_never_echoed(monkeypatch):
+    async with _client(adapter=False) as c:
+        with pytest.raises(ToolError, match=r"^\[market_key_missing\].*TIINGO_API_KEY"):
+            await _call(c, instruments=["AAA"], mode="live")
+        with pytest.raises(ToolError, match=r"^\[market_key_missing\].*MASSIVE_API_KEY"):
+            await _call(c, instruments=["AAA"], mode="live", source="massive")
+
+
+async def test_live_unknown_symbol_and_cik_are_unknown_instruments():
+    async with _client() as c:
+        with pytest.raises(ToolError, match=r"^\[market_unknown_instrument\].*ZZZ"):
+            await _call(c, instruments=["AAA", "ZZZ"], mode="live")
+        with pytest.raises(ToolError, match=r"^\[market_unknown_instrument\].*CIK"):
+            await _call(c, instruments=[CIK1], mode="live")
+
+
+async def test_live_total_return_rows_carry_their_provider():
+    async with _client() as c:
+        out = await _call(c, instruments=["AAA"], mode="live", adjust="total_return")
+    assert out["returned"] == 5 and out["rows"][0]["tr_index"] == 1.0
+    assert {r["source_code"] for r in out["rows"]} == {"tiingo"}
+
+
+# --- stored rows: every row of the owner's store is readable ---------------------------------------
+async def test_stdio_reads_every_stored_row(market_store):
+    async with _client(store=market_store) as c:
+        stored = await _call(c, instruments=["AAA"], mode="store")
+        one = await _call(c, instruments=["AAA"], mode="store", source="tiingo")
+        auto = await _call(c, instruments=["AAA", "BBB"])
+    assert stored["returned"] == 5 and stored["inputs"] == [{"input": "AAA", "source": "store"}]
+    assert {(r["instrument_id"], r["source"], r["source_code"]) for r in stored["rows"]} == {(I1, "store", "tiingo")}
+    assert one["rows"] == stored["rows"]
+    # auto: AAA from the store, BBB (nothing in the store names it) live
+    assert auto["inputs"] == [{"input": "AAA", "source": "store"},
+                              {"input": "BBB", "source": "live", "reason": "not_in_store"}]
+    assert {r["close"] for r in auto["rows"] if r["source"] == "store"} == {100.0, 101.0, 102.0, 103.0, 104.0}
+
+
+async def test_market_prices_serves_a_user_source(market_store):
+    """The user's own file source (``my_broker``, declared in the store with origin file) is served like any
+    other source, keyed by instrument_id: its label and token stay out of the rows."""
+    async with _client(store=market_store) as c:
+        out = await _call(c, instruments=[USER_LABEL], mode="store")
+        one = await _call(c, instruments=[USER_LABEL], mode="store", source=USER_SOURCE)
+        auto = await _call(c, instruments=[USER_LABEL])
+    assert out["returned"] == 5 and {r["instrument_id"] for r in out["rows"]} == {I2}
+    assert {r["source_code"] for r in out["rows"]} == {USER_SOURCE}
+    assert [r["close"] for r in out["rows"]] == [20.0, 21.0, 22.0, 23.0, 24.0]
+    assert one["rows"] == out["rows"] and auto["inputs"] == [{"input": USER_LABEL, "source": "store"}]
+    rows = json.dumps(out["rows"])
+    assert USER_LABEL not in rows and USER_TOKEN not in rows
+
+
+async def test_store_mode_never_goes_live(market_store):
+    requests: list = []
+    async with _client(store=market_store, requests=requests) as c:
+        with pytest.raises(ToolError, match=r"^\[market_unknown_instrument\].*BBB"):
+            await _call(c, instruments=["BBB"], mode="store")
+    assert requests == []
+    async with _client() as c:
+        with pytest.raises(ToolError, match=r"^\[invalid_argument\].*store"):
+            await _call(c, instruments=["AAA"], mode="store")
+
+
+async def test_store_failure_goes_live_in_auto_and_is_masked_in_store_mode(market_store, caplog):
+    def boom(fn):
+        raise OSError("host=secret-db password=hunter2")
+
+    market_store.call = boom
+    async with _client(store=market_store) as c:
+        auto = await _call(c, instruments=["AAA"])
+        with pytest.raises(ToolError, match=r"^\[backend_unavailable\]") as err:
+            await _call(c, instruments=["AAA"], mode="store")
+    assert {r["reason"] for r in auto["rows"]} == {"store_unavailable"}
+    assert "hunter2" not in str(err.value) and "hunter2" not in caplog.text
+
+
+# --- bounds and arguments ---------------------------------------------------------------------------
+async def test_bounds_are_refused_never_cut():
+    async with _client(Settings(market_max_instruments=1, market_max_rows=4)) as c:
+        with pytest.raises(ToolError, match=r"^\[too_many_instruments\].*2 instruments.*at most 1"):
+            await _call(c, instruments=["AAA", "BBB"])
+        with pytest.raises(ToolError, match=r"^\[result_too_large\].*5 rows.*4"):
+            await _call(c, instruments=["AAA"])
+
+
+@pytest.mark.parametrize("args", [
+    {"start": "2025-06-06", "end": "2025-06-02"},
+    {"start": "June 2"},
+    {"instruments": []},
+    {"instruments": [" "]},
+    {"source": "Not A Code"},
+    {"source": USER_SOURCE, "mode": "live"},
+])
+async def test_bad_arguments_are_refused(args):
+    async with _client() as c:
+        with pytest.raises(ToolError, match=r"^\[invalid_argument\]"):
+            await _call(c, **{"instruments": ["AAA"], **args})
+
+
+async def test_live_timeout(monkeypatch):
+    class Slow:
+        source_code = "tiingo"
+
+        def fetch(self, *a, **k):
+            time.sleep(3)
+            return iter(())
+
+    async with Client(build_server(Settings(market_live_timeout_s=1), market_adapter=lambda code, budget: Slow())) as c:
+        with pytest.raises(ToolError, match=r"^\[timeout\]"):
+            await _call(c, instruments=["AAA"], mode="live")
+
+
+# --- over HTTP: every token reads the same rows -----------------------------------------------------
+@pytest.fixture
+def http_url(market_store):
+    port = free_port()
+    settings = Settings(transport="http", port=port,
+                        tokens=f"notebook:{hash_token(NOTEBOOK_TOKEN)}:read,agents:{hash_token(AGENTS_TOKEN)}:read")
+    server = build_server(settings, companies_store=market_store, market_adapter=_factory())
+    with serve(server, port) as url:
+        yield url
+
+
+async def test_every_token_reads_every_stored_row_and_fetches_live(http_url):
+    answers = []
+    for token in (NOTEBOOK_TOKEN, AGENTS_TOKEN):
+        async with Client(http_url, auth=token) as c:
+            stored = await _call(c, instruments=["AAA", USER_LABEL], mode="store")
+            live = await _call(c, instruments=["BBB"])
+        answers.append((stored["rows"], live["rows"]))
+        assert {(r["instrument_id"], r["source_code"]) for r in stored["rows"]} == {(I1, "tiingo"), (I2, USER_SOURCE)}
+        assert stored["returned"] == 10
+        assert {(r["source"], r["reason"], r["source_code"]) for r in live["rows"]} == {("live", "not_in_store", "tiingo")}
+    assert answers[0] == answers[1]
+
+
+async def test_as_of_output_has_no_labels(http_url):
+    async with Client(http_url, auth=AGENTS_TOKEN) as c:
+        raw = await _call(c, instruments=[USER_LABEL, FIGI1, CIK1], mode="store")
+        tr = await _call(c, instruments=[USER_LABEL, "AAA"], mode="store", adjust="total_return")
+    assert {r["instrument_id"] for r in raw["rows"]} == {I1, I2}
+    assert all(set(r) == RAW_STORE_KEYS for r in raw["rows"])
+    assert {r["source_code"] for r in raw["rows"] if r["instrument_id"] == I2} == {USER_SOURCE}
+    assert all(set(r) == {"instrument_id", "session_date", "tr_index", "flags", "source_code", "source"}
+               for r in tr["rows"])
+    assert {r["source_code"] for r in tr["rows"] if r["instrument_id"] == I1} == {"tiingo"}
+    for out in (raw, tr):
+        rows = json.dumps(out["rows"])
+        assert USER_TOKEN not in json.dumps(out)
+        for label in (USER_LABEL, FIGI1, CIK1, "AAA", "tiingo:", f"{USER_SOURCE}:"):
+            assert label not in rows
+
+
+class _Slow:
+    """A live adapter whose fetch waits for `release` (set at once: no wait), then answers as the fake Tiingo
+    does. `started` is set when a fetch begins, `closed` when the adapter is closed (the fetch has ended)."""
+
+    source_code = "tiingo"
+
+    def __init__(self, release: threading.Event | None = None):
+        self.started, self.closed = threading.Event(), threading.Event()
+        self._release = release
+        self._inner = fake_tiingo()
+
+    def __getattr__(self, name):  # everything else as the fake Tiingo
+        return getattr(self._inner, name)
+
+    def fetch(self, *args, **kwargs):
+        self.started.set()
+        if self._release is not None:
+            assert self._release.wait(10), "the test never released the fetch"
+        return iter(list(self._inner.fetch(*args, **kwargs)))
+
+    def close(self):
+        self._inner.close()
+        self.closed.set()
+
+
+async def _wait(event: threading.Event):
+    assert await anyio.to_thread.run_sync(event.wait, 10), "the event never came"
+
+
+async def _call_when_free(client, **args):
+    """A call retried while the slot is still held by a fetch that has just ended (released after close)."""
+    for _ in range(200):
+        try:
+            return await _call(client, **args)
+        except ToolError as exc:
+            if not str(exc).startswith("[market_busy]"):
+                raise
+        await anyio.lowlevel.checkpoint()
+    raise AssertionError("the slot was never released")
+
+
+async def test_live_fetches_are_bounded_and_busy_is_answered_not_queued():
+    release = threading.Event()
+    made: list[_Slow] = []
+
+    def factory(code, budget):
+        made.append(_Slow(release if not made else None))
+        return made[-1]
+
+    server = build_server(Settings(market_live_concurrency=1), market_adapter=factory)
+    async with Client(server) as c:
+        results: list = []
+
+        async def first():
+            results.append(await _call(c, instruments=["AAA"], mode="live"))
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(first)
+            await _wait_for_adapter(made)
+            await _wait(made[0].started)
+            t0 = time.monotonic()
+            with pytest.raises(ToolError, match=r"^\[market_busy\].*MOF_MARKET_LIVE_CONCURRENCY"):
+                await _call(c, instruments=["BBB"], mode="live")
+            assert time.monotonic() - t0 < 1.0  # answered at once, not queued
+            release.set()
+        assert results[0]["returned"] == 5
+        assert (await _call_when_free(c, instruments=["BBB"], mode="live"))["returned"] == 5  # the slot is free
+
+
+async def _wait_for_adapter(made: list):
+    with anyio.fail_after(10):
+        while not made:
+            await anyio.lowlevel.checkpoint()
+
+
+async def test_an_abandoned_live_fetch_keeps_its_slot_until_it_ends():
+    release = threading.Event()
+    made: list[_Slow] = []
+
+    def factory(code, budget):  # the first fetch outlasts the budget (until released), later ones are quick
+        made.append(_Slow(release if not made else None))
+        return made[-1]
+
+    server = build_server(Settings(market_live_concurrency=1, market_live_timeout_s=1), market_adapter=factory)
+    async with Client(server) as c:
+        with pytest.raises(ToolError, match=r"^\[timeout\]"):
+            await _call(c, instruments=["AAA"], mode="live")
+        # the abandoned thread still fetches with the key: no second fetch beside it
+        with pytest.raises(ToolError, match=r"^\[market_busy\]"):
+            await _call(c, instruments=["AAA"], mode="live")
+        assert len(made) == 1  # the busy call built no adapter
+        release.set()
+        await _wait(made[0].closed)  # it finished its fetch: the quota is spent
+        out = await _call_when_free(c, instruments=["AAA"], mode="live")
+    assert out["returned"] == 5 and len(made) == 2
+
+
+# --- several sources on one instrument: MOF_MARKET_PRECEDENCE ---------------------------------------
+def _overlap_server(tmp_path, port, **settings):
+    cfg = seed_market(tmp_path, overlap=True, conflict=settings.pop("conflict", False),
+                      two_files=settings.pop("two_files", False))
+    store = CompaniesStore(str(cfg.data_root), cfg.catalog)
+    tokens = f"notebook:{hash_token(NOTEBOOK_TOKEN)}:read,agents:{hash_token(AGENTS_TOKEN)}:read"
+    s = Settings(transport="http", port=port, tokens=tokens, **settings)
+    return store, build_server(s, companies_store=store, market_adapter=_factory())
+
+
+async def test_two_sources_on_one_instrument_follow_market_datas_default_order(tmp_path):
+    port = free_port()
+    store, server = _overlap_server(tmp_path, port)
+    try:
+        with serve(server, port) as url:
+            async with Client(url, auth=NOTEBOOK_TOKEN) as c:
+                out = await _call(c, instruments=["AAA"], mode="store")
+                tr = await _call(c, instruments=["AAA"], mode="store", adjust="total_return")
+                one = await _call(c, instruments=["AAA"], mode="store", source="tiingo")
+    finally:
+        store.close()
+    # MOF_MARKET_PRECEDENCE unset and no MOF_MARKET_ADAPTERS: two adapters rank alphabetically, massive first
+    by_day = {r["session_date"]: (r["source_code"], r["close"]) for r in out["rows"]}
+    assert len(out["rows"]) == 5 and {r["instrument_id"] for r in out["rows"]} == {I1}
+    assert [by_day[d.isoformat()] for d in DAYS] == [
+        ("tiingo", 100.0), ("tiingo", 101.0), *[("massive", c) for c in MASSIVE_CLOSES]]
+    assert [r["source_code"] for r in tr["rows"]] == ["tiingo", "tiingo", "massive", "massive", "massive"]
+    assert {r["source_code"] for r in one["rows"]} == {"tiingo"} and len(one["rows"]) == 5
+
+
+async def test_precedence_is_passed_as_configured(tmp_path, monkeypatch):
+    from myopenfund_mcp.market import tools
+
+    seen: list = []
+    real = tools.api.prices
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("precedence"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tools.api, "prices", spy)
+    port = free_port()
+    store, server = _overlap_server(tmp_path, port, market_precedence=("tiingo", "massive"))
+    try:
+        with serve(server, port) as url:
+            async with Client(url, auth=AGENTS_TOKEN) as c:
+                out = await _call(c, instruments=["AAA"], mode="store")
+                one = await _call(c, instruments=["AAA"], mode="store", source="massive")
+    finally:
+        store.close()
+    assert {r["source_code"] for r in out["rows"]} == {"tiingo"} and len(out["rows"]) == 5
+    assert {r["source_code"] for r in one["rows"]} == {"massive"} and len(one["rows"]) == 3
+    assert seen == [("tiingo", "massive"), None]  # as configured, nothing added; source= reads one source
+
+
+async def test_precedence_codes_checked_at_call_time(market_store):
+    """MOF_MARKET_PRECEDENCE=nope: the server starts (no registry read at start-up); a store read answers
+    [unknown_source], in auto as in store mode (no silent fallback to a live fetch); a live call still works."""
+    settings = Settings.from_env({"MOF_MARKET_PRECEDENCE": "nope"})
+    requests: list = []
+    async with _client(settings, store=market_store, requests=requests) as c:
+        for mode in ("store", "auto"):
+            with pytest.raises(ToolError, match=r"^\[unknown_source\].*nope.*MOF_MARKET_PRECEDENCE"):
+                await _call(c, instruments=["AAA"], mode=mode)
+        with pytest.raises(ToolError, match=r"^\[unknown_source\].*nope_either"):
+            await _call(c, instruments=["AAA"], mode="store", source="nope_either")
+        assert requests == []  # refused before any live request, auto included
+        live = await _call(c, instruments=["AAA"], mode="live")
+    assert requests and live["returned"] == 5
+
+
+async def test_two_unlisted_file_sources(tmp_path):
+    """Two file sources on one instrument, neither in MOF_MARKET_PRECEDENCE: [ambiguous_source], never a
+    silent pick; naming one in the setting, or source=, answers."""
+    port = free_port()
+    store, server = _overlap_server(tmp_path, port, two_files=True)
+    try:
+        with serve(server, port) as url:
+            async with Client(url, auth=NOTEBOOK_TOKEN) as c:
+                for mode in ("store", "auto"):
+                    with pytest.raises(ToolError, match=rf"^\[ambiguous_source\].*{USER_SOURCE}.*{OTHER_FILE_SOURCE}"
+                                                        r".*MOF_MARKET_PRECEDENCE"):
+                        await _call(c, instruments=[USER_LABEL], mode=mode)
+                aaa = await _call(c, instruments=["AAA"], mode="store")  # no file source on I1
+                one = await _call(c, instruments=[USER_LABEL], mode="store", source=OTHER_FILE_SOURCE)
+    finally:
+        store.close()
+    assert aaa["returned"] == 5
+    assert [r["close"] for r in one["rows"]] == list(OTHER_FILE_CLOSES)
+    port = free_port()
+    store, server = _overlap_server(tmp_path / "ordered", port, two_files=True,
+                                    market_precedence=(USER_SOURCE,))
+    try:
+        with serve(server, port) as url:
+            async with Client(url, auth=NOTEBOOK_TOKEN) as c:
+                ordered = await _call(c, instruments=[USER_LABEL], mode="store")
+    finally:
+        store.close()
+    assert {r["source_code"] for r in ordered["rows"]} == {USER_SOURCE}
+
+
+async def test_conflicting_series_get_the_servers_own_message(tmp_path):
+    port = free_port()
+    store, server = _overlap_server(tmp_path, port, conflict=True)
+    try:
+        with serve(server, port) as url:
+            async with Client(url, auth=NOTEBOOK_TOKEN) as c:
+                with pytest.raises(ToolError, match=r"^\[invalid_argument\].*AAA.*pass source") as err:
+                    await _call(c, instruments=["AAA"], mode="store")
+    finally:
+        store.close()
+    assert "precedence" not in str(err.value) and "AAZ" not in str(err.value)
+
+
+@pytest.mark.parametrize("adjust", ["raw", "total_return"])
+async def test_a_conflict_names_only_the_clashing_inputs(tmp_path, adjust):
+    """AAA's two tiingo series disagree; the user's label is clean: only AAA is blamed."""
+    port = free_port()
+    store, server = _overlap_server(tmp_path, port, conflict=True)
+    try:
+        with serve(server, port) as url:
+            async with Client(url, auth=NOTEBOOK_TOKEN) as c:
+                for mode in ("store", "auto"):
+                    with pytest.raises(ToolError, match=r"^\[invalid_argument\].*AAA.*pass source") as err:
+                        await _call(c, instruments=[USER_LABEL, "AAA"], mode=mode, adjust=adjust)
+                    assert USER_LABEL not in str(err.value)
+    finally:
+        store.close()
+
+
+# --- one store read per call ------------------------------------------------------------------------
+async def test_store_inputs_are_read_in_one_call(http_url, monkeypatch):
+    from myopenfund_mcp.market import tools
+
+    calls: list = []
+    real = tools.api.prices
+
+    def spy(instruments, *args, **kwargs):
+        calls.append((list(instruments), kwargs.get("adjust")))
+        return real(instruments, *args, **kwargs)
+
+    monkeypatch.setattr(tools.api, "prices", spy)
+    async with Client(http_url, auth=NOTEBOOK_TOKEN) as c:
+        raw = await _call(c, instruments=[USER_LABEL, "AAA"], mode="store")
+        n_raw = len(calls)
+        tr = await _call(c, instruments=[USER_LABEL, "AAA"], mode="auto", adjust="total_return")
+    assert n_raw == 1 and calls[0][0] == [USER_LABEL, "AAA"]
+    assert [a for _, a in calls[1:]] == ["total_return", "raw"]  # the raw read gives each session's provider
+    assert {r["instrument_id"] for r in raw["rows"]} == {I1, I2} and raw["returned"] == 10
+    assert {(r["instrument_id"], r["source_code"]) for r in tr["rows"]} == {(I1, "tiingo"), (I2, USER_SOURCE)}
+    assert tr["inputs"] == [{"input": USER_LABEL, "source": "store"}, {"input": "AAA", "source": "store"}]
+
+
+async def test_one_store_call_still_routes_each_input(http_url):
+    async with Client(http_url, auth=NOTEBOOK_TOKEN) as c:
+        out = await _call(c, instruments=["AAA", "BBB", FIGI1])
+    # AAA and its FIGI name one instrument (its rows once); BBB is not in the store: live
+    assert out["inputs"] == [{"input": "AAA", "source": "store"},
+                             {"input": "BBB", "source": "live", "reason": "not_in_store"},
+                             {"input": FIGI1, "source": "store"}]
+    assert sum(r["source"] == "store" for r in out["rows"]) == 5
+    assert {r["input"] for r in out["rows"] if r["source"] == "live"} == {"BBB"}
+
+
+# --- store-only names never reach a live source -----------------------------------------------------
+@pytest.mark.parametrize("label", [I2, f"{USER_SOURCE}:{USER_TOKEN}", "tiingo:AAA"])
+async def test_live_refuses_store_only_names_before_any_request(label):
+    requests: list = []
+    async with _client(requests=requests) as c:
+        with pytest.raises(ToolError, match=r"^\[market_unknown_instrument\]"):
+            await _call(c, instruments=["AAA", label], mode="live")
+        with pytest.raises(ToolError, match=r"^\[market_unknown_instrument\]"):
+            await _call(c, instruments=[label])  # auto without a store
+    assert requests == []
+
+
+async def test_store_only_forms_are_refused_live_whatever_the_store(market_store):
+    """Mode live refuses a store-only form even when the store holds it; auto reads those from the store, and
+    refuses the ones the store does not name, before any provider request."""
+    requests: list = []
+    async with _client(store=market_store, requests=requests) as c:
+        for label in (I2, f"{USER_SOURCE}:{USER_TOKEN}", CIK1):
+            with pytest.raises(ToolError, match=r"^\[market_unknown_instrument\]"):
+                await _call(c, instruments=["BBB", label], mode="live")
+        for label in ("mof:" + "9" * 32, f"{USER_SOURCE}:nope", "0000000099"):
+            with pytest.raises(ToolError, match=r"^\[market_unknown_instrument\]"):
+                await _call(c, instruments=["BBB", label], mode="auto")
+        assert requests == []
+        held = await _call(c, instruments=["BBB", I2, CIK1], mode="auto")
+    assert held["inputs"] == [{"input": "BBB", "source": "live", "reason": "not_in_store"},
+                              {"input": I2, "source": "store"}, {"input": CIK1, "source": "store"}]
+
+
+async def test_live_never_reads_the_store(market_store):
+    """Mode live sends any other name to the provider as typed: no store read decides it (Ruling 111)."""
+    requests: list = []
+    reads: list = []
+
+    def boom(fn):
+        reads.append(fn)
+        raise AssertionError("mode live read the store")
+
+    market_store.call = boom
+    async with _client(store=market_store, requests=requests) as c:
+        with pytest.raises(ToolError, match=r"^\[market_unknown_instrument\].*tiingo knows no such symbol"):
+            await _call(c, instruments=[USER_LABEL], mode="live")
+        out = await _call(c, instruments=["BBB"], mode="live")
+    assert out["returned"] == 5 and len(requests) == 2 and reads == []
+
+
+async def test_a_public_ticker_a_user_source_also_names(tmp_path):
+    """BBB names I2 in the store (a my_broker label) and a public ticker live: mode live sends it to the
+    provider as typed; auto reads the store, which names it."""
+    cfg = seed_market(tmp_path, public_alias=True)
+    store = CompaniesStore(str(cfg.data_root), cfg.catalog)
+    requests: list = []
+    try:
+        async with _client(store=store, requests=requests) as c:
+            live = await _call(c, instruments=["BBB"], mode="live")
+            auto = await _call(c, instruments=["BBB"], mode="auto")
+    finally:
+        store.close()
+    assert len(requests) == 1 and live["returned"] == 5
+    assert {r["source"] for r in live["rows"]} == {"live"} and {r["input"] for r in live["rows"]} == {"BBB"}
+    assert auto["inputs"] == [{"input": "BBB", "source": "store"}]
+    assert {(r["instrument_id"], r["source_code"]) for r in auto["rows"]} == {(I2, USER_SOURCE)}
+
+
+# --- live waits never outlast the call's budget -----------------------------------------------------
+def _budgeted_tiingo(tmp_path, requests: list, **kw):
+    def make(code, budget):
+        return fake_tiingo(requests, state_dir=tmp_path / "quota", sleep=budget.sleep,
+                           max_wait_s=budget.max_wait_s, **kw)
+    return make
+
+
+async def test_tiingo_hourly_budget_wait_is_limit_exceeded_not_a_sleep(tmp_path):
+    requests: list = []
+    server = build_server(Settings(market_live_timeout_s=30),
+                          market_adapter=_budgeted_tiingo(tmp_path, requests, per_hour=1))
+    async with Client(server) as c:
+        assert (await _call(c, instruments=["AAA"], mode="live"))["returned"] == 5
+        t0 = time.monotonic()
+        with pytest.raises(ToolError, match=r"^\[limit_exceeded\].*tiingo.*wait about (3[45][0-9]{2}|3600) s") as err:
+            await _call(c, instruments=["BBB"], mode="live")
+        assert time.monotonic() - t0 < 5  # refused at once, never slept
+    assert len(requests) == 1 and "MOF_MARKET_LIVE_TIMEOUT_S" in str(err.value)
+
+
+async def test_a_retry_wait_beyond_the_budget_is_limit_exceeded(tmp_path):
+    def answer(request):
+        return httpx.Response(429, headers={"Retry-After": "600"})
+
+    def make(code, budget):
+        from market_data.adapters.tiingo import TiingoAdapter
+
+        return TiingoAdapter(KEY, transport=httpx.MockTransport(answer), state_dir=None, min_spacing_s=0,
+                             sleep=budget.sleep, max_wait_s=budget.max_wait_s, now=lambda: NOW)
+
+    async with Client(build_server(Settings(market_live_timeout_s=30), market_adapter=make)) as c:
+        with pytest.raises(ToolError, match=r"^\[limit_exceeded\].*wait about 600 s"):
+            await _call(c, instruments=["AAA"], mode="live")
+
+
+def _fake_massive(status: int, requests: list):
+    from market_data.adapters.massive import MassiveAdapter
+
+    def answer(request):
+        requests.append(request)
+        return httpx.Response(status, json={"status": "NOT_AUTHORIZED", "request_id": "r"})
+
+    def make(code, budget):
+        assert code == "massive"
+        return MassiveAdapter(KEY, transport=httpx.MockTransport(answer), sleep=budget.sleep,
+                              max_wait_s=budget.max_wait_s, now=lambda: NOW)
+    return make
+
+
+async def test_massive_plan_window_and_403_get_their_own_codes():
+    requests: list = []
+    async with Client(build_server(Settings(), market_adapter=_fake_massive(403, requests))) as c:
+        with pytest.raises(ToolError, match=r"^\[invalid_argument\].*massive.*730 days") as old:
+            await _call(c, instruments=["AAA"], mode="live", source="massive", start="2001-01-02",
+                        end="2001-01-31")
+        assert requests == []  # refused before any request
+        with pytest.raises(ToolError, match=r"^\[limit_exceeded\].*massive.*HTTP 403.*plan"):
+            await _call(c, instruments=["AAA"], mode="live", source="massive")
+    assert "tiingo" in str(old.value)  # the deep free history
+
+
+async def test_massive_401_is_a_refused_key():
+    async with Client(build_server(Settings(), market_adapter=_fake_massive(401, []))) as c:
+        with pytest.raises(ToolError, match=r"^\[market_key_missing\].*massive.*MASSIVE_API_KEY"):
+            await _call(c, instruments=["AAA"], mode="live", source="massive")
+
+
+# --- start-up checks --------------------------------------------------------------------------------
+def test_an_open_data_store_without_the_source_declarations_refuses_to_start(monkeypatch):
+    from open_data_store import sources
+
+    monkeypatch.delattr(sources, "describe_sources")  # what open-data-store before 0.3 lacks
+    monkeypatch.delitem(sys.modules, "myopenfund_mcp.market.tools", raising=False)
+    monkeypatch.delitem(sys.modules, "market_data.api", raising=False)
+    with pytest.raises(ConfigError, match=r"myopenfund-open-data-store>=0\.4") as err:
+        build_server(Settings())
+    assert err.value.__cause__ is None
+
+
+def test_a_market_import_error_is_not_a_missing_extra(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.delitem(sys.modules, "myopenfund_mcp.market.tools", raising=False)
+    import myopenfund_mcp.market as pkg
+
+    monkeypatch.delattr(pkg, "tools", raising=False)
+    real = __import__("builtins").__import__
+
+    def broken(name, *args, **kwargs):
+        if name == "market_data":
+            raise ImportError("libsomething.so: cannot open shared object file")
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", broken)
+    with caplog.at_level(logging.ERROR, logger="myopenfund_mcp"), \
+            pytest.raises(ConfigError, match=r"market toolset could not be imported"):
+        build_server(Settings())
+    assert "ImportError" in caplog.text

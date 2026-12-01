@@ -1,4 +1,5 @@
 import os
+import sys
 
 import pytest
 
@@ -431,3 +432,114 @@ def test_source_sec_with_a_catalogue_set_still_needs_the_contact():
     with pytest.raises(ConfigError, match="MOF_SEC_CONTACT"):
         Settings.from_env({"MOF_COMPANIES_SOURCE": "sec", "MOF_COMPANIES_CATALOG": "postgres:x",
                            "MOF_COMPANIES_DATA_ROOT": "/d"})
+
+
+# --- Market data (MOF_MARKET_*) ----------------------------------------------------------------------
+#: the gate's settings, removed (one owner per install: licences are described, never enforced)
+REMOVED_MARKET_VARIABLES = ("MOF_MARKET_RESTRICTED_ALLOW", "MOF_MARKET_NO_RESTRICTED_CLIENTS",
+                            "MOF_MARKET_TOOL_ONLY_SOURCES")
+
+
+def test_no_gate_settings(caplog):
+    """The removed variables are not settings; an old deployment's values are ignored with one start-up
+    warning naming them (the configuration stays bootable), never their values."""
+    fields = set(Settings.__dataclass_fields__)
+    assert not {"market_restricted_allow", "market_no_restricted_clients", "market_tool_only_sources"} & fields
+    env = {"MOF_MCP_TOKENS": "notebook:" + "1" * 64 + ":read",
+           "MOF_MARKET_RESTRICTED_ALLOW": "notebook:tiingo|secret_feed",
+           "MOF_MARKET_NO_RESTRICTED_CLIENTS": "agents", "MOF_MARKET_TOOL_ONLY_SOURCES": "manual"}
+    with caplog.at_level("WARNING", logger="myopenfund_mcp.config"):
+        s = Settings.from_env(env)
+    assert s == Settings.from_env({"MOF_MCP_TOKENS": env["MOF_MCP_TOKENS"]})
+    warned = [r for r in caplog.records if r.name == "myopenfund_mcp.config"]
+    assert len(warned) == 1 and warned[0].levelname == "WARNING"
+    for name in REMOVED_MARKET_VARIABLES:
+        assert name in warned[0].getMessage()
+    assert "secret_feed" not in caplog.text
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="myopenfund_mcp.config"):
+        Settings.from_env({"MOF_MARKET_TOOL_ONLY_SOURCES": ""})  # empty: unset, no warning
+    assert caplog.records == []
+
+
+def test_market_defaults_need_no_market_extra():
+    s = Settings.from_env({})
+    assert s.market_source == "auto" and s.market_precedence == ()
+
+
+@pytest.mark.parametrize("source", ["auto", "store", "live"])
+def test_market_source_vocabulary(source):
+    store = {"MOF_COMPANIES_CATALOG": "c", "MOF_COMPANIES_DATA_ROOT": "/d"}  # store mode needs one
+    assert Settings.from_env({"MOF_MARKET_SOURCE": source, **store}).market_source == source
+
+
+@pytest.mark.parametrize("source", ["sec", "LIVE", "both"])
+def test_market_source_off_the_vocabulary_is_refused(source):
+    with pytest.raises(ConfigError, match="MOF_MARKET_SOURCE must be one of auto, store, live"):
+        Settings.from_env({"MOF_MARKET_SOURCE": source})
+
+
+def test_market_bounds():
+    s = Settings.from_env({})
+    assert (s.market_max_instruments, s.market_max_rows, s.market_live_timeout_s) == (10, 5000, 60)
+    s = Settings.from_env({"MOF_MARKET_MAX_INSTRUMENTS": "3", "MOF_MARKET_MAX_ROWS": "100",
+                           "MOF_MARKET_LIVE_TIMEOUT_S": "5"})
+    assert (s.market_max_instruments, s.market_max_rows, s.market_live_timeout_s) == (3, 100, 5)
+    for name in ("MOF_MARKET_MAX_INSTRUMENTS", "MOF_MARKET_MAX_ROWS", "MOF_MARKET_LIVE_TIMEOUT_S"):
+        with pytest.raises(ConfigError, match=name):
+            Settings.from_env({name: "0"})
+
+
+def test_market_store_mode_needs_a_store():
+    with pytest.raises(ConfigError, match="MOF_MARKET_SOURCE=store requires MOF_COMPANIES_CATALOG"):
+        Settings.from_env({"MOF_MARKET_SOURCE": "store"})
+    s = Settings.from_env({"MOF_MARKET_SOURCE": "store", "MOF_COMPANIES_CATALOG": "c", "MOF_COMPANIES_DATA_ROOT": "/d"})
+    assert s.market_source == "store"
+
+
+def test_precedence():
+    """Default empty: market-data's own order applies (file sources, then the adapters, then the rest). A set
+    value is parsed in order without duplicates; only the code format is checked here: whether a code names a
+    source is the store's answer, at call time ([unknown_source])."""
+    assert Settings().market_precedence == () and Settings.from_env({}).market_precedence == ()
+    s = Settings.from_env({"MOF_MARKET_PRECEDENCE": " my_broker, tiingo ,my_broker"})
+    assert s.market_precedence == ("my_broker", "tiingo")
+    assert Settings.from_env({"MOF_MARKET_PRECEDENCE": "nope"}).market_precedence == ("nope",)
+    for bad, where in (("tiingo,Massive", "entry 2"), ("x y", "entry 1"), (",", "holds no source")):
+        with pytest.raises(ConfigError, match=rf"^MOF_MARKET_PRECEDENCE.*{where}") as err:
+            Settings.from_env({"MOF_MARKET_PRECEDENCE": bad})
+        assert "Massive" not in str(err.value)
+
+
+def test_precedence_reads_no_source_registry(monkeypatch):
+    """Start-up never reads the installed source plugins or the store for MOF_MARKET_PRECEDENCE."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def guarded(name, *args, **kwargs):
+        if name.startswith(("open_data_store", "market_data")):
+            raise AssertionError(f"start-up imported {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded)
+    assert Settings.from_env({"MOF_MARKET_PRECEDENCE": "nope,tiingo"}).market_precedence == ("nope", "tiingo")
+
+
+def test_settings_without_market_variables_import_no_auth_module():
+    """Settings.from_env imports nothing new (auth imports fastmcp)."""
+    import subprocess
+
+    code = ("import sys; from myopenfund_mcp.config import Settings; "
+            "Settings.from_env({'MOF_MARKET_PRECEDENCE': 'nope'}); "
+            "print('myopenfund_mcp.auth' in sys.modules, 'fastmcp' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    assert out.split() == ["False", "False"]
+
+
+def test_live_concurrency():
+    assert Settings.from_env({}).market_live_concurrency == 1
+    assert Settings.from_env({"MOF_MARKET_LIVE_CONCURRENCY": "3"}).market_live_concurrency == 3
+    for bad in ("0", "17"):
+        with pytest.raises(ConfigError, match="MOF_MARKET_LIVE_CONCURRENCY"):
+            Settings.from_env({"MOF_MARKET_LIVE_CONCURRENCY": bad})

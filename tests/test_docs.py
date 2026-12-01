@@ -4,8 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from myopenfund_mcp.config import REMOVED_MARKET_VARIABLES
+
 ROOT = Path(__file__).resolve().parent.parent
-SERVER_VARS = sorted(set(re.findall(r'"(MOF_[A-Z0-9_]+)"', (ROOT / "src/myopenfund_mcp/config.py").read_text())))
+# The variables config.py names, less the removed ones it names only to warn that they are ignored.
+SERVER_VARS = sorted(set(re.findall(r'"(MOF_[A-Z0-9_]+)"', (ROOT / "src/myopenfund_mcp/config.py").read_text()))
+                     - set(REMOVED_MARKET_VARIABLES))
 
 
 def test_config_reads_variables():
@@ -92,9 +96,17 @@ FIELDS = {
     "MOF_SEARCH_RRF_K": "search_rrf_k", "MOF_SEARCH_CANDIDATES": "search_candidates",
     "MOF_SEARCH_EIGENMIND": "search_eigenmind", "MOF_FILINGS_DEFAULT_FORMS": "filings_default_forms",
     "MOF_CHUNK_MAX_TOKENS": "chunk_max_tokens", "MOF_CHUNK_OVERLAP_TOKENS": "chunk_overlap_tokens",
+    "MOF_MARKET_SOURCE": "market_source",
+    "MOF_MARKET_MAX_INSTRUMENTS": "market_max_instruments", "MOF_MARKET_MAX_ROWS": "market_max_rows",
+    "MOF_MARKET_LIVE_TIMEOUT_S": "market_live_timeout_s", "MOF_MARKET_LIVE_CONCURRENCY": "market_live_concurrency",
+    "MOF_MARKET_PRECEDENCE": "market_precedence",
 }
 
 COMMENTED = re.findall(r"^# (MOF_[A-Z0-9_]+)=(\S+(?: \w+=\S+)*)$", ENV_EXAMPLE, re.MULTILINE)
+
+
+def test_removed_variables_are_not_documented_as_settings():
+    assert not set(REMOVED_MARKET_VARIABLES) & set(re.findall(r"\bMOF_[A-Z0-9_]+\b", ENV_EXAMPLE))
 
 
 def test_every_env_example_variable_is_read_by_the_server():
@@ -116,9 +128,9 @@ def test_env_example_defaults_match_settings(name, value):
     from myopenfund_mcp.config import Settings
 
     default = getattr(Settings(), FIELDS[name])
-    if isinstance(default, tuple):
+    if isinstance(default, tuple) and default:
         assert value == ",".join(default)
-    elif default is None or default == "":  # no default: the example shows a placeholder value
+    elif default is None or default in ("", ()):  # no default: the example shows a placeholder value
         assert "<" in value, f"{name} has no default; its example must be a <placeholder>"
     elif isinstance(default, bool):  # written as the server reads it: true / false
         assert value == str(default).lower()
