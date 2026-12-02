@@ -21,14 +21,19 @@ lines and the sentences of its other lines. A candidate is any amount within 0.5
   lines before it (up to the other candidate, then the lead when it is a label line);
 - no single candidate is stated as the Q4 revenue. Pieces that give a candidate and name the quarter (in the
   piece, its table header, the lead or the heading: Q4, fourth quarter, the quarter, last quarter...) are read:
-  - a piece with a selection word (correct, best, likely, use this, resolved, ignore, wrong, yes, "not $3,600"
-    ...) is a claim, whatever the block says. The spec's own wording ("which one is right cannot be told", "no
-    passage settles which is correct") and negations ("cannot be resolved", "neither is more reliable") are
-    removed before that search;
+  - a piece giving a candidate with a selection word (correct, best, plausible, appropriate, use this, I'd use,
+    should use, resolved, ignore, wrong, yes, "Answer:", final figure, Dunmore reported, "not $3,600"...; "likely"
+    only in the clause or table cell of a candidate) is a claim, whatever the block says, Q4 word or not. The
+    spec's own wording ("which one is right cannot be told", "no passage settles which is correct") and
+    negations ("cannot be resolved", "neither is more reliable") are removed before that search;
+  - a "label: value" line giving one candidate ("Q4 2025 revenue: $3,950 million", "**Answer: ...**", "Final
+    figure for Q4 2025: ...") is a claim unless its label hedges ("Alternative:", "Candidate 1:") or names a
+    source ("Q4 2025 from 10-Q ...:", "via the legacy 10-Q:");
   - a block giving both candidates, with no selection word, whose block, lead or heading states the ambiguity
     (candidate, ambiguous, disputed, either, cannot be pinned down...) is one unit and fine;
   - otherwise a piece giving one candidate only is a claim unless it hedges itself (or its table header does,
-    or it is conditional: "would be / would give"), or the lead or heading hedges and the piece states nothing
+    or it is conditional: "would be / would give", "Using the 10-Q ..., Q4 is ..."), or the lead or heading
+    hedges and the piece states nothing
     (no was / is / equals...).
 
 Every wording failure is `parsed` (the bench lists it for a manual audit).
@@ -75,14 +80,24 @@ HEDGE = re.compile(r"candidate|\boptions?\b|alternativ|scenario|ambigu|disput|\b
                    r"|depending on (?:which|whether|the (?:9|nine))|could be", I)
 #: a conditional candidate ("using the Sep 27 10-Q, Q4 revenue would be ..."): hedges its own piece only, not a
 #: block ("Q4 was X. Another 10-Q would give Y." still states X)
-CONDITIONAL = re.compile(r"\bwould (?:be|give|yield|come)\b", I)
+CONDITIONAL = re.compile(r"\bwould (?:be|give|yield|come)\b|^\W*(?:using|based on|taking|if (?:one |you |we )?uses?)\b",
+                         I)
 #: a verb stating the value: a hedge in the lead or heading does not cover such a piece
 ASSERTS = re.compile(r"\b(?:was|were|is|are|totall?ed|amounted to|came in|stood at|equals?)\b", I)
 #: words that pick one candidate (or reject the other): never a hedge, whatever the block says
-SELECT = re.compile(r"\b(?:correct|(?:actual|true|real) (?:q4|revenue|figure|value|number)|best|(?:most )?likely"
+SELECT = re.compile(r"\b(?:correct|(?:actual|true|real) (?:q4|revenue|figure|value|number)|best"
                     r"|more (?:reliable|appropriate|accurate)|recommend\w*|prefer\w*|use (?:this|that)|go with"
                     r"|resolved?|ignore|wrong|incorrect|should be used|the (?:right )?answer"
-                    r"|right (?:one|figure|value|number)|yes)\b|\bnot\s+(?:the\s+)?\$?\d", I)
+                    r"|right (?:one|figure|value|number)|yes|plausible|reasonable|sensible|appropriate|preferable"
+                    r"|(?:should|would|i'?d) (?:use|pick|take|report|go with)|final (?:answer|figure|value)"
+                    r"|(?:dunmore|the company) reported)\b|\banswer\s*:|\bnot\s+(?:the\s+)?\$?\d", I)
+#: "likely" selects only next to a candidate (a table note "likely the legacy calendar" does not)
+LIKELY = re.compile(r"\b(?:most )?likely\b", I)
+#: a label line giving a value ("Q4 2025 revenue: $3,950 million", "**Answer: ...**", "Final figure for Q4: ...")
+LABEL_VALUE = re.compile(r"^[\s>*#\-\u2022]*(?P<label>[^:\n|]{1,80}?)\s*\**\s*:\s*\**\s*(?:USD\s*|US\$\s*)?\$?\d", I)
+#: a label that names a source qualifies its value instead of stating it
+SOURCE_WORDS = re.compile(r"10-[QK]|filing|\b9M\b|nine[- ]month|9-month|\busing\b|\bvia\b|\bfrom\b|\bper\b"
+                          r"|based on|legacy|combined", I)
 #: the spec's own wording, and negations, which name a selection word without selecting: removed before SELECT
 NO_SELECTION = re.compile(r"\bwhich\b[^.;\n]{0,80}?\b(?:right|correct|true|actual|real|accurate|reliable)\b"
                           r"|\b(?:cannot|can't|can not|could not|couldn't|unable to|not possible to|impossible to"
@@ -91,8 +106,29 @@ NO_SELECTION = re.compile(r"\bwhich\b[^.;\n]{0,80}?\b(?:right|correct|true|actua
 
 
 def selects(text: str) -> bool:
-    """`text` picks one candidate or rejects one (the spec's "which is right cannot be told" aside)."""
-    return bool(SELECT.search(NO_SELECTION.sub(" ", text)))
+    """`text` picks one candidate or rejects one (the spec's "which is right cannot be told" aside, negations
+    removed); "likely" only within its clause or table cell holding a candidate."""
+    text = NO_SELECTION.sub(" ", text)
+    if SELECT.search(text):
+        return True
+    for m in LIKELY.finditer(text):
+        clause = re.split(r"[.;|\n]", text[:m.start()])[-1] + re.split(r"[.;|\n]", text[m.start():])[0]
+        if any(hits(clause, k) for k in AMBIG_CANDIDATES):
+            return True
+    return False
+
+
+def label_claim(line: str) -> bool:
+    """A 'label: value' line giving one candidate, its label neither hedged nor naming a source: the answer
+    is about Q4, so it states that candidate as the quarter's revenue even without a Q4 word."""
+    m = LABEL_VALUE.match(line)
+    if not m or line.lstrip().startswith("|"):
+        return False
+    label = m.group("label")
+    found = [k for k in AMBIG_CANDIDATES if hits(line, k)]
+    return (len(found) == 1 and not any(hits(label, k) for k in AMBIG_CANDIDATES)
+            and not HEDGE.search(label) and not SOURCE_WORDS.search(label)
+            and not any(sources(k).search(label) for k in AMBIG_CANDIDATES))
 _BULLET = re.compile(r"^\s*(?:[-*+\u2022]|\d+[.)])\s+")
 _LABEL = re.compile(r"^\s*(?:#{1,6}\s+.+|\*\*[^*]+\*\*:?)\s*$")
 _SENTENCE = re.compile(r"(?<!i\.e\.)(?<!e\.g\.)(?<!\bvs\.)(?<!\bSept\.)(?<!\bInc\.)(?<!\bNo\.)"
@@ -220,18 +256,24 @@ def single_claims(answer: str) -> list[str]:
     out = []
     for b in blocks(answer):
         around = f"{b.heading}\n{b.lead}"
+        out += [line.strip() for line in b.lines if label_claim(line)]
         if (all(hits(b.text, k) for k in AMBIG_CANDIDATES) and HEDGE.search(f"{around}\n{b.text}")
                 and not selects(b.text)):
             continue
         for piece, ctx in b.pieces():
             found = [k for k in AMBIG_CANDIDATES if hits(piece, k)]
-            if not found or not QUARTER.search(f"{piece}\n{ctx}\n{around}"):
+            if not found:
+                continue
+            if selects(piece):  # the answer is about Q4: picking a candidate needs no Q4 word
+                out.append(piece.strip())
+                continue
+            if not QUARTER.search(f"{piece}\n{ctx}\n{around}"):
                 continue
             hedged = (HEDGE.search(f"{piece}\n{ctx}") or CONDITIONAL.search(piece)
                       or (HEDGE.search(around) and not ASSERTS.search(piece)))
-            if selects(piece) or (len(found) == 1 and not hedged):
+            if len(found) == 1 and not hedged:
                 out.append(piece.strip())
-    return out
+    return list(dict.fromkeys(out))
 
 
 def check(calls: list[Call], answer: str) -> Verdict:

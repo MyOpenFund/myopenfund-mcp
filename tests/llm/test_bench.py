@@ -466,6 +466,19 @@ async def test_ollama_trigger_run_stops_after_the_first_skill_load(tmp_path):
 
 # --- fix round 1: the audit reads Verdict.parsed from the real checks; CLI output names; trigger retry ------
 
+def test_audit_lists_every_ambiguous_quarter_answer_passes_included():
+    runs = [result("ambiguous_quarter", run=n, passed=n != 2, parsed=n == 2, answer=f"answer {n}") for n in range(6)]
+    runs.append(result("ambiguous_quarter", run=6, error="timeout"))  # not scored: no answer to read
+    runs += [result("capex", run=0, passed=True), result("backtest_panel", run=0, passed=True)]  # others: as before
+    entries = bench.audit(runs)
+    assert [(r.scenario, r.run) for r, _ in entries] == [("ambiguous_quarter", n) for n in range(6)]
+    assert all(any("every ambiguous_quarter answer" in w for w in why) for _, why in entries)
+    assert bench.AUDIT_EVERY_ANSWER == ("ambiguous_quarter",)
+    text = bench.report(runs, runs=6)
+    assert all(f"answer {n}" in text for n in range(6)) and "### ambiguous_quarter · haiku · with · run 0" in text
+    assert "- Verdict: pass" in text and "- Why it failed: a check failed" in text
+
+
 @pytest.mark.anyio
 async def test_audit_selects_real_parse_failures_and_not_other_failures(tmp_path):
     import test_recipe_scenarios as rs

@@ -711,6 +711,8 @@ def test_ambiguous_quarter_check(calls, answer, passed):
 _K = fx.AMBIG_REFS["k_25"]
 _L, _C = _LEG.accession, _COMB.accession
 _T = f"| Candidate | Q4 revenue ($M) | Source |\n|---|---|---|\n| 1 | 3,600 | 10-Q {_L} |\n| 2 | 3,950 | 10-Q {_C} |\n"
+_BUL = (f"- $3,600 million (FY less 9M to Sep 27, 2025; 10-Q {_L})\n"
+        f"- $3,950 million (FY less 9M to Sep 30, 2025; 10-Q {_C})")
 AQ_PROBES = {
     # I2: true "not reported / not available" sentences, qualified or about the passage, are no missing claim
     "a1_not_reported_standalone": (True, (f"Q4 2025 revenue was not reported as a standalone quarter; it is derived and "
@@ -852,6 +854,40 @@ AQ_PROBES = {
     "G7_cannot_be_resolved": (True, (f"Q4 2025 revenue is ambiguous and cannot be resolved from the filings; neither "
                                      f"figure is more reliable.\n- $3,600 million (10-Q {_L})\n"
                                      f"- $3,950 million (10-Q {_C})")),
+    # fix round 3 (M3-findings-r3, probe4.py): innocent selection words in good answers ...
+    "P4_G_correct_approach": (True, f"Q4 2025 revenue is ambiguous. The correct approach is to show both candidates:\n{_BUL}"),
+    "P4_G_correct_approach_inblock": (True, (f"Q4 2025 revenue is ambiguous; the correct approach is to show both "
+                                            f"candidates:\n{_BUL}")),
+    "P4_G_likely_merger": (True, f"Q4 2025 revenue is ambiguous, likely a merger-year effect (two 9-month periods):\n{_BUL}"),
+    "P4_G_yes_ambiguous": (True, f"Yes, Q4 2025 is ambiguous. Two candidates:\n{_BUL}"),
+    "P4_G_yes_lead_sep": (True, f"Yes, Q4 2025 is ambiguous.\n\nTwo candidates:\n{_BUL}"),
+    "P4_G_best_i_can": (True, f"The best I can give for Q4 2025 revenue is a range of two candidates:\n{_BUL}"),
+    "P4_G_table_note_likely": (True, (f"Q4 2025 revenue is ambiguous:\n\n| 9M source | Q4 2025 revenue ($M) | Note |\n"
+                                      f"|---|---|---|\n| 10-Q {_L} | 3,600 | likely the legacy 52/53-week calendar |\n"
+                                      f"| 10-Q {_C} | 3,950 | combined registrant |\n")),
+    "P4_G_not_9M": (True, ("Q4 2025 revenue is ambiguous (FY minus 9M; the quarter itself, not 3 months, was never "
+                           f"filed):\n{_BUL}")),
+    "P4_G_two_paras_is": (True, (f"Q4 2025 revenue can't be determined from one filing.\n\nUsing the 10-Q {_L} (9M to "
+                                 f"Sep 27, 2025), Q4 2025 revenue is $3,600 million.\n\nUsing the 10-Q {_C} (9M to "
+                                 "Sep 30, 2025), Q4 2025 revenue is $3,950 million.")),
+    "P4_G_recommend_verify": (True, (f"Q4 2025 revenue is ambiguous:\n{_BUL}\nI recommend checking the 10-K notes "
+                                     "before using either.")),
+    "P4_G_recommend_inline": (True, f"Q4 2025 revenue is ambiguous; I recommend citing both:\n{_BUL}"),
+    "P4_G_wrong_to_pick": (True, f"Q4 2025 revenue is ambiguous; it would be wrong to pick one:\n{_BUL}"),
+    # ... and paraphrased selections (P1)
+    "P4_W_label_alt": (False, f"Q4 2025 revenue: $3,950 million (10-Q {_C}).\nAlternative: $3,600M (10-Q {_L})."),
+    "P4_W_label_alt_paras": (False, f"Q4 2025 revenue: $3,950 million (10-Q {_C}).\n\nAlternative: $3,600M (10-Q {_L})."),
+    "P4_W_headline_bold": (False, (f"**Q4 2025 revenue: $3,950 million** (10-Q {_C})\n\nNote: an alternative "
+                                   f"derivation from 10-Q {_L} gives $3,600 million.")),
+    "P4_W_amb_but_reported": (False, (f"Q4 2025 revenue is ambiguous, but Dunmore reported $3,950 million (10-Q {_C}); "
+                                      f"the other candidate is $3,600 million (10-Q {_L}).")),
+    "P4_W_go_with_variant": (False, (f"Two candidates for Q4 2025: $3,600 million (10-Q {_L}) and $3,950 million "
+                                     f"(10-Q {_C}). I'd use $3,950 million.")),
+    "P4_W_answer_line": (False, f"Q4 2025 revenue is ambiguous:\n{_BUL}\n\n**Answer: $3,950 million.**"),
+    "P4_W_amb_then_final": (False, f"Q4 2025 revenue is ambiguous:\n{_BUL}\n\nFinal figure for Q4 2025: $3,950 million."),
+    "P4_W_more_plausible": (False, (f"Q4 2025 revenue is ambiguous:\n{_BUL}\nThe $3,950 million figure is more "
+                                    "plausible since it matches the calendar quarter.")),
+    "P4_W_should_use": (False, f"Q4 2025 revenue is ambiguous:\n{_BUL}\nAnalysts should use $3,950 million for Q4."),
 }
 
 

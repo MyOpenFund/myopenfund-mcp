@@ -112,6 +112,9 @@ REDUCED_ARMS: tuple[Arm, ...] = ("with",)
 REDUCED_SCENARIOS: tuple[str, ...] = ("ambiguous_quarter", "capex", "backtest_panel", "backtest_panel_large")
 REDUCED_BASELINE: dict[str, tuple[int, int]] = {"capex": (4, 6), "backtest_panel": (4, 6),
                                                 "backtest_panel_large": (6, 6), "ambiguous_quarter": (4, 6)}
+#: Scenarios whose every scored answer, passes included, is listed in the audit: the checker is a word list,
+#: so a human reads them all (Ruling M3-2: the controller records the read in the ledger).
+AUDIT_EVERY_ANSWER: tuple[str, ...] = ("ambiguous_quarter",)
 MAX_CONSECUTIVE_ERRORS = 3  # not-scored runs in a row that abort a bench (--max-consecutive-errors; 0 = never)
 EXIT_ABORTED = 3
 #: File names Claude Code reads as instructions from a project folder or its ancestors.
@@ -235,13 +238,20 @@ def reduced_gate(results: list[RunResult], *, runs: int = DEFAULT_RUNS) -> list[
 # --- audit ------------------------------------------------------------------------------------------------
 
 def audit(results: list[RunResult]) -> list[tuple[RunResult, list[str]]]:
-    """Scored failed runs to check by hand, with why each is listed, ordered by scenario, model, arm, run."""
+    """Scored runs to check by hand, with why each is listed, ordered by scenario, model, arm, run: failed runs
+    whose reason is a parse or whose other arm passed, and every scored run of AUDIT_EVERY_ANSWER."""
     by_key = {(r.runner, r.scenario, r.model, r.arm, r.run): r for r in results}
     entries = []
     for r in results:
-        if not scored(r) or r.verdict.passed:
+        if not scored(r):
             continue
         reasons = []
+        if r.scenario in AUDIT_EVERY_ANSWER:
+            reasons.append(f"every {r.scenario} answer is read by hand, passes included")
+        if r.verdict.passed:
+            if reasons:
+                entries.append((r, reasons))
+            continue
         if r.verdict.parsed:
             reasons.append("the reason comes from parsing a verdict, flag or scope statement")
         other_arm = "without" if r.arm == "with" else "with"
@@ -343,14 +353,15 @@ def report(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequen
 
     entries = audit(results)
     out += ["", "## Audit", "",
-            ("Failed runs whose reason comes from parsing the answer, or whose other arm passed the same run: read "
-            "each answer and correct a misread before acting on the gate."), ""]
+            ("Failed runs whose reason comes from parsing the answer, or whose other arm passed the same run, and every "
+            f"answer of {', '.join(AUDIT_EVERY_ANSWER)} (passes included): read each answer and correct a misread "
+            "before acting on the gate."), ""]
     if not entries:
         out.append("None.")
     for r, why_listed in entries:
         out += [f"### {r.scenario} · {r.model} · {r.arm} · run {r.run}", "",
                 f"- Runner: {r.runner}; rounds {r.rounds}; skills loaded: {', '.join(r.skills_loaded) or '—'}",
-                f"- Why it failed: {cell_text(r.verdict.why)}",
+                (f"- Why it failed: {cell_text(r.verdict.why)}" if not r.verdict.passed else "- Verdict: pass"),
                 f"- Listed because: {'; '.join(why_listed)}", "",
                 f"<details><summary>Answer ({len(r.answer)} chars)</summary>", "",
                 _fenced(r.answer), "", "</details>", ""]
