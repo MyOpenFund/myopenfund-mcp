@@ -64,7 +64,7 @@ _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 #: Single-backtick words in prose that are neither tools, arguments, concept keys nor metric keys:
 #: fields of the tools' results, enum values and key fragments. Only these are exempt from the check.
 RESULT_FIELDS = frozenset({
-    "accepted_is_fallback", "accepted_utc", "accession", "cik", "company", "conflict", "derived",
+    "accepted_is_fallback", "accepted_utc", "accession", "ambiguous_inputs", "candidates", "cik", "company", "conflict", "derived",
     "dictionary_version", "filed", "filing_ref", "form", "indexed", "key", "known_at", "model_download",
     "more", "next_chunk_id", "next_cursor", "next_offset", "not_ready", "original_tag", "period_accession",
     "period_end", "period_published", "report_date", "sector_relevant", "source", "state", "text", "ttm",

@@ -14,6 +14,7 @@ metadata:
 4. **Company extension tags** carry the company's own prefix (`msft:` for Microsoft): they exist only for that company. Never compare an extension tag across companies; a peer reports the same idea under another tag, or not at all.
 5. **Rows are raw:** `valid_date` is the period end; `frequency` is the filed period ('instant' = balance sheet, 'ytd9' = 9-month year-to-date); no derived quarters; the same number may appear under several tags. `known_at` and `filing_ref` say when and where it was filed; `as_of` works as in the point-in-time skill.
 6. **Segments** (e.g. Azure revenue, segment margins) are often not in these rows, which carry no segment axis: they are only in the filing text. Use the `filing-text` skill and quote the filing instead of guessing.
-7. **Cite** the tag, `value`, `unit`, `valid_date` and `filing_ref`; say it is a raw filed value.
+7. **Ambiguous quarter** (`candidates` on a `derived` 'ambiguous' row): open each candidate's inputs with `companies_facts` using the input's `original_tag` and period, then compare the filed values.
+8. **Cite** the tag, `value`, `unit`, `valid_date` and `filing_ref`; say it is a raw filed value.
 
 Out of scope: prices, returns, valuation, consensus estimates, ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.
