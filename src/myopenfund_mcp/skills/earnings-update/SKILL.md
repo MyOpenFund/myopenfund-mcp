@@ -3,7 +3,7 @@ name: earnings-update
 description: Earnings update on an SEC filer's latest quarter - its 10-Q vs the prior quarter and the same quarter last year (derived quarters flagged), MD&A changes quoted, filing time (accepted_utc). Use for "earnings update", "latest quarter", "how was Q3". Not for multi-year trends (company-figures).
 metadata:
   kind: recipe
-  version: 0.4.0
+  version: 0.4.4
 ---
 
 # Earnings update

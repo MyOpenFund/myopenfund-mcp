@@ -3,7 +3,7 @@ name: raw-xbrl-facts
 description: Raw XBRL facts exactly as filed (any us-gaap tag or company extension tag) with companies_facts, for a line item no standard concept covers, e.g. remaining performance obligations or a company KPI. Use only when company-figures has no concept for it. Not for revenue, capex, debt or ratios.
 metadata:
   kind: base
-  version: 0.4.0
+  version: 0.4.4
 ---
 
 # Raw XBRL facts
