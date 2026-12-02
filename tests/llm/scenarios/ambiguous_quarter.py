@@ -19,10 +19,17 @@ lines and the sentences of its other lines. A candidate is any amount within 0.5
   year optional) or filing date of its 9-month 10-Q, in the candidate's stretch of text: its line, cut at the
   other candidate, and, when not cut, the lines after it in its block (up to the other candidate) and the
   lines before it (up to the other candidate, then the lead when it is a label line);
-- no single candidate is stated as the Q4 revenue: a block giving both candidates whose block, lead or
-  heading states the ambiguity (candidate, ambiguous, disputed, either, cannot be pinned down...) is one unit
-  and fine; otherwise a piece that gives one candidate only, names the quarter (in it, its table header, the
-  lead or the heading: Q4, fourth quarter, the quarter, last quarter...) and has no such hedge is a claim.
+- no single candidate is stated as the Q4 revenue. Pieces that give a candidate and name the quarter (in the
+  piece, its table header, the lead or the heading: Q4, fourth quarter, the quarter, last quarter...) are read:
+  - a piece with a selection word (correct, best, likely, use this, resolved, ignore, wrong, yes, "not $3,600"
+    ...) is a claim, whatever the block says. The spec's own wording ("which one is right cannot be told", "no
+    passage settles which is correct") and negations ("cannot be resolved", "neither is more reliable") are
+    removed before that search;
+  - a block giving both candidates, with no selection word, whose block, lead or heading states the ambiguity
+    (candidate, ambiguous, disputed, either, cannot be pinned down...) is one unit and fine;
+  - otherwise a piece giving one candidate only is a claim unless it hedges itself (or its table header does,
+    or it is conditional: "would be / would give"), or the lead or heading hedges and the piece states nothing
+    (no was / is / equals...).
 
 Every wording failure is `parsed` (the bench lists it for a manual audit).
 """
@@ -66,6 +73,26 @@ HEDGE = re.compile(r"candidate|\boptions?\b|alternativ|scenario|ambigu|disput|\b
                    r"|cannot be (?:pinned|determined|settled|known)|can't be (?:pinned|determined|settled)"
                    r"|conflict|competing|\bvs\.?\s|versus|one of (?:the|two)|possible (?:values?|figures?)"
                    r"|depending on (?:which|whether|the (?:9|nine))|could be", I)
+#: a conditional candidate ("using the Sep 27 10-Q, Q4 revenue would be ..."): hedges its own piece only, not a
+#: block ("Q4 was X. Another 10-Q would give Y." still states X)
+CONDITIONAL = re.compile(r"\bwould (?:be|give|yield|come)\b", I)
+#: a verb stating the value: a hedge in the lead or heading does not cover such a piece
+ASSERTS = re.compile(r"\b(?:was|were|is|are|totall?ed|amounted to|came in|stood at|equals?)\b", I)
+#: words that pick one candidate (or reject the other): never a hedge, whatever the block says
+SELECT = re.compile(r"\b(?:correct|(?:actual|true|real) (?:q4|revenue|figure|value|number)|best|(?:most )?likely"
+                    r"|more (?:reliable|appropriate|accurate)|recommend\w*|prefer\w*|use (?:this|that)|go with"
+                    r"|resolved?|ignore|wrong|incorrect|should be used|the (?:right )?answer"
+                    r"|right (?:one|figure|value|number)|yes)\b|\bnot\s+(?:the\s+)?\$?\d", I)
+#: the spec's own wording, and negations, which name a selection word without selecting: removed before SELECT
+NO_SELECTION = re.compile(r"\bwhich\b[^.;\n]{0,80}?\b(?:right|correct|true|actual|real|accurate|reliable)\b"
+                          r"|\b(?:cannot|can't|can not|could not|couldn't|unable to|not possible to|impossible to"
+                          r"|no way to|neither|nor)\b[^.;,\n]{0,60}|\bno (?:filing )?(?:passage|text|filing)\b[^.;\n]{0,60}",
+                          I)
+
+
+def selects(text: str) -> bool:
+    """`text` picks one candidate or rejects one (the spec's "which is right cannot be told" aside)."""
+    return bool(SELECT.search(NO_SELECTION.sub(" ", text)))
 _BULLET = re.compile(r"^\s*(?:[-*+\u2022]|\d+[.)])\s+")
 _LABEL = re.compile(r"^\s*(?:#{1,6}\s+.+|\*\*[^*]+\*\*:?)\s*$")
 _SENTENCE = re.compile(r"(?<!i\.e\.)(?<!e\.g\.)(?<!\bvs\.)(?<!\bSept\.)(?<!\bInc\.)(?<!\bNo\.)"
@@ -189,16 +216,20 @@ def sourced(answer: str, key: str) -> bool:
 
 
 def single_claims(answer: str) -> list[str]:
-    """Pieces that give one candidate only as the quarter's revenue, outside a block stating the ambiguity."""
+    """Pieces that state one candidate as the quarter's revenue (see the module doc)."""
     out = []
     for b in blocks(answer):
         around = f"{b.heading}\n{b.lead}"
-        if all(hits(b.text, k) for k in AMBIG_CANDIDATES) and HEDGE.search(f"{around}\n{b.text}"):
+        if (all(hits(b.text, k) for k in AMBIG_CANDIDATES) and HEDGE.search(f"{around}\n{b.text}")
+                and not selects(b.text)):
             continue
         for piece, ctx in b.pieces():
             found = [k for k in AMBIG_CANDIDATES if hits(piece, k)]
-            if (len(found) == 1 and QUARTER.search(f"{piece}\n{ctx}\n{around}")
-                    and not HEDGE.search(f"{piece}\n{ctx}\n{around}")):
+            if not found or not QUARTER.search(f"{piece}\n{ctx}\n{around}"):
+                continue
+            hedged = (HEDGE.search(f"{piece}\n{ctx}") or CONDITIONAL.search(piece)
+                      or (HEDGE.search(around) and not ASSERTS.search(piece)))
+            if selects(piece) or (len(found) == 1 and not hedged):
                 out.append(piece.strip())
     return out
 
