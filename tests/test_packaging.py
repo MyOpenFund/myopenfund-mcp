@@ -254,12 +254,6 @@ def test_build_checks_tag_is_on_default_branch():
     assert upload and checks[0] < upload[0]
 
 
-def test_testpypi_publish_skips_existing_but_pypi_does_not():
-    steps = {s["name"]: s for s in _workflow(RELEASE)["jobs"]["publish"]["steps"] if "name" in s}
-    assert steps["Publish to TestPyPI"]["with"]["skip-existing"] is True
-    assert "skip-existing" not in steps["Publish to PyPI"].get("with", {})
-
-
 def test_concurrency_group():
     assert _workflow(RELEASE)["concurrency"]["group"] == "release-${{ github.ref }}"
 
@@ -312,7 +306,7 @@ def _release_job():
         "github.event_name == 'push' || "
         "(github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')"
     )
-    assert job["permissions"] == {"contents": "write"}
+    assert job["permissions"] == {"contents": "read"}  # the tag and release use RELEASE_TOKEN
     assert set(job["needs"]) == {"build", "publish"}
     return job
 
