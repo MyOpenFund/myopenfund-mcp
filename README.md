@@ -254,7 +254,16 @@ resting on a derived quarter, TTM included, says `derived input` (was `from deri
 null on TTM rows). company-corpus 0.4.0 also changes what is shown: a quarterly filer's 6-month row is hidden
 where a quarter derived in a year with a filed quarter ends, a fiscal year-end H2 included; older semiannual
 years of a company that later files quarters get their metrics; and competing derivations of one quarter
-give no quarter rather than one picked by row order. Upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the extras you use).
+give no quarter rather than one picked by row order (since 0.4.4 they give a gap row, see below). Upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the extras you use).
+
+**Upgrading from 0.4.3.** 0.4.4 needs `myopenfund-company-corpus` 0.5.0 (`[companies]` asks for
+`>=0.5.0,<0.6`), which explains the quarters it used to leave out. `derived` gains two values: `ambiguous`
+(a concept row: a derived quarter whose competing derivations disagree) and `ambiguous input` (a metric row
+resting on one). On those rows `value` is null, and a concept gap row has `original_tag` null. Two keys are new,
+present only on gap rows: `candidates` (concept gap rows) and `ambiguous_inputs` (metric gap rows). Metric rows
+with a null value can therefore appear: a client that assumed every metric row has a value must test for null.
+Per company-corpus's FINANCIALS.md 0.5.0 notes, a few TTM values that rested on a hidden pick are gone.
+Upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the extras you use).
 
 **Upgrading from 0.4.1.** 0.4.2 needs `myopenfund-market-data` 0.1.1 (`[market]` asks for `>=0.1.1,<0.2`):
 `market_prices` accepts ISINs and exchange-qualified tickers (`"SAP GY"`), resolves a ticker on the requested
@@ -937,6 +946,10 @@ them `0700` for its own uid). Configuration:
     (`as_of` before it: absent).
   - `period_published` and `period_accession`, on every concept row: the filing that first published the
     row's period (for a derived quarter, the 10-Q for Q2/Q3, the 10-K for Q4); null when unknown.
+  - gap rows (company-corpus 0.5.0): where competing derivations of one quarter disagree, the quarter is
+    listed as a row with `derived` 'ambiguous', `value` null, `original_tag` null and `candidates` (each
+    candidate value with its inputs); a metric resting on it says `ambiguous input`, has `value` null and
+    lists `ambiguous_inputs`. Both keys exist on gap rows only. Never pick a candidate as the value.
 
   The filed 6-month year-to-date rows of a company that files quarters are derivation inputs: they are
   hidden where a filed quarter ends, where a quarter derived in a fiscal year with a filed quarter ends, and
@@ -1332,7 +1345,7 @@ are excluded by default and run with an explicit marker:
 - `pytest -m integration tests/integration/test_no_vault_real.py`: the companies tools against the real SEC (no store), with `MOF_SEC_CONTACT` set: quarterly capex and total debt of the scenario's five companies since 2022, and values checked by hand against their 10-K text. `pytest -m models` on the same file indexes real 10-Ks (downloads the embedding model once, before any timing, unless `MOF_MCP_IT_MODELS_DIR` points at a folder holding it): the first quotable passage of each company within `MOF_MCP_IT_FIRST_PASSAGE_S` (default 120 s) of `companies_fetch_filings`, each company fetched alone and the five fetched in one call, and a French question over the Microsoft FY2024 10-K finding its Item 7 (optional: `MOF_MCP_IT_CACHE_DIR`, `MOF_MCP_IT_INDEX_TIMEOUT_S`, default 1800; set `MOF_RAG_ONNX_PROVIDER=coreml` to measure a Mac's accelerator).
 - `pytest -m integration tests/integration/test_store_vs_live.py`: the same companies read from a real store and from SEC live, at the same `as_of`, with `MOF_MCP_IT_COMPANIES_CATALOG`, `MOF_MCP_IT_COMPANIES_DATA_ROOT` and `MOF_SEC_CONTACT` set: at least `MOF_MCP_IT_PARITY_MIN_SHARE` (default 0.99) of the rows equal, every difference printed (optional: `MOF_MCP_IT_PARITY_COMPANIES`, `MOF_MCP_IT_PARITY_AS_OF`, default 2025-06-30, `MOF_MCP_IT_PARITY_FROM`, default 2022-01-01, `MOF_MCP_IT_COMPANIES_TIMEOUT_S`, `MOF_MCP_IT_CACHE_DIR`).
 - `pytest -m llm`: scripted sessions with a local model, with `MOF_MCP_IT_OLLAMA_URL` set (optional: `MOF_MCP_IT_OLLAMA_MODEL`, default `qwen3:4b` for the scenario test; `MOF_MCP_IT_OLLAMA_TIMEOUT_S`, default 300 s per model answer, to raise on a slow CPU; see [Local models](https://github.com/MyOpenFund/myopenfund-mcp#local-models)).
-- Skill benches (manual, never in CI): `python tests/llm/bench.py --runner ollama|claude --runs 6` runs every scenario with and without skills (Ollama needs `MOF_MCP_IT_OLLAMA_URL`; `claude` needs the Claude Code CLI) and writes a report (default `bench-<runner>.md`), the gate and the `.jsonl` with every answer; `bench.py gate bench-claude.jsonl` re-checks the gate; `python tests/llm/trigger_eval.py --runner claude --model haiku` measures which skill each of 20 questions loads. Start with a one-run smoke (`--scenarios capex --models haiku --runs 1 --keep-workdirs --out smoke-claude.md`). Claude Code runs are capped (`--max-turns-margin`, optional `--max-budget-usd`), never get `ANTHROPIC_API_KEY` unless `--allow-api-key`, and the bench aborts (exit 3) on an isolation failure or 3 not-scored runs in a row; see the docstring of `tests/llm/bench.py`.
+- Skill benches (manual, never in CI): `python tests/llm/bench.py --runner ollama|claude --runs 6` runs every scenario with and without skills (Ollama needs `MOF_MCP_IT_OLLAMA_URL`; `claude` needs the Claude Code CLI) and writes a report (default `bench-<runner>.md`), the gate and the `.jsonl` with every answer; `bench.py gate bench-claude.jsonl` re-checks the gate (`gate --reduced` checks the reduced gate: haiku, the with arm, a few scenarios); `python tests/llm/trigger_eval.py --runner claude --model haiku` measures which skill each of 20 questions loads. Start with a one-run smoke (`--scenarios capex --models haiku --runs 1 --keep-workdirs --out smoke-claude.md`). Claude Code runs are capped (`--max-turns-margin`, optional `--max-budget-usd`), never get `ANTHROPIC_API_KEY` unless `--allow-api-key`, and the bench aborts (exit 3) on an isolation failure or 3 not-scored runs in a row; see the docstring of `tests/llm/bench.py`.
 
 Build the image with `docker build -t myopenfund-mcp .`; `docker run --rm myopenfund-mcp myopenfund-mcp
 --help` lists the commands.
