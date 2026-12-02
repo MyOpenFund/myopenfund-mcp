@@ -35,7 +35,7 @@ A table, one row per claim: the claim quoted, verdict, source value (scaled, uni
 
 - Fiscal year ≠ calendar year: "2024 revenue" of Microsoft is FY2024, ended 2024-06-30. Say which fiscal year you matched and its fiscal year end.
 - A value whose `known_at` is after the text's date was not public yet: it cannot verify the text (verdict **not found as of <the text's date>**).
-- A `derived` 'ambiguous' row has no value, only `candidates`: a claim matching one is "one possible value", not "confirmed"; give every candidate with its `filing_ref`.
+- A `derived` 'ambiguous' row has no value, only `candidates`: a claim matching one is "one possible value", not "confirmed"; a metric 'ambiguous input' rests on a disputed quarter, also not confirmable.
 - `derived` set on a quarter = computed from year-to-date filings, not filed: say so.
 - Units as returned: '%' is already a percentage; 'USD' is dollars. Values and signs as returned: compare magnitudes when the text drops a sign, and say so.
 - Metric rows have no `filing_ref`: cite the filing of the same company and `period_end`.
