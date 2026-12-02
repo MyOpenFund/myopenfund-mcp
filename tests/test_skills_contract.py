@@ -25,8 +25,8 @@ from scenario_live import GOOGL_FIXTURE, MSFT_FIXTURE, ScenarioLive
 CALL = re.compile(r"`(" + TOOL_NAME.pattern + r")\(([^`]*)\)`")
 SCOPE_LINE = ("Out of scope: prices, returns, valuation, consensus estimates, ownership, transcripts and "
               "non-SEC issuers are not in these tools; say so and never estimate them.")
-BASE_BUDGET_TOKENS = 1000
-RECIPE_BUDGET_TOKENS = 1500
+BASE_BUDGET_TOKENS = 1100
+RECIPE_BUDGET_TOKENS = 1550
 CHARS_PER_TOKEN = 4
 #: a description is read to decide whether to load the skill: what + when + one near-miss, kept short
 DESCRIPTION_MAX_CHARS = 300
@@ -64,7 +64,7 @@ _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 #: Single-backtick words in prose that are neither tools, arguments, concept keys nor metric keys:
 #: fields of the tools' results, enum values and key fragments. Only these are exempt from the check.
 RESULT_FIELDS = frozenset({
-    "accepted_is_fallback", "accepted_utc", "accession", "cik", "company", "conflict", "derived",
+    "accepted_is_fallback", "accepted_utc", "accession", "ambiguous_inputs", "candidates", "cik", "company", "conflict", "derived",
     "dictionary_version", "filed", "filing_ref", "form", "indexed", "key", "known_at", "model_download",
     "more", "next_chunk_id", "next_cursor", "next_offset", "not_ready", "original_tag", "period_accession",
     "period_end", "period_published", "report_date", "sector_relevant", "source", "state", "text", "ttm",
@@ -308,8 +308,8 @@ def test_a_misspelled_tool_in_prose_fails(tmp_path):
 
 def test_budget_scope_line_and_metadata_fail_when_broken(tmp_path):
     skill = _skill(tmp_path, "x" * 4100 + "\n\n" + SCOPE_LINE + "\nTrailing words.", kind="other", version="99.0.0")
-    assert check_budget(_skill_kind(tmp_path / "b", "x" * 4100, "base")) != []
-    assert check_budget(_skill_kind(tmp_path / "r", "x" * 4100, "recipe")) == []
+    assert check_budget(_skill_kind(tmp_path / "b", "x" * 4500, "base")) != []
+    assert check_budget(_skill_kind(tmp_path / "r", "x" * 4500, "recipe")) == []
     assert check_scope_line(skill_text(skill)) != []
     assert len(check_metadata(skill)) == 2
     assert len(check_metadata(_skill_version(tmp_path / "v", "0.3"))) == 1

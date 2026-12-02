@@ -1359,3 +1359,66 @@ async def test_fundamentals_pages_with_derived_rows_equal_the_full_page(ytd_stor
         if cursor is None:
             break
     assert rows == full["rows"]
+
+
+# --- explained gap rows (company-corpus 0.5.0) -----------------------------------------------------
+
+def _gap_view(monkeypatch, extra):
+    """The real view plus hand-built gap rows (the fixture has no genuinely ambiguous quarter)."""
+    from company_corpus.concepts import view
+
+    real = view.fundamentals_rows
+    monkeypatch.setattr(view, "fundamentals_rows", lambda rows, summaries, **kw: real(rows, summaries, **kw) + extra)
+
+
+def _concept_gap():
+    leg = {"frequency": "quarterly", "period_start": dt.date(2024, 4, 1), "valid_date": dt.date(2024, 6, 30),
+           "value": 40.0, "original_tag": REV, "filing_ref": "0000000000-24-000001",
+           "source_doc_id": "doc-1", "known_at": dt.datetime(2024, 8, 1, 20, tzinfo=dt.UTC)}
+    return {"kind": "concept", "concept": "capex", "valid_date": dt.date(2024, 9, 30), "frequency": "quarterly",
+            "value": None, "unit": "USD", "original_tag": None, "filing_ref": "0000000000-24-000002",
+            "source_doc_id": "doc-2", "known_at": dt.datetime(2024, 11, 1, 20, tzinfo=dt.UTC),
+            "location": "derived", "conflict": False, "derived": "ambiguous", "period_start": None,
+            "on_statement": True, "review_status": None, "dictionary_version": "2.1.0",
+            "period_published": None, "period_accession": None,
+            "candidates": [{"value": 10.0, "formula": "9M - 6M", "period_start": dt.date(2024, 7, 1),
+                            "inputs": [leg, leg]}]}
+
+
+def _metric_gap():
+    return {"kind": "metric", "period_end": dt.date(2024, 9, 30), "frequency": "quarterly",
+            "key": "capex_intensity", "label": "Capex intensity", "value": None, "unit": "%", "ttm": False,
+            "sector_relevant": True, "derived": "ambiguous input",
+            "ambiguous_inputs": [{"concept": "capex", "period_end": dt.date(2024, 9, 30)}]}
+
+
+async def test_fundamentals_concept_gap_row_passes_through(ytd_store, monkeypatch):
+    _gap_view(monkeypatch, [_concept_gap()])
+    res = await _call(ytd_store, "companies_fundamentals", {
+        "companies": [GOOGL], "concepts": ["capex"], "frequency": "quarterly"})
+    (gap,) = [r for r in res["rows"] if r["derived"] == "ambiguous"]
+    assert gap["value"] is None and gap["kind"] == "concept" and gap["original_tag"] is None
+    (cand,) = gap["candidates"]
+    assert (cand["value"], cand["formula"], cand["period_start"]) == (10.0, "9M - 6M", "2024-07-01")
+    assert cand["inputs"][0]["known_at"] == "2024-08-01T20:00:00+00:00"
+    assert gap["known_at"] == "2024-11-01T20:00:00+00:00"
+
+
+async def test_fundamentals_metric_gap_row_passes_through(ytd_store, monkeypatch):
+    _gap_view(monkeypatch, [_metric_gap()])
+    args = {"companies": [GOOGL], "frequency": "quarterly"}
+    res = await _call(ytd_store, "companies_fundamentals", {**args, "metrics": ["capex_intensity"]})
+    (gap,) = [r for r in res["rows"] if r["derived"] == "ambiguous input"]
+    assert gap["value"] is None
+    assert gap["ambiguous_inputs"] == [{"concept": "capex", "period_end": "2024-09-30"}]
+    res = await _call(ytd_store, "companies_fundamentals", args)  # metrics not requested
+    assert not [r for r in res["rows"] if r["kind"] == "metric"]
+
+
+async def test_metric_gap_row_kept_when_concept_filter_excludes_its_input(ytd_store, monkeypatch):
+    _gap_view(monkeypatch, [_metric_gap()])
+    res = await _call(ytd_store, "companies_fundamentals", {
+        "companies": [GOOGL], "concepts": ["revenue"], "metrics": ["capex_intensity"], "frequency": "quarterly"})
+    assert {r["key"] for r in res["rows"] if r["kind"] == "concept"} == {"revenue"}
+    (gap,) = [r for r in res["rows"] if r["derived"] == "ambiguous input"]
+    assert gap["ambiguous_inputs"][0]["concept"] == "capex"

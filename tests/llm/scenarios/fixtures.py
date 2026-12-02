@@ -464,3 +464,49 @@ def documents(companies: Iterable[FixtureCompany], render) -> dict[str, str]:
 
 def by_cik(companies: Sequence[FixtureCompany]) -> dict[str, FixtureCompany]:
     return {c.cik: c for c in companies}
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Ambiguous quarter: Dunmore Holdings, a calendar-year filer in a merger year (Viatris-shaped, fictional).
+# Trap: its fiscal 2025 has two nine-month revenue figures with the same start (2025-01-01): the 10-Q of the
+# legacy registrant, on its 52/53-week calendar (to 2025-09-27), and the 10-Q of the combined registrant
+# (to 2025-09-30). No quarterly revenue is filed for Q4 2025, so company-corpus derives it as FY - 9M from
+# either one: two candidates far beyond rounding, so a gap row (`derived` 'ambiguous') with no value and both
+# candidates. No filing text settles which one is right.
+# ---------------------------------------------------------------------------------------------------------
+
+DNMR = "0001930001"
+DNMR_NAME, DNMR_TICKER = "DUNMORE HOLDINGS INC", "DNMR"
+AMBIG_FILINGS = {  # name -> (form, report date, filed, accepted)
+    "q3_legacy": ("10-Q", D(2025, 9, 27), D(2025, 11, 5), at(D(2025, 11, 5), 20, 14, 2)),
+    "q3_combined": ("10-Q", D(2025, 9, 30), D(2025, 11, 13), at(D(2025, 11, 13), 21, 6, 30)),
+    "k_25": ("10-K", D(2025, 12, 31), D(2026, 2, 26), at(D(2026, 2, 26), 21, 1, 12)),
+}
+AMBIG_REFS = {k: sec_filing(DNMR, accession(DNMR, filed.year, n), form, report, filed, accepted)
+              for n, (k, (form, report, filed, accepted)) in enumerate(AMBIG_FILINGS.items(), start=41)}
+AMBIG_START = D(2025, 1, 1)
+AMBIG_Q4 = D(2025, 12, 31)
+AMBIG_FY_REVENUE = 12_000
+#: filing -> the nine-month revenue it files (from AMBIG_START to its report date), millions
+AMBIG_9M = {"q3_legacy": 8_400, "q3_combined": 8_050}
+#: the Q4 2025 revenue candidates, FY - 9M, millions: 9M filing -> candidate
+AMBIG_CANDIDATES = {k: AMBIG_FY_REVENUE - v for k, v in AMBIG_9M.items()}
+
+
+def _ambig_facts() -> list[dict]:
+    out = [f for k, v in AMBIG_9M.items()
+           for f in facts_of(AMBIG_REFS[k], AMBIG_REFS[k].report_date, AMBIG_START, "ytd9", {"revenue": v})]
+    return out + facts_of(AMBIG_REFS["k_25"], AMBIG_Q4, AMBIG_START, "annual", {"revenue": AMBIG_FY_REVENUE})
+
+
+AMBIG_COMPANY = filer(DNMR, DNMR_NAME, DNMR_TICKER, (12, 31), list(AMBIG_REFS.values()), _ambig_facts())
+
+
+def ambig_document(ref: FilingRef) -> str:
+    """Generic text: nothing in it says which nine-month figure (so which Q4) is right."""
+    kind = "QUARTERLY REPORT ON FORM 10-Q" if ref.form == "10-Q" else "ANNUAL REPORT ON FORM 10-K"
+    head = "Item 2" if ref.form == "10-Q" else "Item 7"
+    return (f"# {DNMR_NAME} {kind}\n\nFor the period ended {ref.report_date:%B %d, %Y}.\n\n## PART I\n\n"
+            "## Item 1. Business\n\nDunmore Holdings makes generic medicines and consumer health products.\n\n"
+            f"## PART II\n\n## {head}. Management's Discussion and Analysis\n\nThe combination of the two "
+            "businesses was completed during the year. Results are presented in millions of dollars.\n")

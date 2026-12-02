@@ -3,12 +3,12 @@ name: company-figures
 description: Standard financials of SEC filers (revenue, capex, cash flow, debt, margins, ROE, TTM ratios) with companies_fundamentals; peers aligned by fiscal year; growth computed from rows. Use for any figure, trend or ratio question on US-listed companies. Not for raw XBRL tags (raw-xbrl-facts).
 metadata:
   kind: base
-  version: 0.4.0
+  version: 0.4.4
 ---
 
 # Company figures
 
-1. **Identify.** With only a name, call `companies_resolve(query='Alphabet')` and pass the CIK. Several candidates = ambiguous: pick by CIK or ask. A ticker or CIK goes straight into `companies`.
+1. **Identify.** With only a name, call `companies_resolve(query='Alphabet')` and pass the CIK. Several candidates: pick by CIK or ask. A ticker or CIK goes straight into `companies`.
 2. **Standard items and ratios come from `companies_fundamentals`**, not `companies_facts`. Example: `companies_fundamentals(companies=['MSFT'], concepts=['capex'], metrics=['capex_intensity'], frequency='annual', period_from='2020-01-01', period_to='2024-12-31')`.
    - `concepts=` keys: `revenue`, `gross_profit`, `operating_income`, `net_income`, `cfo`, `capex`, `buybacks`, `dividends_paid`, `cash`, `debt_total`, `long_term_debt`, `equity`, `eps_diluted`. A wrong key returns `[unknown_concept]` with the valid list.
    - `metrics=` keys (ratios computed for you): `gross_margin`, `operating_margin`, `net_margin`, `roe`, `roic`, `free_cash_flow`, `capex_intensity`, `total_debt`, `net_debt`, `net_debt_to_ebitda`, `current_ratio`. Trailing twelve months: the `_ttm` key (`operating_margin_ttm`, `roe_ttm`), row `ttm` true. `roe`, `roic`, `net_debt_to_ebitda` exist on annual rows only.
@@ -20,6 +20,7 @@ metadata:
 5. **Growth is not a metric: compute it from rows** of the same frequency and show the formula: YoY = value_t / value_t-1 - 1; CAGR = (last / first)^(1 / years) - 1, years = fiscal years between first and last.
 6. **Traps (say them when they apply):**
    - Rows with `derived` set are quarters computed from year-to-date filings (Q4 = FY - 9M), not filed: flag them.
+   - `derived` 'ambiguous' = no value, disputed (not unreported): say so, lead with every `candidates` value and its inputs' `filing_ref`; a preference may follow, marked unconfirmed unless a quoted filing passage proves it. A metric row 'ambiguous input' names the disputed quarter in `ambiguous_inputs`.
    - Amazon's `annual` rows also hold trailing-twelve-month values from its 10-Qs (at quarter ends): for fiscal years keep only the December 31 rows.
    - Banks and insurers (known from the name or the filing): EBITDA, net debt, debt with leases, coverage, liquidity and working-capital ratios, gross margin, asset turnover, ROIC and capex intensity are low-information: say so. On this server `sector_relevant` is null on those ratios (true on the others) for every company: it never identifies a bank.
    - `total_payout` is a percentage of free cash flow, not a dollar sum.

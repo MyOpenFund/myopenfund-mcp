@@ -3,7 +3,7 @@ name: fact-check
 description: Fact-check a text (letter, memo, marketing) against SEC filings - each figure verified, differs, verified as of a date (restated since) or not found, with source value, as_of, filing and url. Use for "check these figures", "is this right". Not for fetching new figures (company-figures).
 metadata:
   kind: recipe
-  version: 0.4.0
+  version: 0.4.4
 ---
 
 # Fact check
@@ -14,7 +14,7 @@ metadata:
 
 1. **List the claims.** For each figure: company, item, period, value, unit, the words quoted. Note the text's date (given by the user or written in it); if none, ask or use today and say so.
 2. **Out of scope first, no call:** a share price, return, valuation multiple, consensus estimate, ownership stake or transcript figure is **not found**: these tools do not hold it (give the scope line below). Never estimate it.
-3. **Identify** each company: `companies_resolve(query='Microsoft')`; take the CIK (several candidates = ambiguous: pick by CIK or ask).
+3. **Identify** each company: `companies_resolve(query='Microsoft')`; take the CIK (several candidates: pick by CIK or ask).
 4. **Value as of the text's date**, one call per company group. At most 10 companies per call by default (`[too_many_companies]` otherwise): split larger sets. There is no metrics-only call: always pass at least one concept, or you get all ~70 concepts. `companies_fundamentals(companies=['MSFT'], concepts=['revenue', 'net_income'], metrics=['operating_margin'], frequency='annual', period_from='2023-01-01', period_to='2024-12-31', as_of='2024-09-30T23:59:59Z')` (`as_of` = the text's date, `T23:59:59Z` to include that day's filings). While `next_cursor` is not null, call again with the same arguments plus `cursor=` set to it unchanged.
 5. **Value now:** the same call without `as_of`. Compare the two by `value`, `filing_ref`, `known_at`.
 6. **Not a standard concept** (e.g. remaining performance obligations): raw tag, same two `as_of`: `companies_facts(companies=['MSFT'], tags=['us-gaap:RevenueRemainingPerformanceObligation'], period_from='2024-06-30', period_to='2024-06-30', as_of='2024-09-30T23:59:59Z')`.
@@ -35,6 +35,7 @@ A table, one row per claim: the claim quoted, verdict, source value (scaled, uni
 
 - Fiscal year ≠ calendar year: "2024 revenue" of Microsoft is FY2024, ended 2024-06-30. Say which fiscal year you matched and its fiscal year end.
 - A value whose `known_at` is after the text's date was not public yet: it cannot verify the text (verdict **not found as of <the text's date>**).
+- A `derived` 'ambiguous' row has no value, only `candidates`: a claim matching one candidate is not **verified**: say "one possible value" and give every candidate; matching none = **differs**; a metric 'ambiguous input' rests on a disputed quarter, also not confirmable.
 - `derived` set on a quarter = computed from year-to-date filings, not filed: say so.
 - Units as returned: '%' is already a percentage; 'USD' is dollars. Values and signs as returned: compare magnitudes when the text drops a sign, and say so.
 - Metric rows have no `filing_ref`: cite the filing of the same company and `period_end`.
