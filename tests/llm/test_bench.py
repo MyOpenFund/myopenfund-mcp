@@ -113,6 +113,70 @@ def test_gate_flags_a_recipe_scenario_never_run():
     assert len(lines) == 6 and all("0 scored runs of 6" in line for line in lines)  # 3 models x 2 arms
 
 
+def reduced(**passes: int) -> list[RunResult]:
+    """haiku with cells of the reduced gate's scenarios: each at its baseline, unless `passes` says otherwise."""
+    return [r for s in bench.REDUCED_SCENARIOS
+            for r in cell(passes.get(s, bench.REDUCED_BASELINE[s][0]), scenario=s, arm="with")]
+
+
+def test_reduced_gate_constants():
+    assert bench.REDUCED_MODELS == ("haiku",) and bench.REDUCED_ARMS == ("with",)
+    assert bench.REDUCED_SCENARIOS == ("ambiguous_quarter", "capex", "backtest_panel", "backtest_panel_large")
+    assert bench.REDUCED_BASELINE == {"capex": (4, 6), "backtest_panel": (4, 6), "backtest_panel_large": (6, 6),
+                                      "ambiguous_quarter": (4, 6)}
+    assert set(bench.REDUCED_SCENARIOS) <= set(SCENARIOS) and set(bench.REDUCED_BASELINE) == set(bench.REDUCED_SCENARIOS)
+    assert not bench.is_recipe("ambiguous_quarter") and SCENARIOS["ambiguous_quarter"].skill == "company-figures"
+
+
+def test_reduced_gate_passes_at_baseline():
+    assert bench.reduced_gate(reduced()) == []
+    assert bench.gate(reduced(), models=("haiku",), arms=("with",), scenarios=bench.REDUCED_SCENARIOS,
+                      baseline=bench.REDUCED_BASELINE) == []
+
+
+def test_reduced_gate_fails_below_baseline():
+    lines = bench.reduced_gate(reduced(backtest_panel_large=5, ambiguous_quarter=3))
+    assert len(lines) == 2, lines
+    assert any(line.startswith("backtest_panel_large (backtest-panel) haiku with: 5/6 below 6/6") for line in lines)
+    assert any(line.startswith("ambiguous_quarter (company-figures) haiku with: 3/6 below 4/6") for line in lines)
+    # fewer scored runs than requested is missing data, not a pass
+    short = [r for r in reduced() if not (r.scenario == "capex" and r.run == 5)]
+    short.append(result("capex", run=5, error="claude exit 1: boom"))
+    lines = bench.reduced_gate(short)
+    assert lines == ["capex (company-figures) haiku with: 5 scored runs of 6 requested (1 not scored)"], lines
+    lines = bench.reduced_gate([r for r in reduced() if r.scenario != "ambiguous_quarter"])
+    assert len(lines) == 1 and "ambiguous_quarter" in lines[0] and "0 scored runs of 6" in lines[0], lines
+
+
+def test_reduced_gate_ignores_missing_without_arm():
+    # no without arm, no sonnet or opus, no recipe scenario outside the reduced list: none of it is looked at
+    assert bench.reduced_gate(reduced()) == []
+    # and a without arm that beats with, or another model below the floor, changes nothing
+    noise = cell(6, scenario="capex", arm="without") + cell(0, scenario="capex", model="sonnet")
+    assert bench.reduced_gate(reduced() + noise) == []
+
+
+def test_full_gate_is_unchanged_by_the_reduced_scenarios():
+    assert "ambiguous_quarter" not in bench.recipe_scenarios()  # company-figures is a base skill
+    assert sorted(bench.recipe_scenarios()) == sorted(RECIPES)
+    complete = [r for s in RECIPES for r in matrix(s)]
+    assert bench.gate(complete) == []
+    assert bench.gate(reduced()) != []  # the reduced cells alone do not pass the full gate
+    lines = bench.gate(complete + matrix("ambiguous_quarter", with_=0, without=6))  # never gated in full
+    assert lines == []
+
+
+def test_cli_gate_reduced(tmp_path, capsys):
+    jsonl = tmp_path / "bench-reduced.jsonl"
+    jsonl.write_text("".join(bench.to_json(r) + "\n" for r in reduced()), encoding="utf-8")
+    assert bench.main(["gate", "--reduced", str(jsonl)]) == 0
+    assert capsys.readouterr().out.strip() == "PASS"
+    assert bench.main(["gate", str(jsonl)]) == 1  # the full gate flags the missing cells
+    jsonl.write_text("".join(bench.to_json(r) + "\n" for r in reduced(capex=3)), encoding="utf-8")
+    assert bench.main(["gate", "--reduced", str(jsonl)]) == 1
+    assert "capex (company-figures) haiku with: 3/6 below 4/6" in capsys.readouterr().out
+
+
 def test_errors_are_excluded_from_n():
     results = [r for r in matrix(with_=4, without=4) if not (r.model == "haiku" and r.arm == "with" and r.run == 5)]
     results.append(result(model="haiku", arm="with", run=5, error="Ollama down"))

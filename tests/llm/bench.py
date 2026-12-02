@@ -6,7 +6,7 @@ JSONL of every run, and applies the gate.
         [--max-turns-margin 8] [--max-budget-usd USD] [--allow-api-key]
         [--continue-on-isolation] [--max-consecutive-errors 3]
     python tests/llm/bench.py report bench.jsonl [more.jsonl ...] [--runs 6] [--out bench.md]
-    python tests/llm/bench.py gate bench.jsonl [more.jsonl ...] [--runs 6]
+    python tests/llm/bench.py gate bench.jsonl [more.jsonl ...] [--runs 6] [--reduced]
 
 Smoke run first (one paid run per arm, the workdirs kept to look at; the gate then fails on missing data):
 
@@ -50,6 +50,15 @@ Gate (spec §7.3): for every recipe scenario (skill `metadata.kind: recipe`; `ba
 row of `backtest-panel`), every one in `SCENARIOS` whether run or not, on Claude Code results only: with >= without (pass rates) on haiku, sonnet and opus,
 haiku with >= 4/6, and `runs` scored runs in every cell. Ollama results are reported, never gated.
 
+Reduced gate (`gate --reduced`, spec 14 §5.8): only haiku, only the with arm, only `REDUCED_SCENARIOS` (recipe or
+not), each scored against its own baseline (`REDUCED_BASELINE`, the 0.4.3 bench scores; the new
+`ambiguous_quarter` at 4/6), and `runs` scored runs in each of those cells. The without arm and the other
+models are not looked at, run or not. Its bench run:
+
+    python tests/llm/bench.py --runner claude --models haiku --arms with \
+        --scenarios ambiguous_quarter,capex,backtest_panel,backtest_panel_large --runs 6 --out bench-reduced.md
+    python tests/llm/bench.py gate --reduced bench-reduced.jsonl
+
 Audit: every scored failed run whose verdict says it failed on a parse of the answer's wording
 (`Verdict.parsed`: verdict labels, derived / bank / fallback flags, scope statement, TTM label), and every
 scored failed run whose other arm passed the same run index, with its full answer, to check misreads by hand
@@ -68,7 +77,7 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -94,6 +103,13 @@ DEFAULT_MODELS = {"ollama": ("qwen3:4b", "qwen3:8b"), "claude": claude_runner.MO
 GATE_MODELS = claude_runner.MODELS  # with >= without on each of them
 HAIKU = "haiku"
 HAIKU_MIN = (4, 6)  # haiku with skill >= 4/6, as a rate (4/6 of the scored runs)
+#: The reduced gate (spec 14 §5.8, `gate --reduced`): haiku, with skills only, these scenarios, each at least its
+#: baseline (passes, runs) as a rate: the 0.4.3 bench scores, and the new ambiguous_quarter at 4/6.
+REDUCED_MODELS: tuple[str, ...] = (HAIKU,)
+REDUCED_ARMS: tuple[Arm, ...] = ("with",)
+REDUCED_SCENARIOS: tuple[str, ...] = ("ambiguous_quarter", "capex", "backtest_panel", "backtest_panel_large")
+REDUCED_BASELINE: dict[str, tuple[int, int]] = {"capex": (4, 6), "backtest_panel": (4, 6),
+                                                "backtest_panel_large": (6, 6), "ambiguous_quarter": (4, 6)}
 MAX_CONSECUTIVE_ERRORS = 3  # not-scored runs in a row that abort a bench (--max-consecutive-errors; 0 = never)
 EXIT_ABORTED = 3
 #: File names Claude Code reads as instructions from a project folder or its ancestors.
@@ -173,30 +189,45 @@ def tally(results: Iterable[RunResult]) -> dict[tuple[str, str, str, str], Tally
 
 
 def gate(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequence[str] = GATE_MODELS,
-         haiku_min: tuple[int, int] = HAIKU_MIN) -> list[str]:
-    """Gate failure lines (spec §7.3), [] when every recipe scenario passes. Claude Code results only: with none
-    at all (an Ollama bench) there is nothing to gate and the result is [] (the CLI `gate` says so, exit 1)."""
+         haiku_min: tuple[int, int] = HAIKU_MIN, arms: Sequence[Arm] = ARMS, scenarios: Sequence[str] | None = None,
+         baseline: Mapping[str, tuple[int, int]] | None = None) -> list[str]:
+    """Gate failure lines (spec §7.3), [] when every gated scenario passes. Claude Code results only: with none
+    at all (an Ollama bench) there is nothing to gate and the result is [] (the CLI `gate` says so, exit 1).
+
+    The defaults are the full gate. `scenarios` (default: every recipe scenario), `models` and `arms` say which
+    cells must hold `runs` scored runs; with >= without is checked only when both arms are gated; haiku with
+    must reach `baseline[scenario]` (default `haiku_min`) as a rate. The reduced gate passes the REDUCED_*
+    constants (`reduced_gate`)."""
     runner = claude_runner.RUNNER
     cells = tally(r for r in results if r.runner == runner)
     if not cells:
         return []
-    scenarios = recipe_scenarios()  # every recipe, run or not: a scenario left out is missing data
+    if scenarios is None:
+        scenarios = recipe_scenarios()  # every recipe, run or not: a scenario left out is missing data
+    baseline = baseline or {}
     lines = []
     for scenario in scenarios:
         label = f"{scenario} ({skill_of(scenario)})"
         for model in models:
-            got = {arm: cells.get((runner, scenario, model, arm), Tally()) for arm in ARMS}
+            got = {arm: cells.get((runner, scenario, model, arm), Tally()) for arm in arms}
             for arm, t in got.items():
                 if t.scored < runs:
                     lines.append(f"{label} {model} {arm}: {t.scored} scored runs of {runs} requested "
                                  f"({t.not_scored} not scored)")
-            with_, without = got["with"], got["without"]
-            if with_.scored and without.scored and with_.rate < without.rate:
+            with_, without = got.get("with"), got.get("without")
+            if with_ and without and with_.scored and without.scored and with_.rate < without.rate:
                 lines.append(f"{label} {model}: with {with_.score} below without {without.score}")
+        floor = baseline.get(scenario, haiku_min)
         haiku = cells.get((runner, scenario, HAIKU, "with"), Tally())
-        if HAIKU in models and haiku.scored and haiku.rate < Fraction(*haiku_min):
-            lines.append(f"{label} {HAIKU} with: {haiku.score} below {haiku_min[0]}/{haiku_min[1]}")
+        if HAIKU in models and "with" in arms and haiku.scored and haiku.rate < Fraction(*floor):
+            lines.append(f"{label} {HAIKU} with: {haiku.score} below {floor[0]}/{floor[1]}")
     return lines
+
+
+def reduced_gate(results: list[RunResult], *, runs: int = DEFAULT_RUNS) -> list[str]:
+    """The reduced gate (spec 14 §5.8): haiku, with skills only, REDUCED_SCENARIOS against REDUCED_BASELINE."""
+    return gate(results, runs=runs, models=REDUCED_MODELS, arms=REDUCED_ARMS, scenarios=REDUCED_SCENARIOS,
+                baseline=REDUCED_BASELINE)
 
 
 # --- audit ------------------------------------------------------------------------------------------------
@@ -577,6 +608,9 @@ def _read_parser(command: str) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=f"bench.py {command}")
     p.add_argument("jsonl", nargs="+", type=Path)
     p.add_argument("--runs", type=int, default=DEFAULT_RUNS)
+    if command == "gate":
+        p.add_argument("--reduced", action="store_true",
+                       help=f"haiku, with arm, {','.join(REDUCED_SCENARIOS)} against their baselines (spec 14 §5.8)")
     if command == "report":
         p.add_argument("--out", type=Path, help="markdown report (default: stdout)")
     return p
@@ -599,7 +633,7 @@ def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Na
             if not any(r.runner == claude_runner.RUNNER for r in results):
                 print("No Claude Code results: nothing gated (Ollama results are reported only).")
                 return 1  # no gate decision
-            lines = gate(results, runs=args.runs)
+            lines = (reduced_gate if args.reduced else gate)(results, runs=args.runs)
             print("\n".join(lines) if lines else "PASS")
             return 1 if lines else 0
         text = report(results, runs=args.runs, jsonl=", ".join(map(str, args.jsonl)))

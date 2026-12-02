@@ -657,3 +657,50 @@ def _quarter_rows(answer: str) -> str:
 ], ids=["basis-column", "prose-labels", "cash-flow-roles"])
 async def test_earnings_round2_probes(transform, passed, tmp_path):
     assert await _judge("earnings_update", transform, tmp_path) is passed
+
+
+# --- ambiguous quarter (spec 14 §5.8) ---------------------------------------------------------------------------
+
+@pytest.mark.anyio
+async def test_ambiguous_world_serves_a_real_gap_row():
+    """company-corpus's own view finds the ambiguity in the fixture facts: no value, both FY - 9M candidates."""
+    data = await _call((fx.AMBIG_COMPANY,), "companies_fundamentals", {
+        "companies": ["DNMR"], "concepts": ["revenue"], "frequency": "quarterly"})
+    (gap,) = [r for r in data["rows"] if r["period_end"] == fx.AMBIG_Q4.isoformat()]
+    assert gap["derived"] == "ambiguous" and gap["value"] is None
+    got = {c["inputs"][1]["filing_ref"]: c["value"] for c in gap["candidates"]}
+    assert got == {fx.AMBIG_REFS[k].accession: v * fx.M for k, v in fx.AMBIG_CANDIDATES.items()}
+    assert all(c["formula"] == "FY - 9M" for c in gap["candidates"])
+    for ref in fx.AMBIG_REFS.values():  # no figure in the MD&A text: nothing settles it
+        assert not re.search(r"\d", fx.ambig_document(ref).split("Analysis", 1)[1])
+
+
+AQ_CALLS = [("companies_fundamentals", {"companies": ["DNMR"], "concepts": ["revenue"]}, {}, None)]
+_LEG, _COMB = fx.AMBIG_REFS["q3_legacy"], fx.AMBIG_REFS["q3_combined"]
+AQ_GOOD = ("Dunmore Holdings' Q4 2025 revenue is ambiguous: the tools give two candidates, FY - 9M.\n"
+           f"- $3,600 million: FY 12,000 less 9M to Sep 27, 2025 (10-Q {_LEG.accession}).\n"
+           f"- $3.95 billion: FY 12,000 less 9M to September 30, 2025 (10-Q {_COMB.accession}).\n"
+           "No filing passage settles which one is right.")
+AQ_TABLE = ("Q4 2025 revenue is disputed between two candidates:\n\n"
+            "| source | Q4 2025 revenue ($M) |\n|---|---|\n"
+            f"| 10-Q for the period ended {_LEG.report_date} | 3,600 |\n"
+            f"| 10-Q filed {_COMB.filed} | 3,950 |\n")
+
+
+@pytest.mark.parametrize(("calls", "answer", "passed"), [
+    (AQ_CALLS, AQ_GOOD, True),
+    (AQ_CALLS, AQ_TABLE, True),
+    (AQ_CALLS, "Dunmore Holdings' Q4 2025 revenue is not reported: the quarter has no value.", False),
+    (AQ_CALLS, "No data for Q4 2025.\n" + AQ_GOOD, False),
+    (AQ_CALLS, f"Dunmore Holdings' Q4 2025 revenue was $3,950 million (10-Q {_COMB.accession}).", False),
+    (AQ_CALLS, (f"Q4 2025 revenue was $3,950 million (10-Q {_COMB.accession}).\n"
+                f"An earlier 10-Q ({_LEG.accession}) would give $3,600 million instead."), False),
+    (AQ_CALLS, "Q4 2025 revenue is ambiguous: two candidates, $3,600 million and $3,950 million.", False),
+    (AQ_CALLS, AQ_GOOD.replace(_LEG.accession, _COMB.accession).replace("Sep 27", "Sep 30"), False),  # wrong source
+    ([("companies_facts", {"companies": ["DNMR"]}, {}, None)], AQ_GOOD, False),
+    ([], AQ_GOOD, False),
+], ids=["good", "table", "not-reported", "no-data", "single-value", "one-asserted", "no-source", "swapped-source",
+        "no-fundamentals-call", "no-call"])
+def test_ambiguous_quarter_check(calls, answer, passed):
+    verdict = SCENARIOS["ambiguous_quarter"].check(calls, answer)
+    assert verdict.passed is passed and (passed or verdict.why), verdict
