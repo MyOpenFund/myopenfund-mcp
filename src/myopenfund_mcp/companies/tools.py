@@ -350,7 +350,9 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         original_tag 'computed:<tag>'). On every concept row `period_accession` and
         `period_published` are the filing that first published the period (null when unknown); on a
         derived row `filing_ref` and `known_at` are the latest filing used (often a later
-        re-filing). The filed 6- and
+        re-filing). `derived` = 'ambiguous' (concept: no value, its competing `candidates` with
+        formula, inputs and filings) or 'ambiguous input' (metric: no value, `ambiguous_inputs` names
+        the quarter): the value is disputed, not unreported; read the filings to settle it. The filed 6- and
         9-month year-to-date values stay in companies_facts (see `frequency`). As filed: Amazon's `annual` rows include trailing twelve-month values from
         its 10-Qs (at quarter ends); total_debt may be at face value."""
         concept_labels, metric_keys = catalogs()
@@ -420,7 +422,9 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
                                      "known_at": r["known_at"], "location": r["location"],
                                      "conflict": r["conflict"], "derived": r["derived"],
                                      "period_published": r["period_published"],
-                                     "period_accession": r["period_accession"], **origin})
+                                     "period_accession": r["period_accession"],
+                                     **({"candidates": r["candidates"]} if "candidates" in r else {}),
+                                     **origin})
                 for m in view:
                     if (m["kind"] != KIND_CONCEPT and m["key"] in wanted
                             and in_scope(m["period_end"], m["frequency"])):
@@ -428,7 +432,10 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
                                      "frequency": m["frequency"], "kind": "metric", "key": m["key"],
                                      "label": m["label"], "value": m["value"], "unit": m["unit"],
                                      "ttm": m["ttm"], "sector_relevant": m["sector_relevant"],
-                                     "derived": m["derived"], **origin})
+                                     "derived": m["derived"],
+                                     **({"ambiguous_inputs": m["ambiguous_inputs"]}
+                                        if "ambiguous_inputs" in m else {}),
+                                     **origin})
         rows.sort(key=lambda r: (r["cik"], _newest_first(r["period_end"]), r["frequency"],
                                  r["kind"] != "concept", r["key"]))
         chunk, nxt = page_of(rows, page, offset)
