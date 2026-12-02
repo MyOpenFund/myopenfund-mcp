@@ -20,7 +20,7 @@ metadata:
 5. **Growth is not a metric: compute it from rows** of the same frequency and show the formula: YoY = value_t / value_t-1 - 1; CAGR = (last / first)^(1 / years) - 1, years = fiscal years between first and last.
 6. **Traps (say them when they apply):**
    - Rows with `derived` set are quarters computed from year-to-date filings (Q4 = FY - 9M), not filed: flag them.
-   - `derived` 'ambiguous' = no value, disputed (not unreported): say so, give each `candidates` value with its inputs' `filing_ref`; pick one only if a quoted filing passage proves it. A metric row 'ambiguous input' names the disputed quarter in `ambiguous_inputs`.
+   - `derived` 'ambiguous' = no value, disputed (not unreported): say so, lead with every `candidates` value and its inputs' `filing_ref`; a preference may follow, marked unconfirmed unless a quoted filing passage proves it. A metric row 'ambiguous input' names the disputed quarter in `ambiguous_inputs`.
    - Amazon's `annual` rows also hold trailing-twelve-month values from its 10-Qs (at quarter ends): for fiscal years keep only the December 31 rows.
    - Banks and insurers (known from the name or the filing): EBITDA, net debt, debt with leases, coverage, liquidity and working-capital ratios, gross margin, asset turnover, ROIC and capex intensity are low-information: say so. On this server `sector_relevant` is null on those ratios (true on the others) for every company: it never identifies a bank.
    - `total_payout` is a percentage of free cash flow, not a dollar sum.
