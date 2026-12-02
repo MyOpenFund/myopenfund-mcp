@@ -3,7 +3,7 @@ name: backtest-panel
 description: Point-in-time panel for a backtest - company x period x concept or ratio as known at an as_of date (or one per rebalancing date), event times (accepted_utc), restatements kept out, reproducibility note. Use for "backtest", "panel as of", "no look-ahead". Not for today's figures (company-figures).
 metadata:
   kind: recipe
-  version: 0.4.1
+  version: 0.4.3
 ---
 
 # Backtest panel
@@ -32,7 +32,7 @@ metadata:
 
 - A value is usable from its `known_at` (or the filing's `accepted_utc`), never from `period_end`.
 - Metric rows have no `known_at` or `filing_ref`: use the latest `known_at` (and its `filing_ref`) of the same company's concept rows at that `period_end`, and say so.
-- `derived` set = a quarter computed from year-to-date filings (Q4 = FY - 9M), not filed: its `known_at` is the latest filing used; `period_published` says when the period was first published.
+- `derived` set = a quarter computed from year-to-date filings (Q4 = FY - 9M), not filed: its `known_at` is the latest filing used; `period_published` says when the period was first published. On a metric row, `derived` = 'derived input': the ratio (TTM included) rests on such a quarter.
 - `accepted_is_fallback` true = EDGAR gave no time: `accepted_utc` is 23:59:59 New York on the filing day, a bound. Treat the time as unknown and use the next trading day as the event date.
 - `conflict` true = candidate tags disagree or a later filing changed the value: say so, compare two `as_of`.
 - Fiscal quarters are not calendar quarters: align by `period_end` and state each company's fiscal year end.

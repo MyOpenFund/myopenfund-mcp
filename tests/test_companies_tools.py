@@ -1,3 +1,4 @@
+import datetime as dt
 import threading
 import time
 
@@ -159,7 +160,9 @@ async def test_fundamentals_concepts_and_metrics(store):
     assert set(rev) == {"cik", "name", "period_end", "frequency", "kind", "key", "label", "value", "unit",
                         "original_tag", "filing_ref", "source_doc_id", "known_at", "location", "conflict",
                         "derived", "period_published", "period_accession", "source", "reason"}
-    assert rev["derived"] is rev["period_published"] is rev["period_accession"] is None  # filed
+    assert rev["derived"] is None  # filed
+    # every concept row carries its period's first publication (company-corpus 0.4.0 R4)
+    assert rev["period_published"] is not None and rev["period_accession"] is not None
     nm = next(r for r in res["rows"] if r["key"] == "net_margin")
     assert set(nm) == {"cik", "name", "period_end", "frequency", "kind", "key", "label", "value", "unit",
                        "ttm", "sector_relevant", "derived", "source", "reason"}
@@ -1150,7 +1153,7 @@ async def test_fundamentals_tells_the_as_filed_quirks():
     assert "Q2 = 6M - Q1, Q3 = 9M - 6M, Q4 = FY - 9M" in tool.description
     assert "trailing" in tool.description and "face value" in tool.description
     # `derived` is defined for concept and metric rows, and the provenance of a derived row
-    for words in ("from derived quarter values", "filing_ref", "period_accession", "period_published",
+    for words in ("derived input", "filing_ref", "period_accession", "period_published",
                   "computed:"):
         assert words in tool.description, words
 
@@ -1178,7 +1181,8 @@ async def test_fundamentals_ytd_filer_quarter_by_quarter(ytd_store):
     by_end = {r["period_end"]: r for r in res["rows"]}
     q1, q2, q3, q4 = (by_end[d] for d in ("2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31"))
     assert q1["location"] == "statement" and q1["original_tag"] == CAPEX and q1["filing_ref"] == GOOGL_Q1
-    assert q1["period_published"] is None and q1["period_accession"] is None  # filed: its own filing
+    # filed: the period's first publication is its own filing
+    assert (q1["period_accession"], q1["period_published"]) == (GOOGL_Q1, "2024-04-25")
     for q in (q2, q3, q4):
         assert q["location"] == "derived" and q["original_tag"] == "derived:" + CAPEX
     # filing_ref = the latest filing used (the 6M's 2025 re-filing); period_accession = the filing
@@ -1257,10 +1261,29 @@ async def test_metric_from_derived_quarter_marked(ytd_store):
         "companies": [GOOGL], "metrics": "all", "frequency": "quarterly"})
     ci = {r["period_end"]: r for r in res["rows"] if r["key"] == "capex_intensity"}
     # Q2: filed revenue, derived capex -> the metric rests on a derived quarter
-    assert ci["2024-06-30"]["derived"] == "from derived quarter values"
+    assert ci["2024-06-30"]["derived"] == "derived input"
     assert abs(ci["2024-06-30"]["value"] - 100 * 13186 / 84742) < 1e-9
     assert ci["2024-03-31"]["derived"] is None  # filed inputs only
-    assert all(r["derived"] is None for r in res["rows"] if r["kind"] == "metric" and r["ttm"])
+
+
+async def test_metric_rows_carry_the_view_marks_unchanged(ytd_store, monkeypatch):
+    """The view's metric rows pass through as they are: a TTM resting on a derived quarter keeps its
+    mark (company-corpus 0.4.0 R3; the fixture's history is too short for a real TTM)."""
+    from company_corpus.concepts import view
+
+    real = view.fundamentals_rows
+
+    def with_a_ttm(rows, summaries, **kw):
+        out = real(rows, summaries, **kw)
+        return out + [{"kind": "metric", "period_end": dt.date(2024, 12, 31), "frequency": "quarterly",
+                       "key": "net_margin_ttm", "label": "Net margin (TTM)", "value": 16.0,
+                       "unit": "%", "ttm": True, "sector_relevant": True, "derived": "derived input"}]
+
+    monkeypatch.setattr(view, "fundamentals_rows", with_a_ttm)
+    res = await _call(ytd_store, "companies_fundamentals", {
+        "companies": [GOOGL], "metrics": ["net_margin_ttm"], "frequency": "quarterly"})
+    (ttm,) = [r for r in res["rows"] if r["kind"] == "metric"]
+    assert (ttm["ttm"], ttm["derived"], ttm["value"]) == (True, "derived input", 16.0)
 
 
 async def test_companies_facts_unchanged(ytd_store):
@@ -1297,26 +1320,18 @@ def _spy(monkeypatch, obj, name):
     return calls
 
 
-async def test_fundamentals_summaries_only_when_needed(ytd_store, monkeypatch):
-    """Summaries only when a derived row is output (its period provenance) or metrics are asked;
-    metrics_from_derived only when metrics are asked."""
-    from company_corpus.concepts import quarters
+async def test_fundamentals_summaries_once_per_company(ytd_store, monkeypatch):
+    """Every concept row takes its period's publication from the summaries (company-corpus 0.4.0
+    R4), so they are computed once per company and call, filed rows included."""
     summaries = _spy(monkeypatch, ytd_store, "summaries")
-    from_derived = _spy(monkeypatch, quarters, "metrics_from_derived")
-    res = await _call(ytd_store, "companies_fundamentals", {
-        "companies": [GOOGL], "concepts": ["capex"], "frequency": "annual"})
-    assert [r["frequency"] for r in res["rows"]] == ["annual"]
-    assert summaries == [] and from_derived == []
     res = await _call(ytd_store, "companies_fundamentals", {
         "companies": [GOOGL], "concepts": ["revenue"], "frequency": "quarterly"})
-    assert all(r["derived"] is None for r in res["rows"]) and summaries == []  # filed quarters only
+    assert len(summaries) == 1
+    assert all(r["derived"] is None and r["period_accession"] for r in res["rows"])  # filed quarters
     res = await _call(ytd_store, "companies_fundamentals", {
         "companies": [GOOGL], "concepts": ["capex"], "frequency": "quarterly"})
-    assert len(summaries) == 1 and from_derived == []  # provenance of the derived rows
+    assert len(summaries) == 2
     assert {r["period_accession"] for r in res["rows"] if r["derived"]} == {GOOGL_Q2, GOOGL_Q3, GOOGL_10K}
-    await _call(ytd_store, "companies_fundamentals", {
-        "companies": [GOOGL], "frequency": "annual", "metrics": ["capex_intensity"]})
-    assert len(summaries) == 2 and from_derived
 
 
 async def test_fundamentals_derived_quarter_point_in_time(ytd_store):
