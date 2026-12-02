@@ -1320,7 +1320,7 @@ The tag push and the GitHub Release use `RELEASE_TOKEN`, a fine-grained personal
 Pushing a tag `v<version>` by hand still works: the workflow checks that the tag equals the package version and is on the default branch, then publishes and attaches the files to the Release.
 After the PyPI release the workflow also updates the MCP Registry listing (`server.json`, whose versions must equal `__version__`); to back-fill a version already on PyPI, go to Actions, then mcp-registry, then Run workflow on `main`.
 Publishing the same version to the registry twice may be rejected; bump the version for a new listing.
-If PyPI got the package but the tag or the Release is missing, re-run the failed `github-release` job from Actions, or run the workflow again: the PyPI upload skips files already there, so the run goes on to the tag and the Release.
+If PyPI got the package but the tag is missing, re-run the failed job from Actions, or run the workflow again: the PyPI upload skips files already there, so the run goes on to the tag and the Release. If the tag exists but the Release is missing, re-run only the failed `github-release` job (a new run stops at the existing tag).
 A Dependabot PR that raises a sibling's cap needs the range in `pyproject.toml` edited and the constraints regenerated (`python3.13 scripts/update_constraints.py`); never merge it as a single pin.
 
 The default test run needs no database, network or model. Opt-in suites (`integration`, `models`, `llm`)
