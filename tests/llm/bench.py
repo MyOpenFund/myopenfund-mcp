@@ -5,7 +5,7 @@ JSONL of every run, and applies the gate.
         [--runs 6] [--arms with,without] [--out bench.md] [--force] [--claude PATH] [--keep-workdirs]
         [--max-turns-margin 8] [--max-budget-usd USD] [--allow-api-key]
         [--continue-on-isolation] [--max-consecutive-errors 3]
-    python tests/llm/bench.py report bench.jsonl [more.jsonl ...] [--runs 6] [--out bench.md]
+    python tests/llm/bench.py report bench.jsonl [more.jsonl ...] [--runs 6] [--out bench.md] [--reduced]
     python tests/llm/bench.py gate bench.jsonl [more.jsonl ...] [--runs 6] [--reduced]
 
 Smoke run first (one paid run per arm, the workdirs kept to look at; the gate then fails on missing data):
@@ -53,7 +53,9 @@ haiku with >= 4/6, and `runs` scored runs in every cell. Ollama results are repo
 Reduced gate (`gate --reduced`, spec 14 §5.8): only haiku, only the with arm, only `REDUCED_SCENARIOS` (recipe or
 not), each scored against its own baseline (`REDUCED_BASELINE`, the 0.4.3 bench scores; the new
 `ambiguous_quarter` at 4/6), and `runs` scored runs in each of those cells. The without arm and the other
-models are not looked at, run or not. Its bench run:
+models are not looked at, run or not. A bench run of exactly those cells (the command below) shows the reduced
+gate in its report, after the full gate (which fails on the cells not run), and exits on the reduced gate;
+`report --reduced` adds it to a re-rendered report. Its bench run:
 
     python tests/llm/bench.py --runner claude --models haiku --arms with \
         --scenarios ambiguous_quarter,capex,backtest_panel,backtest_panel_large --runs 6 --out bench-reduced.md
@@ -274,9 +276,10 @@ def _order(values: Iterable[str], preferred: Sequence[str] = ()) -> list[str]:
 
 
 def report(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequence[str] | None = None,
-           arms: Sequence[str] = ARMS, command: str | None = None, jsonl: str | None = None) -> str:
+           arms: Sequence[str] = ARMS, command: str | None = None, jsonl: str | None = None,
+           reduced: bool = False) -> str:
     """The markdown report: gate, one table per scenario (every model x arm, even one with no run), runs not
-    scored, audit list."""
+    scored, audit list. With `reduced`, the reduced gate (spec 14 §5.8) too, right after the full gate."""
     cells = tally(results)
     runners = _order((r.runner for r in results), ("claude", "ollama"))
     out = [f"# Skill bench — {', '.join(runners) or 'no runs'}", ""]
@@ -296,6 +299,15 @@ def report(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequen
         out += [f"- {line}" for line in lines]
     else:
         out.append("No Claude Code results: nothing gated (Ollama results are reported only).")
+    if reduced:
+        out += ["", "## Reduced gate (spec 14 §5.8)", "",
+                (f"{', '.join(REDUCED_MODELS)}, arm {', '.join(REDUCED_ARMS)} only: "
+                 + ", ".join(f"{s} ≥ {REDUCED_BASELINE[s][0]}/{REDUCED_BASELINE[s][1]}" for s in REDUCED_SCENARIOS)
+                 + f"; {runs} scored runs each. This is the decision for a reduced bench: the full gate above then "
+                 "fails on the cells it does not run."), ""]
+        lines = reduced_gate(results, runs=runs)
+        out.append(f"**FAIL** ({len(lines)})" if lines else "**PASS**")
+        out += [f"- {line}" for line in lines]
 
     out += ["", "## Results"]
     for runner in runners:
@@ -608,7 +620,7 @@ def _read_parser(command: str) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=f"bench.py {command}")
     p.add_argument("jsonl", nargs="+", type=Path)
     p.add_argument("--runs", type=int, default=DEFAULT_RUNS)
-    if command == "gate":
+    if command in ("gate", "report"):
         p.add_argument("--reduced", action="store_true",
                        help=f"haiku, with arm, {','.join(REDUCED_SCENARIOS)} against their baselines (spec 14 §5.8)")
     if command == "report":
@@ -616,10 +628,16 @@ def _read_parser(command: str) -> argparse.ArgumentParser:
     return p
 
 
-def _gate_code(results: list[RunResult], runs: int) -> int:
+def _gate_code(results: list[RunResult], runs: int, *, reduced: bool = False) -> int:
     if not any(r.runner == claude_runner.RUNNER for r in results):
         return 0 if results else 1
-    return 1 if gate(results, runs=runs) else 0
+    return 1 if (reduced_gate if reduced else gate)(results, runs=runs) else 0
+
+
+def is_reduced_run(names: Sequence[str], models: Sequence[str], arms: Sequence[str]) -> bool:
+    """A bench run of exactly the reduced gate's cells: it is judged (report, exit code) by the reduced gate."""
+    return (set(names) == set(REDUCED_SCENARIOS) and set(models) == set(REDUCED_MODELS)
+            and set(arms) == set(REDUCED_ARMS))
 
 
 def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Namespace, Log], RunOne] = make_run_one,
@@ -636,12 +654,12 @@ def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Na
             lines = (reduced_gate if args.reduced else gate)(results, runs=args.runs)
             print("\n".join(lines) if lines else "PASS")
             return 1 if lines else 0
-        text = report(results, runs=args.runs, jsonl=", ".join(map(str, args.jsonl)))
+        text = report(results, runs=args.runs, jsonl=", ".join(map(str, args.jsonl)), reduced=args.reduced)
         if args.out:
             args.out.write_text(text, encoding="utf-8")
         else:
             print(text, end="")
-        return _gate_code(results, args.runs)
+        return _gate_code(results, args.runs, reduced=args.reduced)
 
     parser = _run_parser()
     args = parser.parse_args(argv)
@@ -664,7 +682,10 @@ def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Na
     if problem := refuse_overwrite(jsonl, force=args.force):
         print(f"bench.py: {problem}", file=sys.stderr)
         return 2
-    if partial := [n for n in recipe_scenarios() if n not in names]:
+    reduced = is_reduced_run(names, models, arms)
+    if reduced:
+        log("reduced run (spec 14 §5.8): the reduced gate decides the exit code; the report shows both gates")
+    elif partial := [n for n in recipe_scenarios() if n not in names]:
         log(f"partial run (--scenarios): the gate will flag the recipe scenarios not run ({', '.join(partial)}); "
             "fine for a smoke run, rerun them all before any gate decision")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -681,18 +702,19 @@ def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Na
                                 max_consecutive_errors=args.max_consecutive_errors)
         except BenchAborted as exc:
             out.write_text(report(exc.results, runs=args.runs, models=models, arms=arms,
-                                  command=f"{command}  ({exc})", jsonl=jsonl.name), encoding="utf-8")
+                                  command=f"{command}  ({exc})", jsonl=jsonl.name, reduced=reduced), encoding="utf-8")
             log(f"wrote {out} and {jsonl} (aborted)")
             return EXIT_ABORTED
         except KeyboardInterrupt:
             results = load_jsonl([jsonl]) if jsonl.exists() else []
             out.write_text(report(results, runs=args.runs, models=models, arms=arms,
-                                  command=command + "  (interrupted)", jsonl=jsonl.name), encoding="utf-8")
+                                  command=command + "  (interrupted)", jsonl=jsonl.name, reduced=reduced),
+                           encoding="utf-8")
             raise
-    out.write_text(report(results, runs=args.runs, models=models, arms=arms, command=command, jsonl=jsonl.name),
-                   encoding="utf-8")
+    out.write_text(report(results, runs=args.runs, models=models, arms=arms, command=command, jsonl=jsonl.name,
+                          reduced=reduced), encoding="utf-8")
     log(f"wrote {out} and {jsonl}")
-    return _gate_code(results, args.runs)
+    return _gate_code(results, args.runs, reduced=reduced)
 
 
 if __name__ == "__main__":

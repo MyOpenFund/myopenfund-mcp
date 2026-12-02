@@ -177,6 +177,30 @@ def test_cli_gate_reduced(tmp_path, capsys):
     assert "capex (company-figures) haiku with: 3/6 below 4/6" in capsys.readouterr().out
 
 
+def test_a_reduced_bench_run_reports_and_exits_on_the_reduced_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+    logged = []
+
+    def factory(args, log):
+        return lambda scenario, model, arm, run: result(scenario.name, model=model, arm=arm, run=run)
+
+    out = tmp_path / "bench-reduced.md"
+    argv = ["--runner", "claude", "--models", "haiku", "--arms", "with", "--scenarios",
+            ",".join(bench.REDUCED_SCENARIOS), "--runs", "6", "--out", str(out)]
+    assert bench.main(argv, runner_factory=factory, log=logged.append) == 0  # the reduced gate decides
+    text = out.read_text()
+    assert "## Reduced gate (spec 14 §5.8)" in text
+    reduced_part = text.split("## Reduced gate (spec 14 §5.8)")[1].split("## Results")[0]
+    assert "**PASS**" in reduced_part
+    assert any("reduced gate" in line for line in logged), logged
+    assert bench.main(["report", "--reduced", str(out.with_suffix(".jsonl"))]) == 0
+    # a partial run of other scenarios keeps the full gate
+    other = tmp_path / "smoke.md"
+    assert bench.main(["--runner", "claude", "--models", "haiku", "--arms", "with", "--scenarios", "capex",
+                       "--runs", "1", "--out", str(other)], runner_factory=factory, log=logged.append) == 1
+    assert "Reduced gate" not in other.read_text()
+
+
 def test_errors_are_excluded_from_n():
     results = [r for r in matrix(with_=4, without=4) if not (r.model == "haiku" and r.arm == "with" and r.run == 5)]
     results.append(result(model="haiku", arm="with", run=5, error="Ollama down"))

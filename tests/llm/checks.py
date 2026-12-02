@@ -213,7 +213,9 @@ def _csv(line: str) -> str:
     """A CSV line ('ADLR,2024-03-31,410') or a record line ('revenue=410; cik=...'): its fields spaced out
     so each number reads alone."""
     line = re.sub(r"(?<=\w)=(?=-?\d)", "= ", line)
-    return line.replace(",", " , ") if line.count(",") >= 2 and ", " not in line else line
+    # a CSV line has a comma that is no thousands separator ('3,600' and '$12,000M' are amounts, not fields)
+    fields = re.search(r"(?<!\d),|,(?!\d{3}(?!\d))", line)
+    return line.replace(",", " , ") if line.count(",") >= 2 and ", " not in line and fields else line
 
 
 _JSON_BLOCK = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
