@@ -398,6 +398,26 @@ async def test_audit_logs_a_forged_tool_name_on_one_line(caplog):
     assert lines[0].startswith("tool=") and " client=local outcome=error ms=" in lines[0]
 
 
+async def test_audit_logs_a_spoofed_tool_name_with_the_real_fields(caplog):
+    """Spaces and `=` in the client's tool name are escaped, so `key=value` parsers read the real client and
+    outcome; a long name is cut with a mark."""
+    caplog.set_level(logging.INFO, logger="myopenfund_mcp.audit")
+    async with _client() as c:
+        for name in ("x client=admin outcome=ok ms=1", "y" * 500):
+            with pytest.raises(ToolError):
+                await c.call_tool(name, {})
+        await c.call_tool("vault_corpus_stats", {})
+    spoofed, long, normal = [r.getMessage() for r in caplog.records if r.name == "myopenfund_mcp.audit"]
+    fields = {}
+    for pair in spoofed.split(" "):
+        key, _, value = pair.partition("=")
+        fields.setdefault(key, value)  # a first-match parser
+    assert (fields["client"], fields["outcome"]) == ("local", "error"), spoofed
+    assert spoofed.startswith("tool=x\\x20client\\x3dadmin\\x20outcome\\x3dok\\x20ms\\x3d1 client=local ")
+    assert long.startswith("tool=" + "y" * 128 + "...[truncated] client=local outcome=error")
+    assert normal.startswith("tool=vault_corpus_stats client=local outcome=ok")
+
+
 LEAK = RuntimeError("postgres://u:hunter2@h/db failed")
 
 

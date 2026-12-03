@@ -433,7 +433,7 @@ A home server, a NAS or an office machine reachable only over a VPN or a private
   provider's CA certificate (`sslrootcert=...`). `sslmode=require` is a fallback: it encrypts but does not
   authenticate the server.
 - Restrict who can reach the HTTPS endpoint (IP allow-list, private load balancer) wherever you can: the
-  bearer token is the only authentication in v1.
+  bearer token is the server's only authentication.
 
 ## Deploying the rag toolset
 
