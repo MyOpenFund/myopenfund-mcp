@@ -53,6 +53,9 @@ pytestmark = pytest.mark.anyio
 HOST, KEY = "qdrant.secret-host.example", "k-hunter2"
 DATES_SENTENCE = ("With a bound set, a document known only to the month or the year matches any range overlapping "
                   "its period; documents without a date are left out unless include_undated is true.")
+DATE_SUBJECT_SENTENCE = ("The bounds filter the document's own date, which may be a meeting or period date (see "
+                         "date_kind), not when it was published: they select what a document is about, not what was "
+                         "known as of a date.")
 UNDATED_SENTENCE = "- include_undated: true also keeps the documents without a date under a date bound; default false."
 CITATION_SENTENCE = ("cite each passage with its `citation`, a ready-made reference: title, then source and "
                      "document-type codes and date in brackets, then the page, each part the document lacks left out.")
@@ -145,6 +148,8 @@ async def test_the_tool_is_namespaced_read_only_and_described_for_a_model(backen
     assert "refused" in schema["properties"]["limit"]["description"]
     for name in ("source_codes", "doc_types", "languages"):
         assert f"server_info's rag.{name}" in schema["properties"][name]["description"]
+    for name in ("date_from", "date_to"):  # topical bounds, not a point-in-time cut
+        assert DATE_SUBJECT_SENTENCE in schema["properties"][name]["description"], name
 
 
 async def test_the_description_states_the_deployments_limits_and_appends_its_notes(backend):

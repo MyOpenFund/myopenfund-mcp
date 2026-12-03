@@ -80,8 +80,12 @@ DATE_MATCHING = {
     "interval": "a document known only to the month or the year matches any range overlapping its period",
     "legacy": "a document known only to the month or the year is found only on its period's first day",
 }
-DATE_FROM_DESCRIPTION = "Earliest date, YYYY-MM-DD, inclusive"
-DATE_TO_DESCRIPTION = "Latest date, YYYY-MM-DD, inclusive"
+# In the arguments, not the tool description, which stays under its 1800 characters (README).
+DATE_BOUND_SUBJECT = ("The bounds filter the document's own date, which may be a meeting or period date (see "
+                      "date_kind), not when it was published: they select what a document is about, not what was "
+                      "known as of a date.")
+DATE_FROM_DESCRIPTION = "Earliest date, YYYY-MM-DD, inclusive. " + DATE_BOUND_SUBJECT
+DATE_TO_DESCRIPTION = "Latest date, YYYY-MM-DD, inclusive. " + DATE_BOUND_SUBJECT
 INCLUDE_UNDATED_DESCRIPTION = ("JSON boolean true or false (not a string). true: with date_from or date_to set, "
                                "also keep the documents without a date; default false; no effect without a "
                                "date bound")
