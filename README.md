@@ -6,12 +6,14 @@ Created and maintained by [Marc Jeulin](https://github.com/jeulinmarc), part of 
 <!-- mcp-name: io.github.MyOpenFund/myopenfund-mcp -->
 
 One [MCP](https://modelcontextprotocol.io) server over the MyOpenFund bricks: official documents and
-pipeline health, cited passage search over the embedded corpus, and company data.
+pipeline health, cited passage search over the embedded corpus, company data and filings, daily market
+prices, and Agent Skills on using them.
 
 Any MCP client (a desktop assistant, a coding agent, your own agent, a local model) gets outcome-oriented
 tools over MyOpenFund's data: find official primary-source documents, read their facts with provenance
 (`doc_id`, dates, source URLs), search the text of the documents by meaning and get passages to cite, count
-the corpus, check the ingestion pipeline's health. Toolsets are
+the corpus, check the ingestion pipeline's health, read companies' reported figures and filings, and daily
+prices; packaged skills show a model how to answer common analyst questions with them. Toolsets are
 enabled per deployment: a toolset whose environment variables are not set is not configured, so it is not
 mounted, and `server_info` says so. A toolset whose variables are set but whose extra is not installed
 stops the server at start with a clear configuration error (it never runs silently without it).
@@ -1295,20 +1297,29 @@ vault stack's Docker network to join).
 ## Local models
 
 The server works with any MCP client, including clients driving local models. No tool needs a hosted
-LLM: every v1 tool is deterministic and the client's model does the reasoning. Tools that will use an LLM
+LLM: every tool is deterministic and the client's model does the reasoning. Tools that will use an LLM
 later (such as an answer tool over RAG) are optional, always support a local backend, and are not mounted
 when no LLM is configured. Tool descriptions are directive and arguments are validated against the input
 schema, to help models call them correctly.
 
 ## Roadmap
 
-- **v1** (this release): `server_info` and the `vault_*` toolset over the central-bank corpus, read-only;
-  tiers, tokens, Docker image.
-- **v1.1**: `rag_search` (cited passage search over the embedded corpus, delivered); embedding as an `act`
-  job and `jobs_*` to follow long actions are still to come.
-- **v2**: `companies_*` (identity resolution, filings fetched on demand, reported fundamentals) and
-  `datasets_*` over the MyOpenFund data library.
-- **Later**: `graph_*` and more sources.
+**Shipped** (see [Tools](https://github.com/MyOpenFund/myopenfund-mcp#tools) and
+[Skills](https://github.com/MyOpenFund/myopenfund-mcp#skills)):
+
+- `server_info` and the `vault_*` toolset over the official documents, read-only; tiers, tokens, Docker
+  image.
+- `rag_search`: cited passage search over the embedded corpus.
+- `companies_*`: identity resolution, reported fundamentals and raw XBRL facts (point in time with
+  `as_of`), filings fetched, indexed and searched on demand; `datasets_*` over the MyOpenFund data library.
+- `market_prices`: daily prices, raw or total return.
+- Agent Skills (`skill://` resources): base skills and recipes for common analyst questions.
+
+**Later**:
+
+- Embedding as an `act` job, and `jobs_*` to follow long actions.
+- An answer tool over RAG (optional, with a local LLM backend).
+- `graph_*` and more sources.
 
 ## Development
 
