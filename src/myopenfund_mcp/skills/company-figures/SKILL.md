@@ -27,4 +27,4 @@ metadata:
    - Values, signs and units as returned: `unit` 'USD' is dollars (scale to millions or billions and say so), '%' is already a percentage, 'x' a multiple, 'days' a number of days, 'USD/shares' dollars per share.
 7. **Cite** each figure with its `period_end`, its `filing_ref` and the result's `as_of`. Metric rows have no `filing_ref`: cite the filing of the same company and `period_end`.
 
-Out of scope: prices, returns, valuation, consensus estimates, ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.
+Out of scope: prices, returns (use market_prices if available), valuation, consensus estimates, ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.

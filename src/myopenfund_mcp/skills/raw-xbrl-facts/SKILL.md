@@ -17,4 +17,4 @@ metadata:
 7. **Ambiguous quarter** (`candidates`): open each candidate's inputs with `companies_facts` using the input's `original_tag` and period, then compare the filed values.
 8. **Cite** the tag, `value`, `unit`, `valid_date` and `filing_ref`; say it is a raw filed value.
 
-Out of scope: prices, returns, valuation, consensus estimates, ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.
+Out of scope: prices, returns (use market_prices if available), valuation, consensus estimates, ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.
