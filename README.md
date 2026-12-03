@@ -6,12 +6,14 @@ Created and maintained by [Marc Jeulin](https://github.com/jeulinmarc), part of 
 <!-- mcp-name: io.github.MyOpenFund/myopenfund-mcp -->
 
 One [MCP](https://modelcontextprotocol.io) server over the MyOpenFund bricks: official documents and
-pipeline health, cited passage search over the embedded corpus, and company data.
+pipeline health, cited passage search over the embedded corpus, company data and filings, daily market
+prices, and Agent Skills on using them.
 
 Any MCP client (a desktop assistant, a coding agent, your own agent, a local model) gets outcome-oriented
 tools over MyOpenFund's data: find official primary-source documents, read their facts with provenance
 (`doc_id`, dates, source URLs), search the text of the documents by meaning and get passages to cite, count
-the corpus, check the ingestion pipeline's health. Toolsets are
+the corpus, check the ingestion pipeline's health, read companies' reported figures and filings, and daily
+prices; packaged skills show a model how to answer common analyst questions with them. Toolsets are
 enabled per deployment: a toolset whose environment variables are not set is not configured, so it is not
 mounted, and `server_info` says so. A toolset whose variables are set but whose extra is not installed
 stops the server at start with a clear configuration error (it never runs silently without it).
@@ -431,7 +433,7 @@ A home server, a NAS or an office machine reachable only over a VPN or a private
   provider's CA certificate (`sslrootcert=...`). `sslmode=require` is a fallback: it encrypts but does not
   authenticate the server.
 - Restrict who can reach the HTTPS endpoint (IP allow-list, private load balancer) wherever you can: the
-  bearer token is the only authentication in v1.
+  bearer token is the server's only authentication.
 
 ## Deploying the rag toolset
 
@@ -661,7 +663,7 @@ the client's model reads the passages and cites them. Read tier.
 | `source_codes` | JSON array of source codes, exact (case matters). The valid ones: `server_info`, `rag.source_codes`. |
 | `doc_types` | JSON array of document-type codes, exact. The valid ones: `server_info`, `rag.doc_types`. |
 | `languages` | JSON array of language codes as stored, e.g. `["en"]`. The valid ones: `server_info`, `rag.languages`. |
-| `date_from`, `date_to` | Date bounds, `YYYY-MM-DD`, both inclusive. A document known only to the month or the year matches any range overlapping its period (see [Dates](https://github.com/MyOpenFund/myopenfund-mcp#dates-in-rag_search) for when). As soon as one bound is set, a document without a date is left out, unless `include_undated` is true. |
+| `date_from`, `date_to` | Date bounds, `YYYY-MM-DD`, both inclusive, on the document's own date (which may be a meeting or period date: see `date_kind`), not its publication: they select what a document is about, not what was known as of a date. A document known only to the month or the year matches any range overlapping its period (see [Dates](https://github.com/MyOpenFund/myopenfund-mcp#dates-in-rag_search) for when). As soon as one bound is set, a document without a date is left out, unless `include_undated` is true. |
 | `include_undated` | JSON boolean, default `false`. `true`: with a date bound, also keep the documents without a date (the dated ones outside the range stay out). Without a date bound it changes nothing and is accepted. A string (`"true"`) or a number is refused. |
 | `limit` | Number of passages; default `MOF_RAG_DEFAULT_LIMIT` (8), at most `MOF_RAG_MAX_LIMIT` (20). |
 
@@ -1295,20 +1297,29 @@ vault stack's Docker network to join).
 ## Local models
 
 The server works with any MCP client, including clients driving local models. No tool needs a hosted
-LLM: every v1 tool is deterministic and the client's model does the reasoning. Tools that will use an LLM
+LLM: every tool is deterministic and the client's model does the reasoning. Tools that will use an LLM
 later (such as an answer tool over RAG) are optional, always support a local backend, and are not mounted
 when no LLM is configured. Tool descriptions are directive and arguments are validated against the input
 schema, to help models call them correctly.
 
 ## Roadmap
 
-- **v1** (this release): `server_info` and the `vault_*` toolset over the central-bank corpus, read-only;
-  tiers, tokens, Docker image.
-- **v1.1**: `rag_search` (cited passage search over the embedded corpus, delivered); embedding as an `act`
-  job and `jobs_*` to follow long actions are still to come.
-- **v2**: `companies_*` (identity resolution, filings fetched on demand, reported fundamentals) and
-  `datasets_*` over the MyOpenFund data library.
-- **Later**: `graph_*` and more sources.
+**Shipped** (see [Tools](https://github.com/MyOpenFund/myopenfund-mcp#tools) and
+[Skills](https://github.com/MyOpenFund/myopenfund-mcp#skills)):
+
+- `server_info` and the `vault_*` toolset over the official documents, read-only; tiers, tokens, Docker
+  image.
+- `rag_search`: cited passage search over the embedded corpus.
+- `companies_*`: identity resolution, reported fundamentals and raw XBRL facts (point in time with
+  `as_of`), filings fetched, indexed and searched on demand; `datasets_*` over the MyOpenFund data library.
+- `market_prices`: daily prices, raw or total return.
+- Agent Skills (`skill://` resources): base skills and recipes for common analyst questions.
+
+**Later**:
+
+- Embedding as an `act` job, and `jobs_*` to follow long actions.
+- An answer tool over RAG (optional, with a local LLM backend).
+- `graph_*` and more sources.
 
 ## Development
 

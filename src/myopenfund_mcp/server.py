@@ -325,8 +325,8 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
         `skills`: the skills served as skill:// resources (`name`, `uri`, `digest` of its SKILL.md); empty
         when MOF_SKILLS_ENABLED=false or no skill matches the mounted tools.
         `companies_source` (auto, store or sec: where company data comes from), `sec_contact_configured`
-        (whether SEC can be reached; never the contact itself), `cache` (`dir`: the SEC cache folder,
-        `bytes`: its size, null while no cache is open).
+        (whether SEC can be reached; never the contact itself), `cache` (`configured`: whether an SEC cache
+        folder is set, never its path; `bytes`: its size, null while no cache is open).
         """
         info = {
             "version": __version__,
@@ -339,7 +339,7 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
             "skills": [],
             "companies_source": settings.companies_source,
             "sec_contact_configured": bool(settings.sec_contact),
-            "cache": {"dir": _cache_dir(settings, sec),
+            "cache": {"configured": _cache_dir(settings, sec) is not None,
                       "bytes": sec.cache.size() if sec is not None else None},
         }
         if skills_provider is not None:

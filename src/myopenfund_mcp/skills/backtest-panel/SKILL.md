@@ -40,4 +40,4 @@ metadata:
 - `source` sec_live = read from SEC now, filtered to `as_of`; store = a published batch: say which, for reproducibility.
 - Banks and insurers (known from the name or the filing): EBITDA, net debt, debt with leases, coverage, liquidity and working-capital ratios, gross margin, asset turnover, ROIC and capex intensity are low-information: say so. On this server `sector_relevant` is null on those ratios (true on the others) for every company: it never identifies a bank.
 
-Out of scope: prices, returns, valuation, consensus estimates, ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.
+Out of scope: prices, returns (use market_prices if available), valuation, consensus estimates, ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.

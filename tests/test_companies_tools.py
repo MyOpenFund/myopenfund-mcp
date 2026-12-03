@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import threading
 import time
 
@@ -655,7 +656,16 @@ async def test_server_info_reports_the_source_contact_and_cache(tmp_path):
     async with _routed(None, FakeLive(), cache_dir=str(tmp_path / "c"), companies_source="sec") as c:
         info = (await c.call_tool("server_info", {})).data
     assert info["companies_source"] == "sec" and info["sec_contact_configured"] is True
-    assert info["cache"] == {"dir": str(tmp_path / "c"), "bytes": None}  # injected source: no cache opened
+    assert info["cache"] == {"configured": True, "bytes": None}  # injected source: no cache opened
+    assert str(tmp_path) not in json.dumps(info)  # never the cache folder's path
+
+
+async def test_server_info_says_no_cache_is_configured_when_the_cache_is_off(tmp_path):
+    from source_fakes import FakeLive
+
+    async with _routed(None, FakeLive(), cache="off", companies_source="sec") as c:
+        info = (await c.call_tool("server_info", {})).data
+    assert info["cache"] == {"configured": False, "bytes": None}
 
 
 async def test_the_server_builds_the_live_source_and_closes_it_at_shutdown(tmp_path):
@@ -664,7 +674,8 @@ async def test_the_server_builds_the_live_source_and_closes_it_at_shutdown(tmp_p
     async with Client(server) as c:
         info = (await c.call_tool("server_info", {})).data
         names = {t.name for t in await c.list_tools()}
-    assert info["cache"] == {"dir": str(tmp_path / "c"), "bytes": 0}
+    assert info["cache"] == {"configured": True, "bytes": 0}
+    assert str(tmp_path) not in json.dumps(info)
     assert "companies_facts" in names and "datasets_list" not in names
 
     from unittest import mock

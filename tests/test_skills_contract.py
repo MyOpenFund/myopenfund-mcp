@@ -23,8 +23,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "llm"))
 from scenario_live import GOOGL_FIXTURE, MSFT_FIXTURE, ScenarioLive
 
 CALL = re.compile(r"`(" + TOOL_NAME.pattern + r")\(([^`]*)\)`")
-SCOPE_LINE = ("Out of scope: prices, returns, valuation, consensus estimates, ownership, transcripts and "
-              "non-SEC issuers are not in these tools; say so and never estimate them.")
+#: prices and returns are named as available through market_prices when it is mounted (no backticks: the market
+#: toolset is not mounted by server_facts, and a skill must stay served without it)
+SCOPE_LINE = ("Out of scope: prices, returns (use market_prices if available), valuation, consensus estimates, "
+              "ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.")
 BASE_BUDGET_TOKENS = 1100
 RECIPE_BUDGET_TOKENS = 1550
 CHARS_PER_TOKEN = 4

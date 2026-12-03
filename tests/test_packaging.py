@@ -463,7 +463,16 @@ def test_gate_fails_closed_when_the_api_call_fails(tmp_path):
 def test_description_says_what_the_server_serves_today():
     description = _pyproject()["project"]["description"]
     assert not re.search(r"\bnext\b", description.lower())
-    for served in ("official documents", "pipeline health", "RAG", "company data"):
+    for served in ("official documents", "pipeline health", "RAG", "company data", "market prices", "skills"):
+        assert served in description, served
+
+
+def test_the_registry_description_says_what_the_server_serves_today():
+    import json
+
+    description = json.loads((REPO / "server.json").read_text(encoding="utf-8"))["description"]
+    assert len(description) <= 100  # the MCP registry's limit
+    for served in ("Official documents", "pipeline health", "RAG", "company data", "market prices", "skills"):
         assert served in description, served
 
 
