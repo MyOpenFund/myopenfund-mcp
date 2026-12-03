@@ -19,5 +19,6 @@ class AuditMiddleware(Middleware):
             outcome = "ok"
             return result
         finally:
-            log.info("tool=%s client=%s outcome=%s ms=%d", context.message.name, client, outcome,
+            # The name is the client's: escaped, so a newline in it cannot start a forged log line.
+            log.info("tool=%s client=%s outcome=%s ms=%d", repr(str(context.message.name))[1:-1], client, outcome,
                      (time.monotonic() - started) * 1000)

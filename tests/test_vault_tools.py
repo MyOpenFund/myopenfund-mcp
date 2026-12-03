@@ -385,6 +385,19 @@ async def test_audit_logs_one_line_per_call_without_arguments(caplog):
     assert not any("secret-term" in line or "nope" in line for line in lines)
 
 
+async def test_audit_logs_a_forged_tool_name_on_one_line(caplog):
+    """The tool name is the client's: a newline in it must not start a second, forged log line."""
+    caplog.set_level(logging.INFO, logger="myopenfund_mcp.audit")
+    forged = "nope\ntool=vault_search_documents client=admin outcome=ok ms=1"
+    async with _client() as c:
+        with pytest.raises(ToolError):
+            await c.call_tool(forged, {})
+    lines = [r.getMessage() for r in caplog.records if r.name == "myopenfund_mcp.audit"]
+    assert len(lines) == 1
+    assert "\n" not in lines[0] and "\r" not in lines[0]
+    assert lines[0].startswith("tool=") and " client=local outcome=error ms=" in lines[0]
+
+
 LEAK = RuntimeError("postgres://u:hunter2@h/db failed")
 
 
