@@ -754,3 +754,10 @@ def test_the_bench_cli_takes_an_effort():
     assert args.effort == "medium"
     with pytest.raises(SystemExit):
         bench._run_parser().parse_args(["--runner", "claude", "--effort", "huge"])
+
+
+def test_effort_with_the_ollama_runner_is_refused():
+    parser = bench._run_parser()
+    args = parser.parse_args(["--runner", "ollama", "--effort", "low"])
+    with pytest.raises(SystemExit):
+        bench.check_caps(parser, args)

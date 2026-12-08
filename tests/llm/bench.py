@@ -15,7 +15,8 @@ Smoke run first (one paid run per arm, the workdirs kept to look at; the gate th
 
 A run writes `--out` (markdown) and, next to it, the same name with `.jsonl`: one `RunResult` per line (answer,
 calls, skills loaded, error, `wall_s`, skill digest, Claude Code version and auth; for Claude Code also the effort,
-the CLI's cost estimate, turns and tokens per class), appended and flushed as each
+the CLI's cost estimate, turns and tokens per class; runs are keyed without the effort, so bench one effort
+per JSONL and report efforts separately), appended and flushed as each
 run ends, so an interrupted bench keeps its runs; an existing JSONL is overwritten only with `--force`.
 `report` re-renders the markdown from JSONL files (several: e.g. an Ollama and a Claude Code bench, or a
 rerun); `gate` prints the gate lines. Several JSONL files may hold the same run (runner, scenario, model, arm,
@@ -650,6 +651,8 @@ def check_caps(parser: argparse.ArgumentParser, args: argparse.Namespace) -> Non
         parser.error("--max-consecutive-errors must be 0 (never) or more")
     if getattr(args, "max_turns_margin", 0) < 0:
         parser.error("--max-turns-margin must be 0 or more")
+    if getattr(args, "effort", None) and getattr(args, "runner", None) == "ollama":
+        parser.error("--effort applies to the claude runner only")
 
 
 def _read_parser(command: str) -> argparse.ArgumentParser:
