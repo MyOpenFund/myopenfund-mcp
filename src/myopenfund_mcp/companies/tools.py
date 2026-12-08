@@ -320,7 +320,8 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         companies: Annotated[list[CompanyId], Field(description=COMPANIES_DESCRIPTION, min_length=1)],
         concepts: Annotated[list[str] | None, Field(
             description="Standard concepts, e.g. 'revenue', 'net_income', 'long_term_debt', 'cash' "
-                        "(total debt is the metric 'total_debt'); omitted = all")] = None,
+                        "(total debt is the metric 'total_debt'); omitted = all (about 70), also when only metrics "
+                        "are wanted: pass at least one concept")] = None,
         metrics: Annotated[list[str] | Literal["all"] | None, Field(
             description="Ratios computed by company-corpus, e.g. 'net_margin', 'roe', 'roe_ttm', "
                         "'net_debt_to_ebitda_ttm'; 'all' (or ['all']) = every one; omitted = none")] = None,

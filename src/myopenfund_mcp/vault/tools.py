@@ -160,7 +160,7 @@ def build_vault_toolset(reader: VaultReader, settings: Settings, *, auth_enabled
         include_deleted: Annotated[bool, Field(
             description="Also return withdrawn documents (tombstones, with `deleted_at` set)")] = False,
     ) -> dict:
-        """Find official documents (metadata, not text). Start here: filter, then open one with
+        """Find official documents (metadata, not text): filter, then open one with
         vault_get_document. Read `date` with `date_precision` (day, month or year; null = not stated:
         a year-precision date is the period's first day, not a known day) and `date_kind` (publication,
         meeting or period); `entity_scheme` / `entity_value` name the issuing entity (e.g. cik).
