@@ -357,3 +357,36 @@ def test_fake_server_cleans_up_its_temp_dir_on_sigterm(tmp_path):
     finally:
         proc.kill()
     assert not list(tmp_path.glob("mof-fake-server-*"))
+
+
+USAGE = {"input_tokens": 120, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 9000,
+         "output_tokens": 450}
+
+
+def stream_with_usage(**result_changes) -> str:
+    lines = stream_with([]).splitlines()
+    last = json.loads(lines[-1]) | result_changes
+    return "\n".join([*lines[:-1], json.dumps(last)]) + "\n"
+
+
+def test_parse_stream_reads_cost_turns_and_token_classes_apart():
+    parsed = claude_runner.parse_stream(stream_with_usage(usage=USAGE, total_cost_usd=0.0123).splitlines())
+    assert parsed.cost_usd == 0.0123 and parsed.num_turns == 5
+    assert (parsed.input_tokens, parsed.cache_write_tokens, parsed.cache_read_tokens, parsed.output_tokens) == (
+        120, 3000, 9000, 450)
+
+
+def test_parse_stream_without_usage_leaves_tokens_unknown():
+    parsed = claude_runner.parse_stream(FIXTURE.read_text().splitlines())
+    assert parsed.output_tokens is None and parsed.cost_usd == 0.004
+
+
+def test_run_claude_passes_and_records_effort_and_cost(tmp_path):
+    cli = FakeCli(stream_with_usage(usage=USAGE))
+    claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path, execute=cli)
+    result = claude_runner.run_claude(CAPEX, model="haiku", arm="without", run=0, workdir=tmp_path, execute=cli,
+                                      effort="low")
+    default, low = (seen["cmd"] for seen in cli.seen)
+    assert "--effort" not in default and flag(low, "--effort") == "low"
+    assert result.effort == "low" and result.output_tokens == 450 and result.cost_usd == 0.004
+    assert result.num_turns == 5 and result.cache_read_tokens == 9000

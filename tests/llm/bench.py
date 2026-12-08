@@ -3,7 +3,7 @@ JSONL of every run, and applies the gate.
 
     python tests/llm/bench.py --runner ollama|claude [--models qwen3:4b,qwen3:8b] [--scenarios all|a,b]
         [--runs 6] [--arms with,without] [--out bench.md] [--force] [--claude PATH] [--keep-workdirs]
-        [--max-turns-margin 8] [--max-budget-usd USD] [--allow-api-key]
+        [--max-turns-margin 8] [--max-budget-usd USD] [--allow-api-key] [--effort low|medium|high|xhigh|max]
         [--continue-on-isolation] [--max-consecutive-errors 3]
     python tests/llm/bench.py report bench.jsonl [more.jsonl ...] [--runs 6] [--out bench.md] [--reduced]
     python tests/llm/bench.py gate bench.jsonl [more.jsonl ...] [--runs 6] [--reduced]
@@ -14,7 +14,8 @@ Smoke run first (one paid run per arm, the workdirs kept to look at; the gate th
         --out smoke-claude.md
 
 A run writes `--out` (markdown) and, next to it, the same name with `.jsonl`: one `RunResult` per line (answer,
-calls, skills loaded, error, `wall_s`, skill digest, Claude Code version and auth), appended and flushed as each
+calls, skills loaded, error, `wall_s`, skill digest, Claude Code version and auth; for Claude Code also the effort,
+the CLI's cost estimate, turns and tokens per class), appended and flushed as each
 run ends, so an interrupted bench keeps its runs; an existing JSONL is overwritten only with `--force`.
 `report` re-renders the markdown from JSONL files (several: e.g. an Ollama and a Claude Code bench, or a
 rerun); `gate` prints the gate lines. Several JSONL files may hold the same run (runner, scenario, model, arm,
@@ -154,6 +155,9 @@ def scored(r: RunResult) -> bool:
     return r.error is None
 
 
+#: claude --effort levels
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
 # --- tallies and gate -------------------------------------------------------------------------------------
 
 @dataclass
@@ -165,6 +169,8 @@ class Tally:
     tool_errors: int = 0
     skills: Counter = field(default_factory=Counter)
     wall: list[float] = field(default_factory=list)
+    cost: list[float] = field(default_factory=list)  # scored runs that report one
+    output_tokens: list[int] = field(default_factory=list)
 
     @property
     def rate(self) -> Fraction:
@@ -190,6 +196,10 @@ def tally(results: Iterable[RunResult]) -> dict[tuple[str, str, str, str], Tally
         t.rounds.append(r.rounds)
         t.tool_errors += sum(1 for call in r.calls if call[3])
         t.skills.update(r.skills_loaded)
+        if r.cost_usd is not None:
+            t.cost.append(r.cost_usd)
+        if r.output_tokens is not None:
+            t.output_tokens.append(r.output_tokens)
     return cells
 
 
@@ -280,6 +290,14 @@ def _mean(values: list[float]) -> str:
     return f"{sum(values) / len(values):.1f}" if values else "—"
 
 
+def _mean_cost(values: list[float]) -> str:
+    return f"{sum(values) / len(values):.4f}" if values else "—"
+
+
+def _mean_int(values: list[int]) -> str:
+    return f"{round(sum(values) / len(values))}" if values else "—"
+
+
 def _order(values: Iterable[str], preferred: Sequence[str] = ()) -> list[str]:
     values = set(values)
     return [v for v in preferred if v in values] + sorted(values - set(preferred))
@@ -299,6 +317,10 @@ def report(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequen
         out.append(f"- Command: `{command}`")
     if jsonl:
         out.append(f"- Every run with its answer and calls: `{jsonl}`")
+    efforts = sorted({r.effort or "CLI default" for r in results if r.runner == claude_runner.RUNNER})
+    if efforts:
+        out.append(f"- Effort: {', '.join(efforts)}. Cost is the CLI's list-price estimate (`total_cost_usd`), "
+                   "per scored run: compare arms and models on it, not with a bill.")
     out += ["", "## Gate (spec §7.3)", "",
             (f"Recipe scenarios, Claude Code only: with ≥ without on {', '.join(GATE_MODELS)}; {HAIKU} with ≥ "
             f"{HAIKU_MIN[0]}/{HAIKU_MIN[1]}; {runs} scored runs in every cell. Ollama results are reported only. "
@@ -328,14 +350,15 @@ def report(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequen
             kind = _kinds().get(skill) or "?"
             out += ["", f"### {scenario} — {runner} — skill `{skill}` ({kind})", "",
                     ("| model | arm | passes / N | mean rounds | tool errors | skills loaded | not scored | "
-                    "mean wall s |"), "|---|---|---|---|---|---|---|---|"]
+                    "mean wall s | mean cost $ | mean output tokens |"), "|---|---|---|---|---|---|---|---|---|---|"]
             reasons: list[str] = []
             for model in runner_models:
                 for arm in arms:
                     t = cells.get((runner, scenario, model, arm), Tally())
                     skills = ", ".join(f"{name} ×{n}" for name, n in t.skills.most_common()) or "—"
                     out.append(f"| {model} | {arm} | {t.score} | {_mean(t.rounds)} | {t.tool_errors} | {skills} | "
-                               f"{t.not_scored} | {_mean(t.wall)} |")
+                               f"{t.not_scored} | {_mean(t.wall)} | {_mean_cost(t.cost)} | "
+                               f"{_mean_int(t.output_tokens)} |")
                     whys = Counter(r.verdict.why for r in mine if r.scenario == scenario and r.model == model
                                    and r.arm == arm and scored(r) and not r.verdict.passed)
                     reasons += [f"- {model} {arm} ×{n}: {cell_text(why)}" for why, n in whys.most_common()]
@@ -539,13 +562,13 @@ def fresh_workdir(root: Path | None = None) -> Path:
 
 def claude_run_one(*, claude: str, keep_workdirs: bool, log: Log,
                    max_turns_margin: int = claude_runner.MAX_TURNS_MARGIN, max_budget_usd: float | None = None,
-                   allow_api_key: bool = False) -> RunOne:
+                   allow_api_key: bool = False, effort: str | None = None) -> RunOne:
     def run_one(scenario: Scenario, model: str, arm: Arm, run: int) -> RunResult:
         workdir = fresh_workdir()
         try:
             return claude_runner.run_claude(scenario, model=model, arm=arm, run=run, workdir=workdir, claude=claude,
                                             max_turns_margin=max_turns_margin, max_budget_usd=max_budget_usd,
-                                            allow_api_key=allow_api_key)
+                                            allow_api_key=allow_api_key, effort=effort)
         finally:
             if keep_workdirs:
                 log(f"kept workdir {workdir}")
@@ -559,7 +582,7 @@ def make_run_one(args: argparse.Namespace, log: Log) -> RunOne:
         return ollama_run_one()
     return claude_run_one(claude=args.claude, keep_workdirs=args.keep_workdirs, log=log,
                           max_turns_margin=args.max_turns_margin, max_budget_usd=args.max_budget_usd,
-                          allow_api_key=args.allow_api_key)
+                          allow_api_key=args.allow_api_key, effort=args.effort)
 
 
 def preflight(runner: str, *, claude: str = "claude") -> str | None:
@@ -597,6 +620,8 @@ def _run_parser() -> argparse.ArgumentParser:
     add_claude_caps(p)
     p.add_argument("--max-turns-margin", type=int, default=claude_runner.MAX_TURNS_MARGIN,
                    help="claude --max-turns = the round limit + this (default %(default)s)")
+    p.add_argument("--effort", choices=EFFORTS, default=None,
+                   help="claude --effort for every run (default: the CLI's, which differs by model); recorded per run")
     return p
 
 
