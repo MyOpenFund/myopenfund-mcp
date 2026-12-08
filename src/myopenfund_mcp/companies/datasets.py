@@ -58,7 +58,9 @@ def build_datasets_toolset(store, settings: Settings, *, auth_enabled: bool) -> 
 
     @ds.tool(name="list", auth=read, annotations=READ_ONLY)
     async def list_datasets() -> dict:
-        """Published datasets: name, version, kind, licence, row estimate. Then datasets_describe."""
+        """Published datasets of the store: name, version, kind, licence, row estimate. For bulk or
+        panel reads of whole tables; one company's figures are simpler with companies_fundamentals
+        (standard items, ratios) or companies_facts (raw tags). Then datasets_describe."""
         datasets = await store_call(store.datasets, settings=settings)
         return cap_result({"datasets": rows_to_utc(datasets)}, settings)
 

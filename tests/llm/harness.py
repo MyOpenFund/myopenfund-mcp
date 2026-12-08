@@ -75,6 +75,15 @@ class RunResult:
     claude_code_version: str | None = None
     resolved_model: str | None = None  # the model the alias resolved to
     api_key_source: str | None = None  # how the CLI authenticated ("none" = the logged-in subscription)
+    # Claude Code runs only, from the stream's result event (None when the CLI does not report it): what a
+    # run cost, so arms and models compare on cost per task as well as on passes.
+    effort: str | None = None  # the --effort passed to claude; None = the CLI's default (not recorded by it)
+    cost_usd: float | None = None  # total_cost_usd: the CLI's list-price estimate, not what a subscription bills
+    num_turns: int | None = None  # the CLI's own turn count (a skill load counts as turns)
+    input_tokens: int | None = None  # uncached input
+    cache_write_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    output_tokens: int | None = None  # thinking included
 
 
 def skill_digest(name: str) -> str | None:

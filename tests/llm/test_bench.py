@@ -724,3 +724,40 @@ def test_cli_logs_the_withheld_env_names_once_never_their_values(tmp_path, monke
     lines = [line for line in logged if line.startswith("withheld from")]
     assert len(lines) == 1 and "CLAUDE_EFFORT" in lines[0] and "ANTHROPIC_API_KEY" in lines[0]
     assert "secret-value" not in " ".join(logged) and "<API_KEY>" not in " ".join(logged)
+
+
+def test_report_cells_show_mean_cost_and_output_tokens():
+    a, b = result(run=0), result(run=1)
+    a.cost_usd, a.output_tokens, b.cost_usd, b.output_tokens = 0.01, 400, 0.03, 600
+    text = bench.report([a, b], runs=2, models=("haiku",))
+    assert "| mean cost $ | mean output tokens |" in text
+    row = next(line for line in text.splitlines() if line.startswith("| haiku | with |"))
+    assert row.endswith("| 0.0200 | 500 |"), row
+
+
+def test_report_names_the_effort_of_the_runs():
+    a = result(run=0)
+    a.effort = "low"
+    assert "- Effort: CLI default, low." in bench.report([a, result(run=1)], runs=2, models=("haiku",))
+
+
+def test_old_jsonl_records_without_cost_fields_still_load():
+    record = json.loads(bench.to_json(result()))
+    for key in ("cost_usd", "output_tokens", "input_tokens", "cache_read_tokens", "cache_write_tokens",
+                "num_turns", "effort"):
+        record.pop(key)
+    assert bench.from_record(record).cost_usd is None
+
+
+def test_the_bench_cli_takes_an_effort():
+    args = bench._run_parser().parse_args(["--runner", "claude", "--effort", "medium"])
+    assert args.effort == "medium"
+    with pytest.raises(SystemExit):
+        bench._run_parser().parse_args(["--runner", "claude", "--effort", "huge"])
+
+
+def test_effort_with_the_ollama_runner_is_refused():
+    parser = bench._run_parser()
+    args = parser.parse_args(["--runner", "ollama", "--effort", "low"])
+    with pytest.raises(SystemExit):
+        bench.check_caps(parser, args)

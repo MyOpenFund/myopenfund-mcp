@@ -68,7 +68,9 @@ Mapping the stream to a `RunResult` (the same fields `harness.run_ollama` fills)
   `init` or no successful `result` event, or whose fake server did not connect: `error` set, failed verdict,
   empty answer.
 - metadata: `skill_digest` (the scenario skill's SKILL.md), and from the init event `claude_code_version`,
-  `model` (as `resolved_model`) and `apiKeySource` (as `api_key_source`).
+  `model` (as `resolved_model`) and `apiKeySource` (as `api_key_source`); from the result event `total_cost_usd`
+  (`cost_usd`), `num_turns` and `usage`, one field per token class (input, cache write, cache read, output);
+  `effort`, the `--effort` given (`None` = the CLI's default, which differs by model).
 
 Runs are not seeded: Claude Code exposes no sampling seed, each run is an independent draw; `run` is recorded.
 """
@@ -155,6 +157,12 @@ class ParsedStream:
     answer: str = ""
     error: str | None = None
     subtype: str | None = None  # the result event's subtype
+    cost_usd: float | None = None  # the result event's total_cost_usd
+    num_turns: int | None = None
+    input_tokens: int | None = None  # the result event's usage, one field per token class
+    cache_write_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    output_tokens: int | None = None
 
     @property
     def data_rounds(self) -> int:
@@ -234,6 +242,12 @@ def parse_stream(lines: Iterable[str]) -> ParsedStream:
         if name.startswith(prefix):
             parsed.call_rounds.append((name.removeprefix(prefix), args, None, "no tool result", round_no))
     parsed.subtype = result.get("subtype") if result else None
+    if result:
+        usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        parsed.cost_usd, parsed.num_turns = result.get("total_cost_usd"), result.get("num_turns")
+        parsed.input_tokens, parsed.output_tokens = usage.get("input_tokens"), usage.get("output_tokens")
+        parsed.cache_write_tokens = usage.get("cache_creation_input_tokens")
+        parsed.cache_read_tokens = usage.get("cache_read_input_tokens")
     if result is None:
         parsed.error = "no result event"
     elif result.get("subtype") != "success" or result.get("is_error"):
@@ -285,13 +299,15 @@ def write_mcp_config(workdir: Path, scenario: Scenario, *, skills: bool) -> Path
 
 
 def command(question: str, *, model: str, mcp_config: Path, max_turns: int, max_budget_usd: float | None = None,
-            claude: str = "claude") -> list[str]:
+            claude: str = "claude", effort: str | None = None) -> list[str]:
     cmd = [claude, "-p", question, "--model", model, "--output-format", "stream-json", "--verbose",
            "--strict-mcp-config", "--mcp-config", str(mcp_config), "--setting-sources", "project",
            "--tools", SKILL_TOOL, "--allowedTools", f"mcp__{SERVER} {SKILL_TOOL}",
            "--settings", json.dumps(ISOLATION_SETTINGS), "--no-session-persistence", "--max-turns", str(max_turns)]
     if max_budget_usd is not None:
         cmd += ["--max-budget-usd", f"{max_budget_usd:g}"]
+    if effort is not None:
+        cmd += ["--effort", effort]
     return cmd
 
 
@@ -302,7 +318,7 @@ def _execute(cmd: list[str], *, cwd: Path, env: dict, timeout: float) -> subproc
 
 def run_claude(scenario: Scenario, *, model: str, arm: Arm, run: int, workdir: Path, claude: str = "claude",
                timeout: float = TIMEOUT_S, max_turns_margin: int = MAX_TURNS_MARGIN, max_turns: int | None = None,
-               max_budget_usd: float | None = None, allow_api_key: bool = False,
+               max_budget_usd: float | None = None, allow_api_key: bool = False, effort: str | None = None,
                execute: Execute = _execute) -> RunResult:
     """One run of `scenario` in `arm` through `claude -p` in `workdir`. Raises IsolationError when the session
     saw more than the copied skills and the fake server; `execute` stands in for the CLI in tests.
@@ -320,7 +336,10 @@ def run_claude(scenario: Scenario, *, model: str, arm: Arm, run: int, workdir: P
                          skills_loaded=parsed.skills_loaded, error=error, answer=answer,
                          skill_rounds=parsed.skill_rounds, skill_digest=skill_digest(scenario.skill),
                          claude_code_version=init.get("claude_code_version"), resolved_model=init.get("model"),
-                         api_key_source=init.get("apiKeySource"))
+                         api_key_source=init.get("apiKeySource"), effort=effort, cost_usd=parsed.cost_usd,
+                         num_turns=parsed.num_turns, input_tokens=parsed.input_tokens,
+                         cache_write_tokens=parsed.cache_write_tokens, cache_read_tokens=parsed.cache_read_tokens,
+                         output_tokens=parsed.output_tokens)
 
     def failed(error: str, parsed: ParsedStream | None = None) -> RunResult:
         return result(Verdict(False, f"error: {error}"), error=error, parsed=parsed)
@@ -335,7 +354,7 @@ def run_claude(scenario: Scenario, *, model: str, arm: Arm, run: int, workdir: P
     copied = copy_skills(workdir) if with_skills else []
     mcp_config = write_mcp_config(workdir, scenario, skills=with_skills)
     cmd = command(scenario.question, model=model, mcp_config=mcp_config, max_turns=turns,
-                  max_budget_usd=max_budget_usd, claude=claude)
+                  max_budget_usd=max_budget_usd, claude=claude, effort=effort)
     try:
         proc = execute(cmd, cwd=workdir, env=child_env(os.environ, allow_api_key=allow_api_key), timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
