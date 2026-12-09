@@ -3,7 +3,7 @@ name: backtest-panel
 description: Point-in-time panel for a backtest - company x period x concept or ratio as known at an as_of date (or one per rebalancing date), event times (accepted_utc), restatements kept out, reproducibility note. Use for "backtest", "panel as of", "no look-ahead". Not for today's figures (company-figures).
 metadata:
   kind: recipe
-  version: 0.4.4
+  version: 0.5.0
 ---
 
 # Backtest panel

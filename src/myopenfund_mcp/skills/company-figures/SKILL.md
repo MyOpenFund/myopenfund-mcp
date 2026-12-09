@@ -3,7 +3,7 @@ name: company-figures
 description: Reported figures of US-listed SEC filers for given years or quarters - revenue, capex, cash flow, debt, margins, ROE, TTM ratios; peers aligned by fiscal year. Use for "X's capex for 2023 and 2024", "revenue over 5 years", "Q4 revenue", "compare margins". Not for raw XBRL tags (raw-xbrl-facts).
 metadata:
   kind: base
-  version: 0.4.4
+  version: 0.5.0
 ---
 
 # Company figures

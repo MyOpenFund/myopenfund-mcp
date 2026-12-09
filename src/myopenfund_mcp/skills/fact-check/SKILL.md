@@ -3,7 +3,7 @@ name: fact-check
 description: Fact-check a text (letter, memo, marketing) against SEC filings - each figure verified, differs, verified as of a date (restated since) or not found, with source value, as_of, filing and url. Use for "check these figures", "is this right". Not for fetching new figures (company-figures).
 metadata:
   kind: recipe
-  version: 0.4.4
+  version: 0.5.0
 ---
 
 # Fact check

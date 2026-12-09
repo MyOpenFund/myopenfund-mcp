@@ -9,6 +9,7 @@ from functools import partial
 import anyio
 from fastmcp.exceptions import ToolError
 
+from ..asof import AS_OF_DESCRIPTION, parse_as_of  # noqa: F401 -- re-exported to the companies tools
 from ..errors import (
     BACKEND_UNAVAILABLE,
     INVALID_ARGUMENT,
@@ -28,8 +29,6 @@ from .store import StoreBadArgument, StoreUnknownDataset
 
 log = logging.getLogger("myopenfund_mcp.companies")
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
-AS_OF_DESCRIPTION = ("Point in time, ISO 8601 (UTC if no offset); only what was publicly known then "
-                     "is returned; omitted = now")
 BACKEND_MESSAGE = "the company data store cannot be read right now; try again later"
 LIVE_BACKEND_MESSAGE = "the SEC data cannot be read right now; try again later"
 #: Fixed messages: an SEC error's own text is never forwarded (nor is the contact, ever).
@@ -47,13 +46,6 @@ class WarmingError(ToolError):
         super().__init__(f"[{WARMING}] still fetching from SEC: {done}/{total} requests done; the fetch "
                          "goes on in the background: call again in a few seconds")
         self.done, self.total = done, total
-
-
-def parse_as_of(value: dt.datetime | None) -> dt.datetime:
-    """The as_of instant in UTC: None = now, naive = UTC, aware = converted."""
-    if value is None:
-        return dt.datetime.now(dt.UTC)
-    return value.replace(tzinfo=dt.UTC) if value.tzinfo is None else value.astimezone(dt.UTC)
 
 
 def _utc(value):

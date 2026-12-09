@@ -207,7 +207,13 @@ The extras pick the toolsets: `[vault]` (documents and pipeline health), `[compa
 `pip install "myopenfund-mcp[companies]"`), `[rag]` (passage search: `pip install "myopenfund-mcp[rag]"`)
 `[filings]` (the filing-text tools over a local index, with `[companies]`:
 `pip install "myopenfund-mcp[companies,filings]"`) and `[market]` (share prices: `market_prices`),
-combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`. The PyPI distribution is `myopenfund-mcp`; the
+combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`:
+a client that installs it from there runs `uvx --with "myopenfund-mcp[vault,companies,rag,filings,market]"
+myopenfund-mcp==<version>` (every extra, about 1 GB installed on the first start: allow the client's start-up
+timeout for it, or run that command once by hand; a toolset still mounts only once its variables are set) and asks for
+the variables of `server.json`: `MOF_SEC_CONTACT` (required: the company tools without any infrastructure),
+then, optionally, `TIINGO_API_KEY` / `MASSIVE_API_KEY` for live prices and the store, vault and rag variables of
+[Configuration and limits](https://github.com/MyOpenFund/myopenfund-mcp#configuration-and-limits). The PyPI distribution is `myopenfund-mcp`; the
 command (`myopenfund-mcp`), the import name (`myopenfund_mcp`) and the repository name are unchanged. The
 MyOpenFund packages it builds on (`myopenfund-vault-query`, `myopenfund-open-data-store`,
 `myopenfund-company-corpus`, `myopenfund-rag-engine`, `myopenfund-market-data`) are installed from PyPI by
@@ -257,6 +263,18 @@ null on TTM rows). company-corpus 0.4.0 also changes what is shown: a quarterly 
 where a quarter derived in a year with a filed quarter ends, a fiscal year-end H2 included; older semiannual
 years of a company that later files quarters get their metrics; and competing derivations of one quarter
 give no quarter rather than one picked by row order (since 0.4.4 they give a gap row, see below). Upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the extras you use).
+
+**Upgrading from 0.4.4.** 0.5.0 adds `as_of` to `market_prices` (see
+[Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices)): the store is read as known then
+(corrections and corporate actions published later are left out), live rows are marked as known now, with an
+`as_of` `auto` no longer falls back to a live fetch when a store is configured, and an `end` after its date is
+`[invalid_argument]`. Every result gains `as_of` (the instant used, the
+call's time when omitted) and each `inputs` entry `as_known` (`now`, or the `as_of` instant for a stored input);
+a `note` appears when an explicit `as_of` meets data read as of now. A client that compared `inputs` entries
+whole must allow the new key. The MCP Registry entry now installs every extra and declares its variables
+(a registry install used to serve `server_info` alone). The packaged skills are unchanged since 0.4.4 apart from
+their `metadata.version`, raised to 0.5.0 for the edits of #45–#47, so clients may ask once to approve them
+again. Upgrade with `pip install -U "myopenfund-mcp[market]"` (with the extras you use).
 
 **Upgrading from 0.4.3.** 0.4.4 needs `myopenfund-company-corpus` 0.5.0 (`[companies]` asks for
 `>=0.5.0,<0.6`), which explains the quarters it used to leave out. `derived` gains two values: `ambiguous`
@@ -1014,7 +1032,7 @@ computed here.
 
 | Tool | What it does |
 |---|---|
-| `market_prices` | Daily prices of up to `MOF_MARKET_MAX_INSTRUMENTS` instruments from `start` to `end` (ISO dates, inclusive), `adjust` `raw` (close, volume, currency) or `total_return` (an index based 1.0 on the first session of the range with a price). `instruments`: tickers, live or from the store, plain or qualified by their exchange (`"SAP GY"`); ISINs, FIGIs, CIKs and `mof:` instrument ids resolve through the store only; in the store a ticker names whoever held it over the requested range (its end, then its start, then today), a delisted company included (a live source takes tickers: a CIK, a `mof:` id or a `source:symbol` is never sent to it, `[market_unknown_instrument]`; a FIGI goes as typed and the provider answers). `source`: one source code to read alone (`tiingo`, `massive`, one of your own file sources, ...: the `sources` dataset lists them); live fetches take `tiingo` (default) or `massive`. `mode`: `auto`, `store` or `live` (omitted = `MOF_MARKET_SOURCE`). |
+| `market_prices` | Daily prices of up to `MOF_MARKET_MAX_INSTRUMENTS` instruments from `start` to `end` (ISO dates, inclusive), `adjust` `raw` (close, volume, currency) or `total_return` (an index based 1.0 on the first session of the range with a price). `instruments`: tickers, live or from the store, plain or qualified by their exchange (`"SAP GY"`); ISINs, FIGIs, CIKs and `mof:` instrument ids resolve through the store only; in the store a ticker names whoever held it over the requested range (its end, then its start, then today), a delisted company included (a live source takes tickers: a CIK, a `mof:` id or a `source:symbol` is never sent to it, `[market_unknown_instrument]`; a FIGI goes as typed and the provider answers). `source`: one source code to read alone (`tiingo`, `massive`, one of your own file sources, ...: the `sources` dataset lists them); live fetches take `tiingo` (default) or `massive`. `mode`: `auto`, `store` or `live` (omitted = `MOF_MARKET_SOURCE`). `as_of`: a point in time (ISO 8601, UTC without an offset; omitted = now), see below. |
 
 - **One owner per install.** Every row of the store is served to every caller of the deployment, whatever
   its source: the store's `sources` dataset describes each source's licence (see the datasets tools above)
@@ -1028,6 +1046,20 @@ computed here.
   `live`), `reason` when `auto` went live, and `source_code` (the provider of that price); `inputs` says
   where each input was read. The store is read in one call for all the inputs (one more for a total return,
   to name each session's provider).
+- **Point in time (`as_of`).** The store is read as known at `as_of`: the prices, their corrections and the
+  corporate actions (hence a total return) published by then, nothing later. market-data reads two things as
+  they stand now whatever `as_of`: the instrument mapping (which instrument a ticker or FIGI names), and,
+  when neither `MOF_MARKET_PRECEDENCE` nor `source` fixes it, the source order (the store's declarations): set
+  `MOF_MARKET_PRECEDENCE` for a reproducible as-of backtest. A live source serves what it knows today (its
+  corrections and corporate actions included), so live rows are as known now whatever `as_of`. With an explicit
+  `as_of`, `auto` never trades the store for a live fetch: an input the store cannot answer as of then (nothing
+  names it, no row known then, the store failing) is refused as in `store`; it fetches live only when no store
+  is configured, and `mode` `live` always does (both say so). A future `as_of` reads as now. With an explicit
+  `as_of`, a session after its date was
+  not known then: an `end` after it is `[invalid_argument]` (refused, never cut), and so is an `end` on that date
+for an input fetched live (a live row does not say when its close became known). The result echoes `as_of` (the
+  call's time when omitted); each `inputs` entry says `as_known`: the `as_of` instant for a stored input read
+  with an explicit `as_of`, else `now`; a `note` names what an explicit `as_of` did not cover.
 - **Your own sources.** A history you imported into the store with market-data (a broker export, declared
   in `sources` with origin `file`) is read like any provider: its rows carry its `source_code`, keyed by
   `instrument_id`, and `source` reads it alone.
