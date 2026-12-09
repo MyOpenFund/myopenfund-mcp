@@ -166,6 +166,12 @@ _SCALE = ((re.compile(r"\b(?:bn|billions?|milliards?)\b|\$\s?b\b", re.IGNORECASE
 #: Not a sentence that merely mentions billions ("Capex rose to 88 billions of dollars").
 _UNITS_SENTENCE = re.compile(r"^\W*(?:(?:all\s+)?(?:dollar\s+)?(?:figures|amounts|values|numbers)\s+(?:are\s+)?"
                              r"(?:shown\s+)?(?:in\s+)?)?(?:USD|US\$|U\.S\.\s+dollars?|\$)\s*(?:in\s+)?"
+                             r"(?:billions?|bn|millions?|mn)\b"
+                             # bench audit 2026-12-09: a sentence about the figures that names their unit later on:
+                             # "Dollars are in billions.", "Dollars in billions.", "They are in USD billions unless
+                             # stated.", "Figures are from SEC filings via the store, in USD billions unless noted."
+                             r"|^\W*(?:all\s+)?(?:(?:dollar\s+)?(?:figures|amounts|values|numbers)|dollars|they)"
+                             r"(?:\s+(?:are\s+)?in|[^.;:]{0,100}?,\s*in)\s+(?:USD\s*|US\$\s*|U\.S\.\s+dollars?\s+|\$\s*)?"
                              r"(?:billions?|bn|millions?|mn)\b", re.IGNORECASE)
 #: a header, heading or label that names millions itself: a units line never overrides it
 _MILLIONS = re.compile(r"\bmillions?\b|\bmn\b|\$\s?m\b|\(\$m\)", re.IGNORECASE)
@@ -173,7 +179,7 @@ _MILLIONS = re.compile(r"\bmillions?\b|\bmn\b|\$\s?m\b|\(\$m\)", re.IGNORECASE)
 
 def _units_statement(line: str) -> str:
     """The units a prose line states at the start of one of its sentences, else ''."""
-    for sentence in re.split(r"(?<=[.;:])\s+", line):
+    for sentence in re.split(r"(?<=[.;:])\s+", line.replace("*", "")):  # "Dollars are in **billions of USD**."
         if m := _UNITS_SENTENCE.match(sentence):
             return m.group(0)
     return ""
@@ -257,7 +263,8 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
     '\u2016'); each with the latest heading line above it. A bare
     number in a table takes the unit its column header, heading or a units line names ("Revenue ($bn)",
     "USD billions."): a units line holds until the next heading, or for the whole answer when it comes before any
-    section heading (under the title at most). URLs, a <think> block and
+    section heading (under the title at most); a section heading naming a unit is its section's units line. URLs,
+    a <think> block and
     (with `quotes`) quoted spans are not read for the value."""
     out: list[str] = []
     heading, header, units, top_units = "", None, "", ""
@@ -267,7 +274,8 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
             header = None
             if _HEADING.match(stripped):
                 if stripped.startswith("#"):  # a new section; a bold sub-label keeps its section's units
-                    units = top_units
+                    # a section heading naming its unit ("## Key figures ($bn unless noted)") is its units line
+                    units = stripped if _scales(stripped) else top_units
                 heading = stripped
             elif unit := _units_statement(stripped):
                 units = unit
@@ -376,14 +384,16 @@ def as_of_calls(calls: Iterable[tuple], tools: Iterable[str], day) -> list[dict]
 
 def ratio_given(answer: str, name: str, value: float) -> list[str]:
     """The contexts (as `value_contexts`) where the ratio `name` (a regex: 'operating margin') is given as
-    `value` %: in a table, a cell whose column header or row label names it; in prose, the first percentage
-    written after its name in the same sentence."""
+    `value` %: in a table, a cell whose column header, row label or a label cell of its row (no digit) names
+    it; in prose, the first percentage written after its name in the same sentence."""
     named = re.compile(name, re.IGNORECASE)
     out = []
     for context in value_contexts(answer, value, pct=True):
         parts = context.split("\u2016")
         if len(parts) == 5:  # a table cell: heading, column, row label, row, cell
-            if named.search(parts[1]) or named.search(parts[2]):
+            # the row's label cells (no digit) count too: "| Alphabet (Dec) | Operating margin | 26.5% | ..."
+            labels = [c for c in _cells(parts[3]) if not re.search(r"\d", c)]
+            if named.search(parts[1]) or named.search(parts[2]) or any(named.search(c) for c in labels):
                 out.append(context)
             continue
         for m in named.finditer(parts[1]):

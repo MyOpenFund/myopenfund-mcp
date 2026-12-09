@@ -26,7 +26,7 @@ metadata:
 
 1. **Panel:** one row per company × `period_end` × item: value (scaled, unit said), `known_at`, `filing_ref`, `accepted_utc` (for a metric, those taken from its concept rows). Mark derived rows and fallback times.
 2. **Flags:** every `accepted_is_fallback` row, every `derived` row, every `conflict` row, every restatement found (value at `as_of` vs now, each with its filing), every missing value ("not reported"), every `derived` 'ambiguous' / 'ambiguous input' cell (disputed).
-3. **Reproducibility note:** the exact `as_of`, `dictionary_version`, the calls made with their arguments, the event times used (`accepted_utc`), `source` (store or sec_live) of each company, and the server `version` and the company store's last publication (when shown) from `server_info()`.
+3. **Reproducibility note:** one line each for the exact `as_of` and the `dictionary_version` value, then the calls made with their arguments, the event times used (`accepted_utc`), `source` (store or sec_live) of each company, and the server `version` and the company store's last publication (when shown) from `server_info()`.
 
 ## Traps (say them in the answer when they apply)
 

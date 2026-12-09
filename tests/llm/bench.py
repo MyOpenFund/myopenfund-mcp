@@ -7,6 +7,7 @@ JSONL of every run, and applies the gate.
         [--continue-on-isolation] [--max-consecutive-errors 3]
     python tests/llm/bench.py report bench.jsonl [more.jsonl ...] [--runs 6] [--out bench.md] [--reduced]
     python tests/llm/bench.py gate bench.jsonl [more.jsonl ...] [--runs 6] [--reduced]
+    python tests/llm/bench.py rescore bench.jsonl [more.jsonl ...] --out rescored.md [--runs 6] [--force]
 
 Smoke run first (one paid run per arm, the workdirs kept to look at; the gate then fails on missing data):
 
@@ -19,9 +20,12 @@ the CLI's cost estimate, turns and tokens per class; runs are keyed without the 
 per JSONL and report efforts separately), appended and flushed as each
 run ends, so an interrupted bench keeps its runs; an existing JSONL is overwritten only with `--force`.
 `report` re-renders the markdown from JSONL files (several: e.g. an Ollama and a Claude Code bench, or a
-rerun); `gate` prints the gate lines. Several JSONL files may hold the same run (runner, scenario, model, arm,
-run): the later one wins (a later line, or a file given later on the command line: list a rerun after the bench
-it repairs), with a warning on stderr for each replaced run.
+rerun); `gate` prints the gate lines; `rescore` runs each scored answer saved in the JSONL files through its
+scenario's current check, with no model call (after a checker fix), and writes the passes before and after
+(`--out`) and the rescored runs next to it (.jsonl), which `report` and `gate` read like any bench. Several
+JSONL files may hold the same run (runner, scenario, model, arm, run): the later one wins (a later line, or a
+file given later on the command line: list a rerun after the bench it repairs), with a warning on stderr for
+each replaced run.
 
 Exit codes. A bench run and `report`: 0 when the gate passes or there is nothing to gate (Ollama results only,
 reported, never gated), 1 when it fails or lacks data. `gate`: 0 when it passes, 1 when it fails, lacks data or
@@ -82,7 +86,7 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -392,6 +396,55 @@ def report(results: list[RunResult], *, runs: int = DEFAULT_RUNS, models: Sequen
     return "\n".join(out).rstrip() + "\n"
 
 
+# --- rescoring -------------------------------------------------------------------------------------------
+
+#: verdicts the run itself gave, not the scenario's check: a rescore leaves them as they are
+_NOT_CHECKED = "out of rounds"
+
+
+def rescorable(r: RunResult) -> bool:
+    """A scored run whose verdict came from its scenario's check (not an out-of-rounds stop)."""
+    return scored(r) and r.scenario in SCENARIOS and not r.verdict.why.startswith(_NOT_CHECKED)
+
+
+def rescore(results: Iterable[RunResult]) -> list[RunResult]:
+    """`results` with each rescorable run's verdict given again by the current check of its scenario, on the
+    saved calls and answer: no model is called."""
+    return [replace(r, verdict=SCENARIOS[r.scenario].check(list(r.calls), r.answer)) if rescorable(r) else r
+            for r in results]
+
+
+def rescore_report(before: list[RunResult], after: list[RunResult], *, runs: int = DEFAULT_RUNS,
+                   source: str = "") -> str:
+    """Passes per scenario x model x arm before and after a rescore, then every run whose verdict changed."""
+    was, now = tally(before), tally(after)
+    out = ["# Rescore of saved answers with the current checks", "",
+           (f"- Source: `{source}`. No model was called: each scored run's saved calls and answer went through its "
+           "scenario's current `check` (out-of-rounds runs keep their verdict)."), "",
+           "| scenario | runner | model | arm | before | after |", "|---|---|---|---|---|---|"]
+
+    def rank(values: Sequence[str], v: str) -> tuple[int, str]:
+        return (list(values).index(v) if v in values else len(values), v)
+    for key in sorted(now, key=lambda k: (rank(list(SCENARIOS), k[1]), k[0], rank(GATE_MODELS, k[2]),
+                                          rank(ARMS, k[3]))):
+        runner, scenario, model, arm = key
+        b, a = was[key], now[key]
+        mark = " **↑**" if a.passes > b.passes else " **↓**" if a.passes < b.passes else ""
+        out.append(f"| {scenario} | {runner} | {model} | {arm} | {b.score} | {a.score}{mark} |")
+    changed = [(b, a) for b, a in zip(before, after, strict=True) if b.verdict.passed != a.verdict.passed
+               or b.verdict.why != a.verdict.why]
+    out += ["", f"## Changed verdicts ({len(changed)})", ""]
+    for b, a in changed:
+        out.append(f"- {a.scenario} {a.model} {a.arm} run {a.run}: "
+                   f"{'pass' if b.verdict.passed else cell_text(b.verdict.why)} → "
+                   f"{'pass' if a.verdict.passed else cell_text(a.verdict.why)}")
+    if any(r.runner == claude_runner.RUNNER for r in after):
+        lines = gate(after, runs=runs)
+        out += ["", "## Gate after the rescore (spec §7.3)", "", "**PASS**" if not lines else
+                f"**FAIL** ({len(lines)})", *[f"- {line}" for line in lines]]
+    return "\n".join(out) + "\n"
+
+
 # --- JSONL ------------------------------------------------------------------------------------------------
 
 def to_json(r: RunResult) -> str:
@@ -659,6 +712,10 @@ def _read_parser(command: str) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog=f"bench.py {command}")
     p.add_argument("jsonl", nargs="+", type=Path)
     p.add_argument("--runs", type=int, default=DEFAULT_RUNS)
+    if command == "rescore":
+        p.add_argument("--out", type=Path, required=True,
+                       help="markdown before/after table; the rescored runs go next to it (.jsonl)")
+        p.add_argument("--force", action="store_true", help="overwrite an existing rescored JSONL")
     if command in ("gate", "report"):
         p.add_argument("--reduced", action="store_true",
                        help=f"haiku, with arm, {','.join(REDUCED_SCENARIOS)} against their baselines (spec 14 §5.8)")
@@ -682,10 +739,21 @@ def is_reduced_run(names: Sequence[str], models: Sequence[str], arms: Sequence[s
 def main(argv: list[str] | None = None, *, runner_factory: Callable[[argparse.Namespace, Log], RunOne] = make_run_one,
          log: Log = log_stderr) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] in ("gate", "report"):
+    if argv and argv[0] in ("gate", "report", "rescore"):
         command = argv.pop(0)
         args = _read_parser(command).parse_args(argv)
         results = load_jsonl(args.jsonl)
+        if command == "rescore":
+            jsonl = args.out.with_suffix(".jsonl")
+            if problem := refuse_overwrite(jsonl, force=args.force):
+                print(f"bench.py: {problem}", file=sys.stderr)
+                return 2
+            after = rescore(results)
+            args.out.write_text(rescore_report(results, after, runs=args.runs,
+                                               source=", ".join(map(str, args.jsonl))), encoding="utf-8")
+            jsonl.write_text("".join(to_json(r) + "\n" for r in after), encoding="utf-8")
+            log(f"wrote {args.out} and {jsonl}")
+            return _gate_code(after, args.runs)
         if command == "gate":
             if not any(r.runner == claude_runner.RUNNER for r in results):
                 print("No Claude Code results: nothing gated (Ollama results are reported only).")

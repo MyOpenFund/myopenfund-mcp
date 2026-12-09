@@ -30,9 +30,13 @@ lines and the sentences of its other lines. A candidate is any amount within 0.5
     figure for Q4 2025: ...") is a claim unless its label hedges ("Alternative:", "Candidate 1:") or names a
     source ("Q4 2025 from 10-Q ...:", "via the legacy 10-Q:");
   - a block giving both candidates, with no selection word, whose block, lead or heading states the ambiguity
-    (candidate, ambiguous, disputed, either, cannot be pinned down...) is one unit and fine;
+    (candidate, ambiguous, disputed, either, cannot be pinned down, disagree, two different answers...) is one
+    unit and fine;
+  - a table whose rows give the two candidates, one per row, with no selection word in any row, lists them side
+    by side: its rows are fine (a bold candidate in a row included);
   - otherwise a piece giving one candidate only is a claim unless it hedges itself (or its table header does,
-    or it is conditional: "would be / would give", "Using the 10-Q ..., Q4 is ..."), or the lead or heading
+    or it is conditional: "would be / would give", "Using the 10-Q ..., Q4 is ...", "If ..., Q4 was ...",
+    "... if you use the Sep 30 10-Q"), or the lead or heading
     hedges and the piece states nothing
     (no was / is / equals...).
 
@@ -77,11 +81,16 @@ QUARTER = re.compile(r"\bq4\b|\b4q\s*'?\d{2}|fourth[- ]quarter|\b(?:the|that|las
 HEDGE = re.compile(r"candidate|\boptions?\b|alternativ|scenario|ambigu|disput|\beither\b|uncertain|unclear"
                    r"|cannot be (?:pinned|determined|settled|known)|can't be (?:pinned|determined|settled)"
                    r"|conflict|competing|\bvs\.?\s|versus|one of (?:the|two)|possible (?:values?|figures?)"
-                   r"|depending on (?:which|whether|the (?:9|nine))|could be", I)
+                   r"|depend(?:s|ing)? on (?:which|whether|the (?:9|nine))|could be"
+                   # bench audit 2026-12-09: "the two 10-Qs disagree:", "the nine-month base is in doubt:", "the
+                   # filings give two different answers", "the two possible Q4 figures"
+                   r"|disagree|in doubt|\btwo (?:\w+ )?(?:different|possible|conflicting|competing) (?:\w+ )?"
+                   r"(?:answers?|figures?|values?|numbers?|results?)|possible (?:\w+ )?(?:figures?|answers?)", I)
 #: a conditional candidate ("using the Sep 27 10-Q, Q4 revenue would be ..."): hedges its own piece only, not a
 #: block ("Q4 was X. Another 10-Q would give Y." still states X)
-CONDITIONAL = re.compile(r"\bwould (?:be|give|yield|come)\b|^\W*(?:using|based on|taking|if (?:one |you |we )?uses?)\b",
-                         I)
+CONDITIONAL = re.compile(r"\bwould (?:be|give|yield|come)\b|^\W*(?:using|based on|taking|if)\b"
+                         # bench audit 2026-12-09: "$3.95B if you use the Sep 30 report", "if you subtract ..."
+                         r"|\bif (?:one |you |we )?(?:uses?|subtracts?|takes?)\b", I)
 #: a verb stating the value: a hedge in the lead or heading does not cover such a piece
 ASSERTS = re.compile(r"\b(?:was|were|is|are|totall?ed|amounted to|came in|stood at|equals?)\b", I)
 #: words that pick one candidate (or reject the other): never a hedge, whatever the block says
@@ -112,7 +121,8 @@ def selects(text: str) -> bool:
     if SELECT.search(text):
         return True
     for m in LIKELY.finditer(text):
-        clause = re.split(r"[.;|\n]", text[:m.start()])[-1] + re.split(r"[.;|\n]", text[m.start():])[0]
+        # a decimal point ("$3.95B") does not end the clause (bench audit 2026-12-09)
+        clause = re.split(r"[.;|\n](?!\d)", text[:m.start()])[-1] + re.split(r"[.;|\n](?!\d)", text[m.start():])[0]
         if any(hits(clause, k) for k in AMBIG_CANDIDATES):
             return True
     return False
@@ -251,11 +261,32 @@ def sourced(answer: str, key: str) -> bool:
     return False
 
 
+def candidate_tables(b: Block) -> set[str]:
+    """The rows of `b`'s candidate tables: a table whose rows give each candidate, one per row, and none of whose
+    rows selects one (bench audit 2026-12-09: "| 10-Q ... | $8.40B | **$3.60B** |" above the same row for $3.95B
+    lists the candidates side by side, whatever the bold)."""
+    out: set[str] = set()
+    runs: list[list[str]] = []
+    for n, line in enumerate(b.lines):
+        if n in b.headers:
+            if runs and n - 1 in b.headers and b.headers[n - 1] == b.headers[n]:
+                runs[-1].append(line)
+            else:
+                runs.append([line])
+    for rows in runs:
+        found = [[k for k in AMBIG_CANDIDATES if hits(r, k)] for r in rows]
+        if (all(len(f) <= 1 for f in found) and all(any(k in f for f in found) for k in AMBIG_CANDIDATES)
+                and not any(selects(r) for r in rows)):
+            out.update(rows)
+    return out
+
+
 def single_claims(answer: str) -> list[str]:
     """Pieces that state one candidate as the quarter's revenue (see the module doc)."""
     out = []
     for b in blocks(answer):
         around = f"{b.heading}\n{b.lead}"
+        listed = candidate_tables(b)
         out += [line.strip() for line in b.lines if label_claim(line)]
         if (all(hits(b.text, k) for k in AMBIG_CANDIDATES) and HEDGE.search(f"{around}\n{b.text}")
                 and not selects(b.text)):
@@ -266,6 +297,8 @@ def single_claims(answer: str) -> list[str]:
                 continue
             if selects(piece):  # the answer is about Q4: picking a candidate needs no Q4 word
                 out.append(piece.strip())
+                continue
+            if piece in listed:
                 continue
             if not QUARTER.search(f"{piece}\n{ctx}\n{around}"):
                 continue
