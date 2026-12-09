@@ -98,7 +98,7 @@ def test_derived_note_of_an_ambiguous_quarter_lists_its_candidates():
            "candidates": [{"value": Decimal(1200000000), "formula": "9M - 6M"},
                           {"value": Decimal(-35000000), "formula": "FY - 9M"}]}
     assert derived_note(row) == ("disputed, no value: 2 candidates ($1.2bn = 9M - 6M; -$35.0M = FY - 9M); "
-                                 "see candidates")
+                                 "none is confirmed by the filings: give each; see candidates")
 
 
 def test_derived_note_tells_close_candidates_apart_with_their_inputs():
@@ -114,7 +114,7 @@ def test_derived_note_tells_close_candidates_apart_with_their_inputs():
     assert derived_note(row) == (
         "disputed, no value: 2 candidates ($3.60bn = FY - 9M with the 9-month YTD to 2025-09-27 from "
         "0001930001-25-000041; $3.95bn = FY - 9M with the 9-month YTD to 2025-09-30 from 0001930001-25-000042); "
-        "see candidates")
+        "none is confirmed by the filings: give each; see candidates")
     assert derived_note({**row, "candidates": []}) == "disputed, no value: see candidates"
 
 

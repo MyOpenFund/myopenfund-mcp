@@ -154,7 +154,7 @@ def derived_note(row: dict) -> str | None:
         listed = "; ".join(f"{v} = {c.get('formula') or 'an unknown formula'}{_inputs(c)}"
                            for v, c in zip(shown, candidates, strict=True))
         n = len(candidates)
-        return f"disputed, no value: {n} candidate{'s' if n > 1 else ''} ({listed}); see candidates"
+        return f"disputed, no value: {n} candidate{'s' if n > 1 else ''} ({listed}); none is confirmed by the filings: give each; see candidates"
     if mark == "ambiguous input":
         inputs = row.get("ambiguous_inputs") or []
         named = ", ".join(f"{i.get('concept')} {_day(i.get('period_end'))}" for i in inputs)
