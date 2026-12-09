@@ -57,9 +57,9 @@ myopenfund-mcp = "myopenfund_mcp.cli:main"
 [tool.hatch.version]
 path = "src/myopenfund_mcp/__init__.py"
 
-# The sdist carries the sources and the tests, not the repository's CI or local MCP client files.
+# The sdist carries the sources and the tests, not the repository's CI, local MCP client files or agent rules.
 [tool.hatch.build.targets.sdist]
-exclude = ["/.github", "/.mcp.json"]
+exclude = ["/.github", "/.mcp.json", "/CLAUDE.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/myopenfund_mcp"]

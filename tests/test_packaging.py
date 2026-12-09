@@ -478,7 +478,7 @@ def test_the_registry_description_says_what_the_server_serves_today():
 
 def test_the_sdist_leaves_out_the_ci_files_and_the_local_mcp_config():
     sdist = _pyproject()["tool"]["hatch"]["build"]["targets"]["sdist"]
-    assert {"/.github", "/.mcp.json"} <= set(sdist["exclude"])
+    assert {"/.github", "/.mcp.json", "/CLAUDE.md"} <= set(sdist["exclude"])
     assert not any("tests" in entry for entry in sdist["exclude"])
 
 
