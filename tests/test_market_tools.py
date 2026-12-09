@@ -20,12 +20,14 @@ pytest.importorskip("market_data", reason="the [market] extra is not installed")
 
 from market_fixture import (
     CIK1,
+    CORRECTED_CLOSE,
     DAYS,
     END,
     FIGI1,
     I1,
     I2,
     KEY,
+    LATE,
     MASSIVE_CLOSES,
     NOW,
     OTHER_FILE_CLOSES,
@@ -90,7 +92,12 @@ async def test_tool_is_listed_without_a_key_argument():
         info = (await c.call_tool("server_info", {})).data
     tool = tools["market_prices"]
     assert tool.annotations.read_only_hint is True
-    assert set(tool.input_schema["properties"]) == {"instruments", "start", "end", "source", "adjust", "mode"}
+    assert set(tool.input_schema["properties"]) == {"instruments", "start", "end", "source", "adjust", "mode",
+                                                    "as_of"}
+    assert "as_of" not in tool.input_schema.get("required", [])
+    # the description stays short: every client sends it with the tool list
+    assert len(tool.description) <= 600
+    assert len(tool.input_schema["properties"]["as_of"]["description"]) <= 300
     assert info["toolsets"]["market"] == "enabled"
 
 
@@ -120,8 +127,8 @@ async def test_live_fetch_uses_caller_key_no_gate():
     assert out["returned"] == 10 and out["mode"] == "auto"
     assert {(r["source"], r["reason"], r["source_code"]) for r in out["rows"]} == {("live", "no_store", "tiingo")}
     assert {r["input"] for r in out["rows"]} == {"AAA", "BBB"}
-    assert out["inputs"] == [{"input": "AAA", "source": "live", "reason": "no_store"},
-                             {"input": "BBB", "source": "live", "reason": "no_store"}]
+    assert out["inputs"] == [{"input": "AAA", "source": "live", "reason": "no_store", "as_known": "now"},
+                             {"input": "BBB", "source": "live", "reason": "no_store", "as_known": "now"}]
     assert all("reason" not in r and r["source"] == "live" for r in live["rows"])  # mode live: no fallback
 
 
@@ -154,12 +161,12 @@ async def test_stdio_reads_every_stored_row(market_store):
         stored = await _call(c, instruments=["AAA"], mode="store")
         one = await _call(c, instruments=["AAA"], mode="store", source="tiingo")
         auto = await _call(c, instruments=["AAA", "BBB"])
-    assert stored["returned"] == 5 and stored["inputs"] == [{"input": "AAA", "source": "store"}]
+    assert stored["returned"] == 5 and stored["inputs"] == [{"input": "AAA", "source": "store", "as_known": "now"}]
     assert {(r["instrument_id"], r["source"], r["source_code"]) for r in stored["rows"]} == {(I1, "store", "tiingo")}
     assert one["rows"] == stored["rows"]
     # auto: AAA from the store, BBB (nothing in the store names it) live
-    assert auto["inputs"] == [{"input": "AAA", "source": "store"},
-                              {"input": "BBB", "source": "live", "reason": "not_in_store"}]
+    assert auto["inputs"] == [{"input": "AAA", "source": "store", "as_known": "now"},
+                              {"input": "BBB", "source": "live", "reason": "not_in_store", "as_known": "now"}]
     assert {r["close"] for r in auto["rows"] if r["source"] == "store"} == {100.0, 101.0, 102.0, 103.0, 104.0}
 
 
@@ -173,7 +180,7 @@ async def test_market_prices_serves_a_user_source(market_store):
     assert out["returned"] == 5 and {r["instrument_id"] for r in out["rows"]} == {I2}
     assert {r["source_code"] for r in out["rows"]} == {USER_SOURCE}
     assert [r["close"] for r in out["rows"]] == [20.0, 21.0, 22.0, 23.0, 24.0]
-    assert one["rows"] == out["rows"] and auto["inputs"] == [{"input": USER_LABEL, "source": "store"}]
+    assert one["rows"] == out["rows"] and auto["inputs"] == [{"input": USER_LABEL, "source": "store", "as_known": "now"}]
     rows = json.dumps(out["rows"])
     assert USER_LABEL not in rows and USER_TOKEN not in rows
 
@@ -526,16 +533,16 @@ async def test_store_inputs_are_read_in_one_call(http_url, monkeypatch):
     assert [a for _, a in calls[1:]] == ["total_return", "raw"]  # the raw read gives each session's provider
     assert {r["instrument_id"] for r in raw["rows"]} == {I1, I2} and raw["returned"] == 10
     assert {(r["instrument_id"], r["source_code"]) for r in tr["rows"]} == {(I1, "tiingo"), (I2, USER_SOURCE)}
-    assert tr["inputs"] == [{"input": USER_LABEL, "source": "store"}, {"input": "AAA", "source": "store"}]
+    assert tr["inputs"] == [{"input": USER_LABEL, "source": "store", "as_known": "now"}, {"input": "AAA", "source": "store", "as_known": "now"}]
 
 
 async def test_one_store_call_still_routes_each_input(http_url):
     async with Client(http_url, auth=NOTEBOOK_TOKEN) as c:
         out = await _call(c, instruments=["AAA", "BBB", FIGI1])
     # AAA and its FIGI name one instrument (its rows once); BBB is not in the store: live
-    assert out["inputs"] == [{"input": "AAA", "source": "store"},
-                             {"input": "BBB", "source": "live", "reason": "not_in_store"},
-                             {"input": FIGI1, "source": "store"}]
+    assert out["inputs"] == [{"input": "AAA", "source": "store", "as_known": "now"},
+                             {"input": "BBB", "source": "live", "reason": "not_in_store", "as_known": "now"},
+                             {"input": FIGI1, "source": "store", "as_known": "now"}]
     assert sum(r["source"] == "store" for r in out["rows"]) == 5
     assert {r["input"] for r in out["rows"] if r["source"] == "live"} == {"BBB"}
 
@@ -565,8 +572,8 @@ async def test_store_only_forms_are_refused_live_whatever_the_store(market_store
                 await _call(c, instruments=["BBB", label], mode="auto")
         assert requests == []
         held = await _call(c, instruments=["BBB", I2, CIK1], mode="auto")
-    assert held["inputs"] == [{"input": "BBB", "source": "live", "reason": "not_in_store"},
-                              {"input": I2, "source": "store"}, {"input": CIK1, "source": "store"}]
+    assert held["inputs"] == [{"input": "BBB", "source": "live", "reason": "not_in_store", "as_known": "now"},
+                              {"input": I2, "source": "store", "as_known": "now"}, {"input": CIK1, "source": "store", "as_known": "now"}]
 
 
 async def test_live_never_reads_the_store(market_store):
@@ -600,7 +607,7 @@ async def test_a_public_ticker_a_user_source_also_names(tmp_path):
         store.close()
     assert len(requests) == 1 and live["returned"] == 5
     assert {r["source"] for r in live["rows"]} == {"live"} and {r["input"] for r in live["rows"]} == {"BBB"}
-    assert auto["inputs"] == [{"input": "BBB", "source": "store"}]
+    assert auto["inputs"] == [{"input": "BBB", "source": "store", "as_known": "now"}]
     assert {(r["instrument_id"], r["source_code"]) for r in auto["rows"]} == {(I2, USER_SOURCE)}
 
 
@@ -738,3 +745,94 @@ def test_description_names_inputs():
 
     d = tools.INSTRUMENTS_DESCRIPTION
     assert "ISIN" in d and "SAP GY" in d and "ask the user" in d
+
+
+# --- as_of: the store as known then; live rows as known now ---------------------------------------------
+BEFORE_LATE, AFTER_LATE = "2025-06-07T00:00:00Z", "2025-06-10T00:00:00Z"
+
+
+@pytest.fixture
+def late_store(tmp_path):
+    cfg = seed_market(tmp_path, late=True)
+    store = CompaniesStore(str(cfg.data_root), cfg.catalog)
+    yield store
+    store.close()
+
+
+async def test_as_of_reads_a_correction_as_known_then(late_store):
+    """I1's first close was corrected at LATE: an as_of before it reads the original close, one after it (or
+    none) the corrected one. The instant used is echoed, and each stored input is known as of it."""
+    async with _client(store=late_store) as c:
+        before = await _call(c, instruments=["AAA"], mode="store", as_of=BEFORE_LATE)
+        after = await _call(c, instruments=["AAA"], mode="store", as_of=AFTER_LATE)
+        now = await _call(c, instruments=["AAA"], mode="store")
+    assert [r["close"] for r in before["rows"]] == [100.0, 101.0, 102.0, 103.0, 104.0]
+    assert after["rows"][0]["close"] == now["rows"][0]["close"] == CORRECTED_CLOSE
+    assert before["as_of"] == "2025-06-07T00:00:00+00:00" and after["as_of"] == "2025-06-10T00:00:00+00:00"
+    assert before["inputs"] == [{"input": "AAA", "source": "store", "as_known": before["as_of"]}]
+    # omitted: now, echoed as the call's instant, and every input is as known now
+    assert now["as_of"] > LATE.isoformat() and now["inputs"][0]["as_known"] == "now"
+    assert "note" not in now
+
+
+async def test_as_of_applies_a_corporate_action_only_once_known(late_store):
+    """A second dividend (ex-date DAYS[3]) became known at LATE: a total return as of before LATE ignores it."""
+    async with _client(store=late_store) as c:
+        before = await _call(c, instruments=["AAA"], mode="store", adjust="total_return", as_of=BEFORE_LATE)
+        after = await _call(c, instruments=["AAA"], mode="store", adjust="total_return", as_of=AFTER_LATE)
+    assert [r["session_date"] for r in before["rows"]] == [d.isoformat() for d in DAYS]
+    assert before["rows"][-1]["tr_index"] != after["rows"][-1]["tr_index"]
+    # before LATE: the original closes and the first dividend only (1.0, reinvested at the 102.0 ex-date close)
+    assert before["rows"][-1]["tr_index"] == pytest.approx(104.0 / 100.0 * (1 + 1.0 / 102.0))
+
+
+async def test_as_of_without_offset_is_utc_and_a_bad_one_is_refused(late_store):
+    async with _client(store=late_store) as c:
+        naive = await _call(c, instruments=["AAA"], mode="store", as_of="2025-06-07T00:00:00")
+        offset = await _call(c, instruments=["AAA"], mode="store", as_of="2025-06-07T02:00:00+02:00")
+        with pytest.raises(ToolError):
+            await _call(c, instruments=["AAA"], mode="store", as_of="last week")
+    assert naive["as_of"] == offset["as_of"] == "2025-06-07T00:00:00+00:00"
+    assert naive["rows"] == offset["rows"]
+
+
+async def test_sessions_after_as_of_are_refused_never_cut(late_store):
+    """A session after as_of was not known then: end after as_of's date is refused, in every mode (a live
+    fetch could not hide it). end on as_of's date is accepted."""
+    requests: list = []
+    async with _client(store=late_store, requests=requests) as c:
+        for mode in ("auto", "store", "live"):
+            with pytest.raises(ToolError, match=r"^\[invalid_argument\].*end .*after as_of"):
+                await _call(c, instruments=["AAA"], mode=mode, as_of="2025-06-05T23:00:00Z")
+        same_day = await _call(c, instruments=["AAA"], mode="store", as_of="2025-06-06T23:00:00Z")
+    assert requests == [] and same_day["returned"] == 5
+
+
+async def test_live_rows_are_as_known_now_whatever_as_of(late_store):
+    """A live source serves what it knows today (its corrections and corporate actions included): with a past
+    as_of, live inputs still come back, are marked as known now, and the result says so; the store's are known
+    as of as_of."""
+    async with _client(store=late_store) as c:
+        out = await _call(c, instruments=["AAA", "BBB"], as_of=AFTER_LATE)
+        live = await _call(c, instruments=["BBB"], mode="live", as_of=BEFORE_LATE)
+        live_now = await _call(c, instruments=["BBB"], mode="live")
+    assert out["inputs"] == [{"input": "AAA", "source": "store", "as_known": out["as_of"]},
+                             {"input": "BBB", "source": "live", "reason": "not_in_store", "as_known": "now"}]
+    assert "as known now" in out["note"] and "BBB" in out["note"]
+    # the past as_of is not handed to the live fetch: its rows are the same as without one
+    assert live["rows"] == live_now["rows"] and live["returned"] == 5
+    assert live["inputs"] == [{"input": "BBB", "source": "live", "as_known": "now"}]
+    assert "as known now" in live["note"] and "note" not in live_now
+
+
+async def test_the_note_says_what_market_data_reads_as_of_now(late_store):
+    """market-data reads the instrument mapping, and the source order without MOF_MARKET_PRECEDENCE, as they
+    stand now, whatever as_of: an explicit as_of says so; a configured precedence drops the second part."""
+    async with _client(store=late_store) as c:
+        out = await _call(c, instruments=["AAA"], mode="store", as_of=BEFORE_LATE)
+    async with _client(Settings(market_precedence=("tiingo",)), store=late_store) as c:
+        ordered = await _call(c, instruments=["AAA"], mode="store", as_of=BEFORE_LATE)
+        alone = await _call(c, instruments=["AAA"], mode="store", source="tiingo", as_of=BEFORE_LATE)
+    assert "mapping" in out["note"] and "source order" in out["note"]
+    assert "mapping" in ordered["note"] and "source order" not in ordered["note"]
+    assert "source order" not in alone["note"]

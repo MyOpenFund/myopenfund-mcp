@@ -17,7 +17,10 @@ source's licence and never gate. Adversarial on purpose:
 - ``seed_market(public_alias=True)``: ``my_broker`` also names I2 by ``BBB``, a public ticker the fake
   live source serves;
 - ``seed_market(two_files=True)`` adds a second file source, ``old_broker`` (``OTHER_FILE_SOURCE``), with a
-  series of I2 at other closes: two file sources on one instrument, which only a precedence orders.
+  series of I2 at other closes: two file sources on one instrument, which only a precedence orders;
+- ``seed_market(late=True)``, for ``as_of``: a correction of I1's first close (``CORRECTED_CLOSE``) and a
+  second dividend of I1 (ex-date DAYS[3]), both known only at ``LATE`` (after END): an ``as_of`` before
+  ``LATE`` sees the original close and no second dividend, one after sees both.
 """
 from __future__ import annotations
 
@@ -74,6 +77,10 @@ def _ident(instrument: str, scheme: str, value: str, source: str) -> dict:
             "known_at_kind": "collected", "source_code": source, "source_doc_id": None}
 
 
+#: when the late correction and the late dividend of ``seed_market(late=True)`` became known
+LATE = datetime(2025, 6, 9, 12, 0, tzinfo=UTC)
+CORRECTED_CLOSE = 150.0
+LATE_DIVIDEND = 5.0
 #: closes of the massive series of I1 (``seed_market(overlap=True)``), on DAYS[2:]
 MASSIVE_CLOSES = (500.0, 501.0, 502.0)
 
@@ -83,7 +90,7 @@ OTHER_FILE_CLOSES = tuple(70.0 + i for i in range(len(DAYS)))
 
 
 def seed_market(tmp_path, *, overlap: bool = False, conflict: bool = False,
-                public_alias: bool = False, two_files: bool = False) -> StoreConfig:
+                public_alias: bool = False, two_files: bool = False, late: bool = False) -> StoreConfig:
     cfg = StoreConfig(data_root=tmp_path / "store", catalog=str(tmp_path / "meta.ducklake"))
     for contract in (*MARKET_CONTRACTS, SOURCES):
         approve_contract(cfg, contract, "test")
@@ -127,6 +134,15 @@ def seed_market(tmp_path, *, overlap: bool = False, conflict: bool = False,
                     run_id="t", producer="test")
     report = publish_pending(cfg)
     assert report.exit_code == 0, report
+    if late:  # a later vintage: its own batch, published after the first
+        correction = {**_price("tiingo", "AAA", DAYS[0], CORRECTED_CLOSE), "known_at": LATE}
+        late_dividend = {**dividend, "action_seq": 0, "amount": LATE_DIVIDEND, "valid_date": DAYS[3],
+                         "known_at": LATE}
+        for contract, rows in ((PRICES, [correction]), (CORPORATE_ACTIONS, [late_dividend])):
+            write_batch(contract, pa.Table.from_pylist(rows, schema=contract.schema), landing_root=cfg.landing,
+                        run_id="t2", producer="test")
+        report = publish_pending(cfg)
+        assert report.exit_code == 0, report
     return cfg
 
 

@@ -31,6 +31,15 @@ provider of that price). Stored rows carry ``instrument_id`` only, never a label
 or a source symbol (spec §9.3); live rows also carry ``input`` (the caller's own words). The ``inputs``
 list says where each input was read, without instrument ids for stored ones.
 
+Point in time (``as_of``, omitted = now): the store is read as known then (market-data's ``as_of``: prices,
+corrections and corporate actions known by that instant), while market-data reads the instrument mapping and,
+without MOF_MARKET_PRECEDENCE, the source order as they stand now. A live source serves what it knows today
+(its corrections and corporate actions included): a live fetch is never given a past ``as_of`` (it would only
+drop the in-memory rows), and its inputs are marked ``as_known: now``. With an explicit ``as_of``, a session
+after its date was not known then: ``end`` after it is refused, in every mode. The result echoes the instant
+used (``as_of``), says per input how its rows are known (``as_known``: the as_of instant, or ``now``), and adds
+a ``note`` when an explicit ``as_of`` meets what is read as of now.
+
 A live fetch reads its key from this process's environment (TIINGO_API_KEY, MASSIVE_API_KEY): a key is
 never a tool argument and never echoed.
 
@@ -62,6 +71,7 @@ from market_data import api
 from market_data.adapters import massive, tiingo
 from pydantic import Field
 
+from ..asof import AS_OF_DESCRIPTION, parse_as_of
 from ..auth import tier_check
 from ..config import Settings
 from ..errors import (
@@ -115,6 +125,11 @@ SOURCE_DESCRIPTION = ("A source code to read from alone (e.g. tiingo, massive, o
                       "datasets_read_asof on `sources` lists them); live fetches take tiingo (default) or massive. "
                       "Omitted = every source, in the server's precedence")
 
+AS_OF_HELP = AS_OF_DESCRIPTION + ("; stored prices and corporate actions as known then, live rows as known "
+                                  "now; end must not be after it")
+#: the per-input ``as_known`` of rows read as they stand at call time (live, or no as_of given)
+NOW = "now"
+
 #: ``(source_code, budget) -> Adapter``: the live adapter of a fetch (tests inject one); ``budget`` is the
 #: fetch's `_Budget` (its ``sleep`` and ``max_wait_s`` keep every wait inside the call's time budget)
 AdapterFactory = Callable[[str, "_Budget"], object]
@@ -155,7 +170,7 @@ _KINDS = ((api.UnknownInstrumentError, "unknown"), (api.NoDataError, "no_data"))
 _REASONS = {"unknown": NOT_IN_STORE, "no_data": STORE_NO_DATA, "unavailable": STORE_UNAVAILABLE}
 
 
-def _store_answers(store, labels, start, end, source, adjust, precedence, how) -> dict:
+def _store_answers(store, labels, start, end, source, adjust, precedence, how, as_of=None) -> dict:
     """One store call: ``{"table", "raw", "failed": {input: kind}, "refusal"}``.
 
     All the inputs are read in one market-data call (one more, raw, for a total return: each session's
@@ -168,7 +183,7 @@ def _store_answers(store, labels, start, end, source, adjust, precedence, how) -
     by instrument_id only."""
 
     def go(s):
-        kw = {"source": source, "profile": "server", "store": s, "precedence": precedence}
+        kw = {"source": source, "profile": "server", "store": s, "precedence": precedence, "as_of": as_of}
 
         def clashing(inputs: list[str]) -> list[str]:
             """The inputs whose own read hits the conflict (each read alone): a clean one is never blamed."""
@@ -436,16 +451,22 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
             description="raw: closes, volumes, currency; total_return: an index based 1.0 on the first "
                         "session of the range with a price (dividends reinvested, splits applied)")] = "raw",
         mode: Annotated[Literal["auto", "store", "live"] | None, Field(description=MODE_DESCRIPTION)] = None,
+        as_of: Annotated[dt.datetime | None, Field(description=AS_OF_HELP)] = None,
     ) -> dict:
         """Daily prices of a few instruments over a date range, raw or as a total-return index, from the
         store or fetched live (see `mode`). Every row says where it comes from (`source`: store or live,
         `reason` when auto fetched live) and its provider (`source_code`). Stored rows are keyed by
-        instrument_id only; live rows also carry the `input` they answer. Refused, never cut, above the
-        server's instrument, row and size caps."""
+        instrument_id only; live rows also carry the `input` they answer. `as_of` reads the store as known
+        then; `inputs` says per input `as_known` (live: now). Refused, never cut, above the server's
+        instrument, row and size caps."""
         labels = _labels(instruments, settings)
         first, last = _date(start, "start"), _date(end, "end")
         if first > last:
             raise tool_error(INVALID_ARGUMENT, "start is after end")
+        when = parse_as_of(as_of)
+        if as_of is not None and last > when.date():
+            raise tool_error(INVALID_ARGUMENT, f"end {last.isoformat()} is after as_of ({when.isoformat()}): a "
+                                               "later session was not known then; end on or before as_of's date")
         if source is not None and not _SOURCE_CODE.fullmatch(source):
             raise tool_error(INVALID_ARGUMENT, "source must be a source code: a-z 0-9 _, starting with a letter")
         how = mode or settings.market_source
@@ -466,7 +487,7 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
             routes = dict.fromkeys(labels, NO_STORE)
         else:
             order = None if source else (settings.market_precedence or None)
-            fn = partial(_store_answers, store, labels, first, last, source, adjust, order, how)
+            fn = partial(_store_answers, store, labels, first, last, source, adjust, order, how, when)
             try:
                 answers = await _off_loop(fn, settings.companies_query_timeout_s)
             except Exception as exc:  # noqa: BLE001 -- the store failed: its text is never forwarded
@@ -516,12 +537,34 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
 
         if len(rows) > settings.market_max_rows:
             raise tool_error(RESULT_TOO_LARGE, f"{len(rows)} rows (cap {settings.market_max_rows}); {SIZE_HINT}")
+        known = when.isoformat() if as_of is not None else NOW
         inputs = [{"input": label, "source": LIVE if label in routes else STORE,
-                   **({"reason": routes[label]} if routes.get(label) else {})} for label in labels]
-        return cap_result({"mode": how, "adjust": adjust, "start": first.isoformat(), "end": last.isoformat(),
-                           "returned": len(rows), "inputs": inputs, "rows": rows}, settings, hint=SIZE_HINT)
+                   **({"reason": routes[label]} if routes.get(label) else {}),
+                   "as_known": NOW if label in routes else known} for label in labels]
+        result = {"mode": how, "adjust": adjust, "start": first.isoformat(), "end": last.isoformat(),
+                  "as_of": when.isoformat(), "returned": len(rows), "inputs": inputs, "rows": rows}
+        if as_of is not None:
+            note = _as_of_note(list(routes), stored=len(routes) < len(labels),
+                               ordered=bool(source or settings.market_precedence))
+            if note:
+                result["note"] = note
+        return cap_result(result, settings, hint=SIZE_HINT)
 
     return mk
+
+
+def _as_of_note(live: list[str], *, stored: bool, ordered: bool) -> str:
+    """What an explicit as_of does not cover: live inputs (as known now), and what market-data reads as of now
+    for a store read (the instrument mapping; the source order unless a precedence or a source fixes it)."""
+    parts = []
+    if live:
+        parts.append(f"live rows ({', '.join(_listed(live))}) are as known now: the source's current data, with "
+                     "today's corrections and corporate actions, whatever as_of")
+    if stored:
+        now_read = "the instrument mapping" + ("" if ordered else " and the source order (MOF_MARKET_PRECEDENCE "
+                                                                  "unset)")
+        parts.append(f"stored rows are as known at as_of, but {now_read} are read as they stand now")
+    return "; ".join(parts)
 
 
 def _is_timeout(exc: BaseException) -> bool:
