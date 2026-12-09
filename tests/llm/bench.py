@@ -22,9 +22,10 @@ run ends, so an interrupted bench keeps its runs; an existing JSONL is overwritt
 `report` re-renders the markdown from JSONL files (several: e.g. an Ollama and a Claude Code bench, or a
 rerun); `gate` prints the gate lines; `rescore` runs each scored answer saved in the JSONL files through its
 scenario's current check, with no model call (after a checker fix), and writes the passes before and after
-(`--out`) and the rescored runs next to it (.jsonl), which `report` and `gate` read like any bench. Several JSONL files may hold the same run (runner, scenario, model, arm,
-run): the later one wins (a later line, or a file given later on the command line: list a rerun after the bench
-it repairs), with a warning on stderr for each replaced run.
+(`--out`) and the rescored runs next to it (.jsonl), which `report` and `gate` read like any bench. Several
+JSONL files may hold the same run (runner, scenario, model, arm, run): the later one wins (a later line, or a
+file given later on the command line: list a rerun after the bench it repairs), with a warning on stderr for
+each replaced run.
 
 Exit codes. A bench run and `report`: 0 when the gate passes or there is nothing to gate (Ollama results only,
 reported, never gated), 1 when it fails or lacks data. `gate`: 0 when it passes, 1 when it fails, lacks data or
@@ -421,6 +422,7 @@ def rescore_report(before: list[RunResult], after: list[RunResult], *, runs: int
            (f"- Source: `{source}`. No model was called: each scored run's saved calls and answer went through its "
            "scenario's current `check` (out-of-rounds runs keep their verdict)."), "",
            "| scenario | runner | model | arm | before | after |", "|---|---|---|---|---|---|"]
+
     def rank(values: Sequence[str], v: str) -> tuple[int, str]:
         return (list(values).index(v) if v in values else len(values), v)
     for key in sorted(now, key=lambda k: (rank(list(SCENARIOS), k[1]), k[0], rank(GATE_MODELS, k[2]),

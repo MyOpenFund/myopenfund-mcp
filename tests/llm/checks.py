@@ -384,8 +384,8 @@ def as_of_calls(calls: Iterable[tuple], tools: Iterable[str], day) -> list[dict]
 
 def ratio_given(answer: str, name: str, value: float) -> list[str]:
     """The contexts (as `value_contexts`) where the ratio `name` (a regex: 'operating margin') is given as
-    `value` %: in a table, a cell whose column header, row label or a label cell of its row (no digit) names it; in prose, the first percentage
-    written after its name in the same sentence."""
+    `value` %: in a table, a cell whose column header, row label or a label cell of its row (no digit) names
+    it; in prose, the first percentage written after its name in the same sentence."""
     named = re.compile(name, re.IGNORECASE)
     out = []
     for context in value_contexts(answer, value, pct=True):
