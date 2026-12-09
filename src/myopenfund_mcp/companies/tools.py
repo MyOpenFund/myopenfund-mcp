@@ -99,14 +99,23 @@ def _with_note(row: dict) -> dict:
 
 def _latest_filings(concept_rows: list[dict]) -> dict[tuple, tuple]:
     """``(period end, frequency) -> (known_at, filing_ref)`` of the latest filing among a company's
-    concept rows (all of them, before the concept filter), for a metric row's ``filing_url``."""
+    concept rows (all of them, before the concept filter), for a metric row's ``filing_url``: the
+    latest ``known_at``, the larger accession on a tie; a row without ``known_at`` counts only when
+    no row of its period has one."""
     out: dict[tuple, tuple] = {}
     for r in concept_rows:
-        if r.get("filing_ref") and r.get("known_at") is not None:
-            k = (r["valid_date"], r["frequency"])
-            if k not in out or r["known_at"] > out[k][0]:
-                out[k] = (r["known_at"], r["filing_ref"])
+        if r.get("filing_ref"):
+            k, mine = (r["valid_date"], r["frequency"]), (r.get("known_at"), r["filing_ref"])
+            if k not in out or _later(mine, out[k]):
+                out[k] = mine
     return out
+
+
+def _later(a: tuple, b: tuple) -> bool:
+    """``a`` (known_at, accession) is later than ``b``: a known time beats none."""
+    if (a[0] is None) != (b[0] is None):
+        return b[0] is None
+    return (a[0], a[1]) > (b[0], b[1]) if a[0] is not None else a[1] > b[1]
 
 
 def _metric_filing(latest: dict[tuple, tuple], metric: dict) -> str | None:
@@ -114,7 +123,13 @@ def _metric_filing(latest: dict[tuple, tuple], metric: dict) -> str | None:
     period end, of its frequency or balance-sheet values ('instant')."""
     found = [latest[k] for k in ((metric["period_end"], metric["frequency"]), (metric["period_end"], "instant"))
              if k in latest]
-    return max(found, key=lambda f: f[0])[1] if found else None
+    if not found:
+        return None
+    best = found[0]
+    for f in found[1:]:
+        if _later(f, best):
+            best = f
+    return best[1]
 
 
 def check_companies(companies: list[str], settings: Settings) -> None:

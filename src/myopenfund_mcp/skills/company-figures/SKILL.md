@@ -24,7 +24,7 @@ metadata:
    - Amazon's `annual` rows also hold trailing-twelve-month values from its 10-Qs (at quarter ends): for fiscal years keep only the December 31 rows.
    - Banks and insurers (known from the name or the filing): EBITDA, net debt, debt with leases, coverage, liquidity and working-capital ratios, gross margin, asset turnover, ROIC and capex intensity are low-information: say so. On this server `sector_relevant` is null on those ratios (true on the others) for every company: it never identifies a bank.
    - `total_payout` is a percentage of free cash flow, not a dollar sum.
-   - Values and signs as returned: copy each row's `display` (scaled, with its unit: '$245.1bn', '44.6%', '1.85x').
-7. **Cite** each figure with its `period_end`, its `filing_url` (metric rows too) and the result's `as_of`.
+   - Values and signs as returned: show each row's `display` (scaled, with its unit: '$245.1bn', '44.6%', '1.85x'); compute from `value`.
+7. **Cite** each figure with its `period_end`, its `filing_url` (metric rows too; if null, `filing_ref`) and the result's `as_of`.
 
 Out of scope: prices, returns (use market_prices if available), valuation, consensus estimates, ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.

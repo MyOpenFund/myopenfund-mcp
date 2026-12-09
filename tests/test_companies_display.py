@@ -15,7 +15,13 @@ from myopenfund_mcp.companies.store import filing_url
     (3_245_100_000_000, "USD", "$3,245.1bn"),  # huge stays in bn
     (512_340_000, "USD", "$512.3M"),
     (999_960_000, "USD", "$1.0bn"),  # rounds to 1.0 bn: the larger tier
-    (999_960, "USD", "$1.0M"),
+    (999_960, "USD", "$999,960"),
+    (960_000_000, "USD", "$960.0M"),  # not promoted: it does not read 1,000.0 M
+    (950_000_000, "USD", "$950.0M"),
+    (999_949_999, "USD", "$999.9M"),
+    (-999_960_000, "USD", "-$1.0bn"),
+    (Decimal("-0"), "USD", "$0"),
+    (-0.0, "%", "0.0%"),
     (1_234_000, "USD", "$1.2M"),
     (12_345, "USD", "$12,345"),
     (Decimal("0.5"), "USD", "$0.50"),
@@ -76,6 +82,8 @@ def test_filing_url_is_null_without_an_accession_or_a_cik(cik, accession):
     ("6M - Q1", dt.date(2025, 6, 30), "derived (not filed): Q2 = 6-month YTD - Q1"),
     ("9M - 6M", dt.date(2025, 9, 30), "derived (not filed): Q3 = 9-month YTD - 6-month YTD"),
     ("FY - 9M", dt.date(2025, 6, 30), "derived (not filed): Q4 = FY2025 - 9-month YTD"),
+    ("FY - 9M", "2025-06-30", "derived (not filed): Q4 = FY2025 - 9-month YTD"),
+    ("FY - 9M", None, "derived (not filed): Q4 = FY - 9-month YTD"),
     ("derived", dt.date(2025, 6, 30), "derived (not filed): quarter computed from year-to-date values"),
     ("H2 - X", dt.date(2025, 6, 30), "derived (not filed): H2 - X"),
     ("derived input", dt.date(2025, 6, 30),
@@ -102,3 +110,27 @@ def test_derived_note_of_a_metric_on_an_ambiguous_quarter_names_it():
                                  "see ambiguous_inputs")
     assert derived_note({**row, "ambiguous_inputs": None}) == \
         "no value: rests on a disputed quarter; see ambiguous_inputs"
+
+
+def test_a_metric_takes_the_latest_filing_of_its_period():
+    from myopenfund_mcp.companies.tools import _latest_filings, _metric_filing
+
+    end, t1, t2 = dt.date(2024, 12, 31), dt.datetime(2025, 2, 1, tzinfo=dt.UTC), dt.datetime(2025, 3, 1, tzinfo=dt.UTC)
+
+    def row(freq, accn, known):
+        return {"valid_date": end, "frequency": freq, "filing_ref": accn, "known_at": known}
+
+    rows = [row("annual", "0000000001-25-000001", t1), row("instant", "0000000001-25-000002", t2),
+            row("annual", None, t2),  # no accession: never picked
+            row("quarterly", "0000000001-25-000009", dt.datetime(2026, 1, 1, tzinfo=dt.UTC))]
+    latest = _latest_filings(rows)
+    assert _metric_filing(latest, {"period_end": end, "frequency": "annual"}) == "0000000001-25-000002"
+    # another frequency's rows do not count; a tie on known_at goes to the larger accession
+    tie = _latest_filings([row("annual", "0000000001-25-000003", t1), row("annual", "0000000001-25-000004", t1)])
+    assert _metric_filing(tie, {"period_end": end, "frequency": "annual"}) == "0000000001-25-000004"
+    # rows without known_at count only when none of the period has one
+    bare = _latest_filings([row("annual", "0000000001-25-000005", None)])
+    assert _metric_filing(bare, {"period_end": end, "frequency": "annual"}) == "0000000001-25-000005"
+    mixed = _latest_filings([row("annual", "0000000001-25-000007", None), row("annual", "0000000001-25-000006", t1)])
+    assert _metric_filing(mixed, {"period_end": end, "frequency": "annual"}) == "0000000001-25-000006"
+    assert _metric_filing(latest, {"period_end": dt.date(2023, 12, 31), "frequency": "annual"}) is None

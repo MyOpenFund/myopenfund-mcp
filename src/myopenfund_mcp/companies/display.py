@@ -7,13 +7,13 @@ value, `derived_note` next to a `derived` mark. Pure functions of what a row alr
 - a currency (3 upper-case letters): >= 1e9 in bn, >= 1e6 in M, one decimal, else the plain amount
   (two decimals when not whole); USD with a leading ``$`` (``$198.3bn``, ``-$12.3bn``, ``$512.3M``,
   ``$12,345``), any other currency with its code after the amount (``198.3bn EUR``), never a ``$``.
-  A value that rounds to 1.0 of a larger tier takes it (999,960,000 USD is ``$1.0bn``); bn is the top
-  tier (``$3,245.1bn``).
+  A value takes the largest tier it reaches, the next one up when it would read 1,000.0 (999,960,000
+  USD is ``$1.0bn``, 960,000,000 is ``$960.0M``); bn is the top tier (``$3,245.1bn``).
 - ``<currency>/shares``: two decimals per share (``$6.13/share``, ``4.56 EUR/share``); ``shares``:
   counts scaled as money (``15.2bn shares``).
 - company-corpus's metric units: ``%`` (already a percentage, one decimal: ``36.2%``), ``x`` (two
-  decimals, ``1.85x``), ``days`` (one decimal, ``45.3 days``). A value is shown as a percentage only when its unit says
-  ``%``: XBRL ``pure`` stays a plain number.
+  decimals, ``1.85x``), ``days`` (one decimal, ``45.3 days``). A value is shown as a percentage only
+  when its unit says ``%``: XBRL ``pure`` stays a plain number.
 - any other unit: the number, then the unit.
 
 Negatives keep their sign; a non-zero value that would round to zero shows two significant digits
@@ -49,10 +49,13 @@ def _number(value: Decimal, decimals: int, *, strip: bool = False) -> str:
 
 
 def _scaled(value: Decimal) -> tuple[str, str | None]:
-    """(number, tier label or None): one decimal in the largest tier the value reaches once rounded
-    (999,960,000 is 1.0 bn), else the plain amount."""
-    for threshold, label in _TIERS:
-        if abs(round(value / threshold, 1)) >= 1:
+    """(number, tier label or None): one decimal in the largest tier the value reaches, moved one
+    tier up when it would read 1,000.0 (999,960,000 is 1.0 bn; 960,000,000 stays 960.0 M); below
+    the smallest tier, the plain amount."""
+    for i, (threshold, label) in enumerate(_TIERS):
+        if abs(value) >= threshold:
+            if i > 0 and abs(round(value / threshold, 1)) >= 1000:
+                threshold, label = _TIERS[i - 1]
             return _number(value / threshold, 1), label
     return _number(value, 0 if value == value.to_integral_value() else 2), None
 
@@ -62,11 +65,13 @@ def display_value(value, unit: str | None) -> str | None:
     if value is None or isinstance(value, bool):
         return None
     try:
-        v = Decimal(str(value)) if isinstance(value, float) else Decimal(value)
+        v = value if isinstance(value, Decimal) else Decimal(str(value))
     except (ArithmeticError, ValueError, TypeError):
         return None
     if not v.is_finite():
         return None
+    if v == 0:
+        v = abs(v)  # no "-$0"
     unit = unit or ""
     if _CURRENCY.fullmatch(unit):
         number, tier = _scaled(v)
@@ -103,7 +108,8 @@ def derived_note(row: dict) -> str | None:
         return None
     if mark == "FY - 9M":
         end = row.get("period_end")
-        year = f"FY{end.year}" if hasattr(end, "year") else "FY"
+        year = end.year if hasattr(end, "year") else str(end or "")[:4]
+        year = f"FY{year}" if str(year).isdigit() else "FY"
         return f"{_NOT_FILED}Q4 = {year} - 9-month YTD"
     if mark in _FORMULAS:
         return _NOT_FILED + _FORMULAS[mark]

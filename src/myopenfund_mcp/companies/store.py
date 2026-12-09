@@ -485,7 +485,7 @@ class CompaniesStore:
         ``doc_id`` are built as company-corpus builds them. ``[]`` while the dataset is not published."""
         from collections import Counter
 
-        from company_corpus.live.filings import FilingRef, source_doc_id
+        from company_corpus.live.filings import ARCHIVES, FilingRef, cik_to_path_int, source_doc_id
 
         rows = self.read("filings", as_of=as_of or datetime.now(UTC), limit=None, columns=None,
                          filters={"entity_scheme": ["cik"], "entity_value": [cik]})
@@ -509,7 +509,7 @@ class CompaniesStore:
             refs.append(FilingRef(
                 cik=cik, accession=accn, form=form, report_date=report, filed=filed, accepted=accepted,
                 primary_document=None,
-                url=filing_url(cik, accn),
+                url=ARCHIVES.format(cik_int=cik_to_path_int(cik), acc_nodash=accn.replace("-", "")),
                 doc_id=r["source_doc_id"] or source_doc_id(cik, form, accn, frozenset(), Counter())))
         refs.sort(key=lambda f: (f.accepted, f.accession), reverse=True)
         return refs

@@ -974,7 +974,8 @@ them `0700` for its own uid). Configuration:
   `derived_note`, one sentence built from the row: `derived (not filed): Q4 = FY2025 - 9-month YTD`, `rests on a
   derived quarter (computed from year-to-date values, not filed)`, `disputed, no value: 2 candidates (...)`,
   `no value: rests on a disputed quarter (capex 2024-09-30); see ambiguous_inputs`. The key is absent on rows
-  without a mark.
+  without a mark. Rows are about 100 characters longer than before: at `MOF_MCP_MAX_ROWS` (200) a page stays
+  well under the default `MOF_MCP_MAX_RESULT_CHARS`.
 - **`frequency`.** In `companies_fundamentals`, `annual`, `quarterly` and `semiannual` also return the
   balance-sheet values (frequency `instant`) dated at the ends of the included periods, as the ratios use
   them; `instant` alone returns balance-sheet values only. In `companies_facts`, `frequency` filters the
