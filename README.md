@@ -209,7 +209,8 @@ The extras pick the toolsets: `[vault]` (documents and pipeline health), `[compa
 `pip install "myopenfund-mcp[companies,filings]"`) and `[market]` (share prices: `market_prices`),
 combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`:
 a client that installs it from there runs `uvx --with "myopenfund-mcp[vault,companies,rag,filings,market]"
-myopenfund-mcp==<version>` (every extra; a toolset still mounts only once its variables are set) and asks for
+myopenfund-mcp==<version>` (every extra, about 1 GB installed on the first start: allow the client's start-up
+timeout for it, or run that command once by hand; a toolset still mounts only once its variables are set) and asks for
 the variables of `server.json`: `MOF_SEC_CONTACT` (required: the company tools without any infrastructure),
 then, optionally, `TIINGO_API_KEY` / `MASSIVE_API_KEY` for live prices and the store, vault and rag variables of
 [Configuration and limits](https://github.com/MyOpenFund/myopenfund-mcp#configuration-and-limits). The PyPI distribution is `myopenfund-mcp`; the
@@ -265,8 +266,9 @@ give no quarter rather than one picked by row order (since 0.4.4 they give a gap
 
 **Upgrading from 0.4.4.** 0.5.0 adds `as_of` to `market_prices` (see
 [Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices)): the store is read as known then
-(corrections and corporate actions published later are left out), live rows are marked as known now, and with
-an `as_of` an `end` after its date is `[invalid_argument]`. Every result gains `as_of` (the instant used, the
+(corrections and corporate actions published later are left out), live rows are marked as known now, with an
+`as_of` `auto` no longer falls back to a live fetch when a store is configured, and an `end` after its date is
+`[invalid_argument]`. Every result gains `as_of` (the instant used, the
 call's time when omitted) and each `inputs` entry `as_known` (`now`, or the `as_of` instant for a stored input);
 a `note` appears when an explicit `as_of` meets data read as of now. A client that compared `inputs` entries
 whole must allow the new key. The MCP Registry entry now installs every extra and declares its variables
@@ -1049,8 +1051,11 @@ computed here.
   they stand now whatever `as_of`: the instrument mapping (which instrument a ticker or FIGI names), and,
   when neither `MOF_MARKET_PRECEDENCE` nor `source` fixes it, the source order (the store's declarations): set
   `MOF_MARKET_PRECEDENCE` for a reproducible as-of backtest. A live source serves what it knows today (its
-  corrections and corporate actions included), so live rows are as known now whatever `as_of`; with an explicit
-  `as_of`, `auto` still falls back to live and says so. With an explicit `as_of`, a session after its date was
+  corrections and corporate actions included), so live rows are as known now whatever `as_of`. With an explicit
+  `as_of`, `auto` never trades the store for a live fetch: an input the store cannot answer as of then (nothing
+  names it, no row known then, the store failing) is refused as in `store`; it fetches live only when no store
+  is configured, and `mode` `live` always does (both say so). A future `as_of` reads as now. With an explicit
+  `as_of`, a session after its date was
   not known then: an `end` after it is `[invalid_argument]` (refused, never cut), and so is an `end` on that date
 for an input fetched live (a live row does not say when its close became known). The result echoes `as_of` (the
   call's time when omitted); each `inputs` entry says `as_known`: the `as_of` instant for a stored input read

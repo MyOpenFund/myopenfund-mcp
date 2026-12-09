@@ -806,37 +806,81 @@ async def test_sessions_after_as_of_are_refused_never_cut(late_store):
                 await _call(c, instruments=["AAA"], mode=mode, as_of="2025-06-05T23:00:00Z")
         same_day = await _call(c, instruments=["AAA"], mode="store", as_of="2025-06-06T23:00:00Z")
         # a live row does not say when its close became known: a session on as_of's date is refused live
-        for mode in ("auto", "live"):
-            with pytest.raises(ToolError, match=r"^\[invalid_argument\].*BBB.*live.*end before as_of's date"):
-                await _call(c, instruments=["AAA", "BBB"], mode=mode, as_of="2025-06-06T12:00:00Z")
+        with pytest.raises(ToolError, match=r"^\[invalid_argument\].*BBB.*live.*end before as_of's date"):
+            await _call(c, instruments=["AAA", "BBB"], mode="live", as_of="2025-06-06T12:00:00Z")
+    async with _client(requests=requests) as c:  # no store: auto goes live, and refuses the same
+        with pytest.raises(ToolError, match=r"^\[invalid_argument\].*BBB.*live.*end before as_of's date"):
+            await _call(c, instruments=["AAA", "BBB"], as_of="2025-06-06T12:00:00Z")
     assert requests == [] and same_day["returned"] == 5
 
 
 async def test_live_rows_are_as_known_now_whatever_as_of(late_store):
     """A live source serves what it knows today (its corrections and corporate actions included): with a past
-    as_of, live inputs still come back, are marked as known now, and the result says so; the store's are known
-    as of as_of."""
-    async with _client(store=late_store) as c:
+    as_of, live inputs still come back (mode live, or auto without a store), are marked as known now, and the
+    result says so; the past as_of is never handed to the live fetch."""
+    async with _client() as c:  # no store: auto goes live
         out = await _call(c, instruments=["AAA", "BBB"], as_of=AFTER_LATE)
+    async with _client(store=late_store) as c:
         live = await _call(c, instruments=["BBB"], mode="live", as_of=BEFORE_LATE)
         live_now = await _call(c, instruments=["BBB"], mode="live")
-    assert out["inputs"] == [{"input": "AAA", "source": "store", "as_known": out["as_of"]},
-                             {"input": "BBB", "source": "live", "reason": "not_in_store", "as_known": "now"}]
-    assert "as known now" in out["note"] and "BBB" in out["note"]
-    # the past as_of is not handed to the live fetch: its rows are the same as without one
+    assert out["inputs"] == [{"input": "AAA", "source": "live", "reason": "no_store", "as_known": "now"},
+                             {"input": "BBB", "source": "live", "reason": "no_store", "as_known": "now"}]
+    assert "as known now" in out["note"] and "BBB" in out["note"] and "mapping" not in out["note"]
     assert live["rows"] == live_now["rows"] and live["returned"] == 5
     assert live["inputs"] == [{"input": "BBB", "source": "live", "as_known": "now"}]
     assert "as known now" in live["note"] and "note" not in live_now
 
 
+async def test_with_as_of_auto_never_trades_the_store_for_a_live_fetch(late_store, monkeypatch):
+    """The store is the point-in-time source: with an explicit as_of, an input it cannot answer as of then
+    (nothing names it, no row known then, the store failing) is refused, never fetched live with today's
+    data. Without as_of, auto still goes live."""
+    requests: list = []
+    async with _client(store=late_store, requests=requests) as c:
+        with pytest.raises(ToolError, match=r"^\[market_unknown_instrument\].*BBB.*never falls back.*mode live"):
+            await _call(c, instruments=["AAA", "BBB"], as_of=AFTER_LATE)
+        # AAA is in the store, but no row of the range was known on June 1st (the per-input probe)
+        with pytest.raises(ToolError, match=r"^\[market_no_data\].*AAA.*never falls back"):
+            await _call(c, instruments=["AAA"], start="2025-05-26", end="2025-05-30", as_of="2025-06-01T00:00:00Z")
+        assert requests == []
+        still = await _call(c, instruments=["AAA", "BBB"])
+    assert [i["source"] for i in still["inputs"]] == ["store", "live"] and len(requests) == 1
+
+    def broken(*a, **k):
+        raise RuntimeError("store down")
+
+    # the module the server imports (sys.modules): an earlier test re-imports it, leaving the package attribute
+    # on a copy
+    monkeypatch.setattr(sys.modules["myopenfund_mcp.market.tools"], "_store_answers", broken)
+    async with _client(store=late_store, requests=requests) as c:
+        with pytest.raises(ToolError, match=r"^\[backend_unavailable\]"):
+            await _call(c, instruments=["AAA"], as_of=AFTER_LATE)
+        fallback = await _call(c, instruments=["AAA"])
+    assert fallback["inputs"][0]["reason"] == "store_unavailable" and len(requests) == 2
+
+
+async def test_a_future_as_of_reads_as_now_and_a_number_is_refused(late_store):
+    async with _client(store=late_store) as c:
+        future = await _call(c, instruments=["AAA"], mode="store", as_of="2999-01-01T00:00:00Z")
+        for bad in ("20250607", "1749254400"):
+            with pytest.raises(ToolError, match="not a number"):
+                await _call(c, instruments=["AAA"], mode="store", as_of=bad)
+    assert future["as_of"] < "2999" and future["rows"][0]["close"] == CORRECTED_CLOSE
+    assert future["inputs"][0]["as_known"] == future["as_of"]
+
+
 async def test_the_note_says_what_market_data_reads_as_of_now(late_store):
-    """market-data reads the instrument mapping, and the source order without MOF_MARKET_PRECEDENCE, as they
-    stand now, whatever as_of: an explicit as_of says so; a configured precedence drops the second part."""
+    """market-data reads the instrument mapping, and the order of the sources neither source nor
+    MOF_MARKET_PRECEDENCE fixes, as they stand now, whatever as_of: an explicit as_of says so."""
     async with _client(store=late_store) as c:
         out = await _call(c, instruments=["AAA"], mode="store", as_of=BEFORE_LATE)
+        same_day = await _call(c, instruments=["AAA"], mode="store", as_of="2025-06-06T12:00:00Z")
     async with _client(Settings(market_precedence=("tiingo",)), store=late_store) as c:
         ordered = await _call(c, instruments=["AAA"], mode="store", as_of=BEFORE_LATE)
         alone = await _call(c, instruments=["AAA"], mode="store", source="tiingo", as_of=BEFORE_LATE)
-    assert "mapping" in out["note"] and "source order" in out["note"]
-    assert "mapping" in ordered["note"] and "source order" not in ordered["note"]
-    assert "source order" not in alone["note"]
+    assert "mapping" in out["note"] and "source order (MOF_MARKET_PRECEDENCE unset)" in out["note"]
+    assert "sources outside MOF_MARKET_PRECEDENCE" in ordered["note"]
+    assert "mapping" in alone["note"] and "source" not in alone["note"].split("mapping", 1)[1]
+    # the session of as_of's date closed after as_of: not listed, and the note says why
+    assert same_day["returned"] == 4 and "known by as_of" in same_day["note"]
+    assert "known by as_of" not in out["note"]
