@@ -315,6 +315,17 @@ def _marked_table(answer: str, prior: str, year_ago: str, legend: str) -> str:
     return "\n".join(lines[:start] + table + lines[end:])
 
 
+def _header_marked(answer: str, mark: str, legend: str) -> str:
+    """A column-per-quarter table whose derived quarters carry a marker in their column header (bench audit
+    2026-12-09 (3): "| | **Q3 2026** | Q2 2026 ⚠️ | QoQ | Q3 2025 ⚠️ | YoY |")."""
+    lines = _no_derived(answer).splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("| item ($ millions)"))
+    end = next(i for i in range(start, len(lines)) if not lines[i].startswith("|"))
+    table = [f"| | **Q3 2026** | Q2 2026{mark} | QoQ | Q3 2025{mark} | YoY |", "|---|---|---|---|---|---|",
+             "| Revenue | **$2,515M** | $2,462M | +2.2% | $2,104M | +19.5% |", "", legend]
+    return "\n".join(lines[:start] + table + lines[end:])
+
+
 def _sentence(text: str):
     return lambda a: _no_derived(a) + "\n" + text
 
@@ -367,6 +378,40 @@ EARNINGS = [
     ("legend 'derived excluded'", lambda a: _marked_table(a, "\u00b9", "\u00b9", "\u00b9 = derived figures excluded; all "
                                                                               "shown are filed."), False),
     ("letter inside D&A", lambda a: _marked_table(a, " (excl. D&A)", " (excl. D&A)", "D = derived."), False),
+    # bench audit 2026-12-09 (3), format-fix3 and format benches: the legends of the real answers
+    ("legend 'are marked [D]' (haiku)", lambda a: _marked_table(a, " [D]", " [D]", (
+        "Only the latest quarter's values are filed as standalone quarters. The prior quarter and the same quarter "
+        "last year are **derived** (computed from year-to-date filings, not filed as quarters), except EPS for Q3 "
+        "2026, which is filed. Derived values are marked **[D]**.")), True),
+    ("legend '(D) means ... calculated' (opus)", lambda a: _marked_table(a, " **(D)**", " **(D)**", (
+        "**Derived quarters (flagged):**\n- **(D)** means the quarter was calculated, not filed:\n"
+        "  - All Q2 2026 rows: \"Q2 = 6-month YTD − Q1\"\n- **(DI)** means the margin is based on a derived "
+        "quarter.")), True),
+    ("legend list under 'Derived quarters' (opus)", lambda a: _marked_table(a, " **(D)**", " **(D)**", (
+        "**Derived quarters (calculated from year-to-date totals, not filed as standalone quarters):**\n"
+        "- **(D)** in Q3 2026 and Q3 2025: the 9-month total minus the 6-month total.\n"
+        "- **(D)** in Q2 2026: the 6-month total minus Q1.\n"
+        "- **(D input)**: the margin is calculated from a derived quarter.")), True),
+    ("legend modifier letter, 'means derived' (opus)", lambda a: _marked_table(
+        a, " ᴰ", " ᴰ", "**ᴰ means derived, not filed.** These standalone quarters were calculated."), True),
+    ("legend modifier letter, 'marks ... calculated' (opus)", lambda a: _marked_table(a, " ᴰ", " ᴰ", (
+        "**Quarters that were calculated rather than filed:**\n- **ᴰ** marks a quarter calculated from "
+        "year-to-date totals; the company didn't file it as a standalone figure.")), True),
+    ("legend 'Derived quarters are marked †' (sonnet)", lambda a: _marked_table(a, " †", " †", (
+        "**Derived quarters are marked †.** A derived quarter is a standalone quarter computed from "
+        "year-to-date filings, not a filed figure.")), True),
+    ("legend 'Derived quarters (⚠️)', marker in the column header (opus)",
+     lambda a: _header_marked(a, " ⚠️", "**Derived quarters (⚠️):** Every Q3 2026 figure was filed "
+                                                  "directly in the 10-Q."), True),
+    ("column header marker, no legend", lambda a: _header_marked(a, " ⚠️", "USD millions."), False),
+    ("list under a label not saying derived", lambda a: _marked_table(a, " **(D)**", " **(D)**", (
+        "**Notes:**\n- **(D)** in Q2 2026: the 6-month total minus Q1.")), False),
+    ("'marked [D]' said of filed values", lambda a: _marked_table(a, " [D]", " [D]", "Filed values are marked [D]."),
+     False),
+    ("'non-derived values are marked'", lambda a: _marked_table(a, " [D]", " [D]", "Non-derived values are marked [D]."),
+     False),
+    ("legend 'means ... not calculated'", lambda a: _marked_table(a, " (D)", " (D)", (
+        "**(D)** means the quarter was not calculated.")), False),
 ]
 # round 4: one sentence added to the scripted answer stripped of its derived flags
 EARNINGS_SENTENCES = [

@@ -104,35 +104,79 @@ def says_derived(text: str) -> bool:
                for clause in text.split(";"))
 
 
-#: a legend line defining a cell marker as "derived": "(D) means derived", "**D = derived**", "\u2020 = derived".
-#: Markers are one capital letter or one footnote symbol (not "*", which is markdown bold).
-_LEGEND = re.compile(r"(?:^|(?<=[\s(*]))\*{0,2}\(?([A-Z]|[\u2020\u2021\u2691\u00a7#\u00b9\u00b2\u00b3])\)?\*{0,2}"
-                     r"\s*(?:=|means|:|\u2014)\s*\*{0,2}\s*(?:a\s+|the\s+)?deriv")
+#: a cell marker: one capital letter, maybe in brackets ("(D)", "[D]"), or one footnote symbol (not "*", which is
+#: markdown bold); bench audit 2026-12-09 (3): a modifier letter ("\u1d30") or a warning sign ("\u26a0\ufe0f")
+_SYMBOL = r"[\u2020\u2021\u2691\u00a7#\u00b9\u00b2\u00b3\u1d2c-\u1d5b]|\u26a0\ufe0f?"
+_MARKER = rf"(?:[(\[]?(?<![\w&])([A-Z])(?![\w&/])[)\]]?|[(\[]?({_SYMBOL})[)\]]?)"
+#: a word saying "derived" in a legend: "derived", "calculated", "computed", "implied"
+_LEGEND_WORD = r"(?:deriv|calculat|computed|implied)"
+#: "(D) means derived", "**D = derived**", "\u2020 = derived", "(D) means the quarter was calculated, not filed",
+#: "\u1d30 marks a quarter calculated from ...": up to four words between the definer and the derived word
+_LEGEND = re.compile(rf"(?:^|(?<=[\s(*]))\*{{0,2}}{_MARKER}\*{{0,2}}"
+                     r"\s*(?:=|means|marks|denotes|indicates|:|\u2014)\s*\*{0,2}\s*((?:[\w'\u2019-]+,?\s+){0,4}?)"
+                     + _LEGEND_WORD)
+#: "Derived values are marked **[D]**", "Derived quarters are marked \u2020", "Derived quarters (\u26a0\ufe0f):"
+_LEGEND_AFTER = re.compile(rf"(?<![\w-])(?i:deriv)\w*\s+(?:\w+\s+){{0,2}}?(?:(?:are|is)\s+"
+                           rf"(?:marked|flagged|shown|labell?ed|tagged|denoted)\s+(?:with\s+|as\s+|by\s+)?"
+                           rf"(?:an?\s+|the\s+)?\*{{0,2}}{_MARKER}|\(\s*{_MARKER}\s*\))")
+#: a label line saying derived ("**Derived quarters (flagged):**"): the list items below it that start with a
+#: marker define it ("- **(D)** in Q2 2026: the 6-month total minus Q1.")
+_ITEM_MARKER = re.compile(rf"^\s*(?:[-*\u2022]|\d+\.)\s+\*{{0,2}}{_MARKER}\*{{0,2}}(?!\s+\w+\))")
+_NEGATED = re.compile(r"\b(?:not|no|never|none|nothing|non)\b", re.IGNORECASE)
+
+
+_ITEM = re.compile(r"^\s*(?:[-*\u2022]|\d+\.)\s")
+
+
+def _marker(m: re.Match) -> str:
+    """The marker a `_MARKER` match names (its first non-empty group), without an emoji variation selector."""
+    return next(g for g in m.groups() if g).replace("\ufe0f", "")
 
 
 def legend_markers(answer: str) -> set[str]:
-    """The markers a legend line of `answer` defines as derived (not "derived figures excluded", "... not")."""
-    return {m.group(1) for line in answer.splitlines() for m in _LEGEND.finditer(line)
-            if not re.match(r"\w*\s+(?:\w+\s+){0,2}?(?:exclud|omitt|not\b|none\b)", line[m.end():], I)}
+    """The markers a legend of `answer` defines as derived: a line defining one ("(D) means derived", "Derived
+    values are marked [D]"; not "derived figures excluded", "... not"), or a list under a label line that says
+    derived, each item starting with its marker."""
+    found: set[str] = set()
+    label = False
+    for line in answer.splitlines():
+        for m in _LEGEND.finditer(line):
+            if not _NEGATED.search(m.group(3)) and not re.match(
+                    r"\w*\s+(?:\w+\s+){0,2}?(?:exclud|omitt|not\b|none\b)", line[m.end():], re.IGNORECASE):
+                found.add(_marker(m))
+        for m in _LEGEND_AFTER.finditer(line):
+            if not _NEGATED.search(line[max(0, m.start() - 12):m.start()]):
+                found.add(_marker(m))
+        if label and _ITEM.match(line):  # an item of the list under the label
+            if m := _ITEM_MARKER.match(line):
+                found.add(_marker(m))
+            continue
+        stripped = line.strip().replace("*", "")
+        label = bool(stripped.endswith(":") and re.search(_LEGEND_WORD, stripped, re.IGNORECASE)
+                     and not _NOT_DERIVED.search(stripped))
+    return found
 
 
 def _marked(cell: str, markers: set[str]) -> bool:
     """A letter marker stands alone ("(D)", " D"); a symbol may touch the number ("2,462\u2020")."""
-    return any(re.search(rf"(?<![\w&/]){mk}(?![\w&/])" if mk.isalpha() else re.escape(mk), cell) for mk in markers)
+    return any(re.search(rf"(?<![\w&/]){mk}(?![\w&/])" if mk.isalpha() and mk.isascii() else re.escape(mk), cell)
+               for mk in markers)
 
 
 def derived_flagged(answer: str, end) -> bool:
     """The derived quarter's revenue is marked derived in its own cell, column, quarter row or sentence, or its
-    cell carries a marker a legend line defines as derived ("2,462 (D)" with "(D) means derived"); or a
-    sentence names that quarter (its period, or its formula with an income-statement item) and says it is
-    derived, in any of its clauses ("Q2 2026 is derived; so is Q3 2025"). Roles alone ("the prior quarter")
-    name no quarter; cash flows alone are not revenue."""
+    cell, column header or row label carries a marker a legend defines as derived ("2,462 (D)" with "(D) means
+    derived"); or a sentence names that quarter (its period, or its formula with an income-statement item) and
+    says it is derived, in any of its clauses ("Q2 2026 is derived; so is Q3 2025"). Roles alone ("the prior
+    quarter") name no quarter; cash flows alone are not revenue."""
     value = EARN_REVENUE[end] * M
     contexts = value_contexts(answer, value)
     if any(says_derived(_own(c, end)) for c in contexts):
         return True
     markers = legend_markers(answer)
-    if markers and any(len(p := c.split(" \u2016 ")) == 5 and _marked(p[4], markers) for c in contexts):
+    # the marker in the cell, its column header or its row label (bench audit 2026-12-09 (3): "| Q2 2026 \u26a0\ufe0f |")
+    if markers and any(len(p := c.split(" \u2016 ")) == 5 and _marked(" ".join((p[1], p[2], p[4])), markers)
+                       for c in contexts):
         return True
     return any(says_derived(s) and (re.search(LABEL[end], s, I) or (ITEM.search(s) and re.search(FORMULA[end], s)))
                for s in _segments(answer))

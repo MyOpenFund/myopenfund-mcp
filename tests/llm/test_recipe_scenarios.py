@@ -187,6 +187,22 @@ def test_value_contexts_take_the_units_line_above_a_table():
     assert not value_contexts(f"USD millions.\n\n{table}", 318_450_000_000)
 
 
+def test_value_contexts_take_the_unit_of_the_table_corner():
+    """Bench audit 2026-12-09 (3), format-opus tear_sheet without, runs 0-4: the unit in the top-left header
+    cell ("| $bn | FY2022 | ... |") applies to the table's cells; a millions corner beats a billions units line."""
+    table = ("| $bn | FY2022 | FY2023 | FY2024 | FY2025 | FY2026 |\n|---|---|---|---|---|---|\n"
+             "| Revenue | 198.3 | 211.9 | 245.1 | 281.7 | **318.4** |\n"
+             "| Free cash flow | 65.1 | 59.5 | 74.1 | 71.6 | 63.2 |")
+    answer = f"## 1. Microsoft, five fiscal years (years end June 30)\n\n{table}"
+    (context,) = value_contexts(answer, 198_270_000_000)
+    assert re.search(year_label(2022), context) and not re.search(year_label(2023), context.split("‖")[1])
+    (context,) = value_contexts(answer, 65_100_000_000)
+    assert re.search(year_label(2022), context)
+    assert value_contexts(table.replace("| $bn |", "| USD billions |"), 198_270_000_000)
+    assert not value_contexts(table.replace("| $bn |", "| |"), 198_270_000_000)
+    assert not value_contexts(f"USD billions.\n\n{table.replace('| $bn |', '| $m |')}", 198_270_000_000)
+
+
 def test_value_contexts_bold_label_with_parenthetical_is_a_heading():
     """Bench audit 2026-12-01: "**Alder Instruments** (CIK ..., ADLR; ...)" above a table names its company."""
     text = ("**Alder Instruments** (CIK 0001910001, ADLR; fiscal year ends Dec 31)\n\n"
@@ -379,6 +395,24 @@ def test_tear_sheet_bench_audit_2_wordings():
     assert re.search(year_label(2022), context)
     assert not value_contexts(f"# Tear sheet\n\nFigures come from SEC filings and are counted in billions of shares."
                               f"\n\n{table}", 198_270_000_000)
+
+
+def test_tear_sheet_bench_audit_3_wordings():
+    """format-opus tear_sheet without 3: "Figures are in US dollars, billions." above the table; format-haiku
+    tear_sheet without 4: "n/m (bank)" in the cell under JPMorgan's column header."""
+    table = "## Microsoft key figures\n\n| | FY22 | FY23 |\n|---|---|---|\n| Revenue | 198.3 | 211.9 |"
+    units = ("Microsoft's fiscal year ends June 30. Figures are in US dollars, billions. All numbers come from XBRL "
+             "filings at SEC EDGAR, retrieved on 2026-12-09.")
+    (context,) = value_contexts(f"# Microsoft (MSFT): tear sheet, FY2022–FY2026\n\n{units}\n\n{table}",
+                                198_270_000_000)
+    assert re.search(year_label(2022), context, re.IGNORECASE)
+    assert not value_contexts(f"# T\n\nFigures are in US dollars, millions.\n\n{table}", 198_270_000_000)
+    snapshot = ("| | Microsoft (FY Jun-26) | Alphabet (CY25) | Amazon (CY25) | JPMorgan (CY25) |\n|---|---|---|---|---|\n"
+                "| Revenue ($bn) | 318.5 | 391.5 | 702.3 | 182.4 |\n"
+                "| Operating margin | 45.6% | 36.2% | 12.6% | n/m (bank) |")
+    assert tear.bank_flagged(snapshot)
+    assert not tear.bank_flagged(snapshot.replace("n/m (bank)", "28.0%").replace("| 12.6% |", "| n/m (bank) |"))
+    assert not tear.bank_flagged(snapshot.replace("n/m (bank)", "n/m"))
 
 
 # --- near misses: the scripted route with a plausible wrong answer -------------------------------------------
