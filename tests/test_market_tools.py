@@ -50,6 +50,8 @@ pytestmark = pytest.mark.anyio
 RANGE = {"start": START.isoformat(), "end": END.isoformat()}
 NOTEBOOK_TOKEN = "t-notebook-" + "n" * 40
 AGENTS_TOKEN = "t-agents-" + "a" * 40
+#: the instrument_id market-data gives a live series (its in-memory identity), before the symbol
+LIVE = "live:tiingo:"
 RAW_STORE_KEYS = {"instrument_id", "session_date", "close", "volume", "currency", "source_code", "source"}
 
 
@@ -127,8 +129,8 @@ async def test_live_fetch_uses_caller_key_no_gate():
     assert out["returned"] == 10 and out["mode"] == "auto"
     assert {(r["source"], r["reason"], r["source_code"]) for r in out["rows"]} == {("live", "no_store", "tiingo")}
     assert {r["input"] for r in out["rows"]} == {"AAA", "BBB"}
-    assert out["inputs"] == [{"input": "AAA", "source": "live", "reason": "no_store", "as_known": "now"},
-                             {"input": "BBB", "source": "live", "reason": "no_store", "as_known": "now"}]
+    assert out["inputs"] == [{"input": "AAA", "instrument_id": f"{LIVE}AAA", "source": "live", "reason": "no_store", "as_known": "now"},
+                             {"input": "BBB", "instrument_id": f"{LIVE}BBB", "source": "live", "reason": "no_store", "as_known": "now"}]
     assert all("reason" not in r and r["source"] == "live" for r in live["rows"])  # mode live: no fallback
 
 
@@ -161,12 +163,12 @@ async def test_stdio_reads_every_stored_row(market_store):
         stored = await _call(c, instruments=["AAA"], mode="store")
         one = await _call(c, instruments=["AAA"], mode="store", source="tiingo")
         auto = await _call(c, instruments=["AAA", "BBB"])
-    assert stored["returned"] == 5 and stored["inputs"] == [{"input": "AAA", "source": "store", "as_known": "now"}]
+    assert stored["returned"] == 5 and stored["inputs"] == [{"input": "AAA", "instrument_id": I1, "source": "store", "as_known": "now"}]
     assert {(r["instrument_id"], r["source"], r["source_code"]) for r in stored["rows"]} == {(I1, "store", "tiingo")}
     assert one["rows"] == stored["rows"]
     # auto: AAA from the store, BBB (nothing in the store names it) live
-    assert auto["inputs"] == [{"input": "AAA", "source": "store", "as_known": "now"},
-                              {"input": "BBB", "source": "live", "reason": "not_in_store", "as_known": "now"}]
+    assert auto["inputs"] == [{"input": "AAA", "instrument_id": I1, "source": "store", "as_known": "now"},
+                              {"input": "BBB", "instrument_id": f"{LIVE}BBB", "source": "live", "reason": "not_in_store", "as_known": "now"}]
     assert {r["close"] for r in auto["rows"] if r["source"] == "store"} == {100.0, 101.0, 102.0, 103.0, 104.0}
 
 
@@ -180,7 +182,7 @@ async def test_market_prices_serves_a_user_source(market_store):
     assert out["returned"] == 5 and {r["instrument_id"] for r in out["rows"]} == {I2}
     assert {r["source_code"] for r in out["rows"]} == {USER_SOURCE}
     assert [r["close"] for r in out["rows"]] == [20.0, 21.0, 22.0, 23.0, 24.0]
-    assert one["rows"] == out["rows"] and auto["inputs"] == [{"input": USER_LABEL, "source": "store", "as_known": "now"}]
+    assert one["rows"] == out["rows"] and auto["inputs"] == [{"input": USER_LABEL, "instrument_id": I2, "source": "store", "as_known": "now"}]
     rows = json.dumps(out["rows"])
     assert USER_LABEL not in rows and USER_TOKEN not in rows
 
@@ -533,16 +535,17 @@ async def test_store_inputs_are_read_in_one_call(http_url, monkeypatch):
     assert [a for _, a in calls[1:]] == ["total_return", "raw"]  # the raw read gives each session's provider
     assert {r["instrument_id"] for r in raw["rows"]} == {I1, I2} and raw["returned"] == 10
     assert {(r["instrument_id"], r["source_code"]) for r in tr["rows"]} == {(I1, "tiingo"), (I2, USER_SOURCE)}
-    assert tr["inputs"] == [{"input": USER_LABEL, "source": "store", "as_known": "now"}, {"input": "AAA", "source": "store", "as_known": "now"}]
+    assert tr["inputs"] == [{"input": USER_LABEL, "instrument_id": I2, "source": "store", "as_known": "now"},
+                            {"input": "AAA", "instrument_id": I1, "source": "store", "as_known": "now"}]
 
 
 async def test_one_store_call_still_routes_each_input(http_url):
     async with Client(http_url, auth=NOTEBOOK_TOKEN) as c:
         out = await _call(c, instruments=["AAA", "BBB", FIGI1])
     # AAA and its FIGI name one instrument (its rows once); BBB is not in the store: live
-    assert out["inputs"] == [{"input": "AAA", "source": "store", "as_known": "now"},
-                             {"input": "BBB", "source": "live", "reason": "not_in_store", "as_known": "now"},
-                             {"input": FIGI1, "source": "store", "as_known": "now"}]
+    assert out["inputs"] == [{"input": "AAA", "instrument_id": I1, "source": "store", "as_known": "now"},
+                             {"input": "BBB", "instrument_id": f"{LIVE}BBB", "source": "live", "reason": "not_in_store", "as_known": "now"},
+                             {"input": FIGI1, "instrument_id": I1, "source": "store", "as_known": "now"}]
     assert sum(r["source"] == "store" for r in out["rows"]) == 5
     assert {r["input"] for r in out["rows"] if r["source"] == "live"} == {"BBB"}
 
@@ -572,8 +575,9 @@ async def test_store_only_forms_are_refused_live_whatever_the_store(market_store
                 await _call(c, instruments=["BBB", label], mode="auto")
         assert requests == []
         held = await _call(c, instruments=["BBB", I2, CIK1], mode="auto")
-    assert held["inputs"] == [{"input": "BBB", "source": "live", "reason": "not_in_store", "as_known": "now"},
-                              {"input": I2, "source": "store", "as_known": "now"}, {"input": CIK1, "source": "store", "as_known": "now"}]
+    assert held["inputs"] == [{"input": "BBB", "instrument_id": f"{LIVE}BBB", "source": "live", "reason": "not_in_store", "as_known": "now"},
+                              {"input": I2, "instrument_id": I2, "source": "store", "as_known": "now"},
+                              {"input": CIK1, "instrument_id": I1, "source": "store", "as_known": "now"}]
 
 
 async def test_live_never_reads_the_store(market_store):
@@ -607,7 +611,7 @@ async def test_a_public_ticker_a_user_source_also_names(tmp_path):
         store.close()
     assert len(requests) == 1 and live["returned"] == 5
     assert {r["source"] for r in live["rows"]} == {"live"} and {r["input"] for r in live["rows"]} == {"BBB"}
-    assert auto["inputs"] == [{"input": "BBB", "source": "store", "as_known": "now"}]
+    assert auto["inputs"] == [{"input": "BBB", "instrument_id": I2, "source": "store", "as_known": "now"}]
     assert {(r["instrument_id"], r["source_code"]) for r in auto["rows"]} == {(I2, USER_SOURCE)}
 
 
@@ -769,7 +773,7 @@ async def test_as_of_reads_a_correction_as_known_then(late_store):
     assert [r["close"] for r in before["rows"]] == [100.0, 101.0, 102.0, 103.0, 104.0]
     assert after["rows"][0]["close"] == now["rows"][0]["close"] == CORRECTED_CLOSE
     assert before["as_of"] == "2025-06-07T00:00:00+00:00" and after["as_of"] == "2025-06-10T00:00:00+00:00"
-    assert before["inputs"] == [{"input": "AAA", "source": "store", "as_known": before["as_of"]}]
+    assert before["inputs"] == [{"input": "AAA", "instrument_id": I1, "source": "store", "as_known": before["as_of"]}]
     # omitted: now, echoed as the call's instant, and every input is as known now
     assert now["as_of"] > LATE.isoformat() and now["inputs"][0]["as_known"] == "now"
     assert "note" not in now
@@ -823,11 +827,11 @@ async def test_live_rows_are_as_known_now_whatever_as_of(late_store):
     async with _client(store=late_store) as c:
         live = await _call(c, instruments=["BBB"], mode="live", as_of=BEFORE_LATE)
         live_now = await _call(c, instruments=["BBB"], mode="live")
-    assert out["inputs"] == [{"input": "AAA", "source": "live", "reason": "no_store", "as_known": "now"},
-                             {"input": "BBB", "source": "live", "reason": "no_store", "as_known": "now"}]
+    assert out["inputs"] == [{"input": "AAA", "instrument_id": f"{LIVE}AAA", "source": "live", "reason": "no_store", "as_known": "now"},
+                             {"input": "BBB", "instrument_id": f"{LIVE}BBB", "source": "live", "reason": "no_store", "as_known": "now"}]
     assert "as known now" in out["note"] and "BBB" in out["note"] and "mapping" not in out["note"]
     assert live["rows"] == live_now["rows"] and live["returned"] == 5
-    assert live["inputs"] == [{"input": "BBB", "source": "live", "as_known": "now"}]
+    assert live["inputs"] == [{"input": "BBB", "instrument_id": f"{LIVE}BBB", "source": "live", "as_known": "now"}]
     assert "as known now" in live["note"] and "note" not in live_now
 
 

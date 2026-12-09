@@ -273,8 +273,9 @@ give no quarter rather than one picked by row order (since 0.4.4 they give a gap
 `as_of` `auto` no longer falls back to a live fetch when a store is configured, and an `end` after its date is
 `[invalid_argument]`. Every result gains `as_of` (the instant used, the
 call's time when omitted) and each `inputs` entry `as_known` (`now`, or the `as_of` instant for a stored input);
-a `note` appears when an explicit `as_of` meets data read as of now. A client that compared `inputs` entries
-whole must allow the new key. The MCP Registry entry now installs every extra and declares its variables
+a `note` appears when an explicit `as_of` meets data read as of now. Each `inputs` entry also gains
+`instrument_id`, the id its rows carry, so every series can be tied to its input. A client that compared
+`inputs` entries whole must allow the new keys. The MCP Registry entry now installs every extra and declares its variables
 (a registry install used to serve `server_info` alone). The packaged skills are unchanged since 0.4.4 apart from
 their `metadata.version`, raised to 0.5.0 for the edits of #45–#47, so clients may ask once to approve them
 again. Upgrade with `pip install -U "myopenfund-mcp[market]"` (with the extras you use).
@@ -1047,7 +1048,11 @@ computed here.
   the store when it holds the input over the range (at least one row), else fetches live, with a `reason`:
   `no_store`, `not_in_store`, `store_no_data` or `store_unavailable`. Every row carries `source` (`store` or
   `live`), `reason` when `auto` went live, and `source_code` (the provider of that price); `inputs` says
-  where each input was read. The store is read in one call for all the inputs (one more for a total return,
+  where each input was read and its `instrument_id`, the one its rows carry: join rows to inputs on it ("AAPL
+  and MSFT" gives two series, each tied to its input). Two inputs naming one instrument share its id, and its
+  rows come once. A stored input's id is market-data's resolution of it (the mapping as it stands now, as for
+  the rows; null in the rare case it cannot be resolved again); a live input's is the id of its fetched series
+  (`live:<source>:<symbol>`), not a store id. The store is read in one call for all the inputs (one more for a total return,
   to name each session's provider).
 - **Point in time (`as_of`).** The store is read as known at `as_of`: the prices, their corrections and the
   corporate actions (hence a total return) published by then, nothing later. market-data reads two things as
