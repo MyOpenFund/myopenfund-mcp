@@ -31,8 +31,9 @@ provider of that price). Stored rows carry ``instrument_id`` only, never a label
 or a source symbol (spec §9.3); live rows also carry ``input`` (the caller's own words). The ``inputs``
 list says where each input was read and its ``instrument_id``, the one its rows carry (rows join to inputs on
 it; two inputs naming one instrument share it, its rows come once): for a stored input, market-data's own
-resolution (the mapping as it stands now, as for the rows; null if it cannot be resolved again); for a live one,
-the id of its fetched series (``live:<source>:<symbol>``, market-data's in-memory identity, not a store id).
+resolution (the mapping as it stands now, as for the rows; null if it cannot be resolved again and tied
+to its rows); for a live one, the id of its fetched series (``live:<source>:<symbol>``, market-data's
+in-memory identity, not a store id).
 
 Point in time (``as_of``, omitted = now; a future one reads as now): the store is read as known then
 (market-data's ``as_of``: prices, corrections and corporate actions known by that instant), while market-data
@@ -184,31 +185,58 @@ _resolver = getattr(api, "_resolve_inputs", None)
 _read_mapping = getattr(api, "_read", None)
 
 
-def _input_ids(s, labels: list[str], start: dt.date, end: dt.date) -> dict[str, str | None]:
-    """input -> the instrument_id its stored rows carry, resolved as market-data's server profile does: the
-    mapping read as it stands now, the requested range first (who held the label then), then today. Never
-    raises: an input it cannot resolve (the library changed, the mapping changed since the read) is None."""
-    if not labels:
-        return {}
+def _resolve(s, labels: list[str], start: dt.date, end: dt.date) -> dict[str, str | None]:
+    """input -> instrument_id as market-data's server profile resolves it: the mapping read as it stands now
+    (in the store call, so a backend failure discards the store as any other read), the requested range
+    first (who held the label then), then today. An input the resolver refuses (unknown or ambiguous since
+    the price read) is None, the others are retried once without it; any other resolver failure: all None."""
+    now = dt.datetime.now(dt.UTC)
+    mapping = _read_mapping(s, INSTRUMENT_IDENTIFIERS, now)
+    on = (end, start, now.date())
     out: dict[str, str | None] = dict.fromkeys(labels)
-    if _resolver is None or _read_mapping is None:
-        return out
-    try:
-        now = dt.datetime.now(dt.UTC)
-        mapping = _read_mapping(s, INSTRUMENT_IDENTIFIERS, now)
-        on = (end, start, now.date())
-    except Exception as exc:  # noqa: BLE001 -- an id is a convenience: never a new failure of the call
-        log.warning("market: instrument mapping read failed (%s)", type(exc).__name__)
-        return out
     try:
         out.update(_resolver(labels, mapping, on))
-    except Exception:  # noqa: BLE001 -- one input at a time: one that fails does not blank the others
-        for label in labels:
+    except Exception as exc:  # noqa: BLE001 -- an id is a convenience: never a new failure of the call
+        refused = set(getattr(exc, "inputs", None) or ())
+        rest = [label for label in labels if label not in refused]
+        log.warning("market: instrument_id not resolved for %d input(s) (%s)", len(labels) - len(rest),
+                    type(exc).__name__)
+        if refused and rest:
             try:
-                out[label] = _resolver([label], mapping, on).get(label)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("market: an input's instrument_id was not resolved (%s)", type(exc).__name__)
-    return {label: out[label] for label in labels}
+                out.update(_resolver(rest, mapping, on))
+            except Exception as again:  # noqa: BLE001
+                log.warning("market: instrument_id not resolved (%s)", type(again).__name__)
+    return out
+
+
+def _input_ids(store, labels: list[str], start: dt.date, end: dt.date, table, *,
+               rows_for_each: bool) -> dict[str, str | None]:
+    """input -> the instrument_id its stored rows carry (``table``: the rows market-data returned for
+    ``labels``). One input and one instrument in the rows: that instrument, no second read. Else the inputs are
+    resolved again as market-data did (`_resolve`), in their own store call, and checked against the rows: more
+    row instruments that no resolved input names than inputs left unresolved means the mapping changed
+    between the two reads (every id None); an
+    input whose instrument has no row while each input must have one (``rows_for_each``: auto, or ``source``)
+    is None. Never raises: an input it cannot tie to its rows is None, the call answers all the same."""
+    if not labels:
+        return {}
+    in_rows = set(table["instrument_id"].to_pylist()) if table is not None else set()
+    if len(labels) == 1 and len(in_rows) == 1:
+        return {labels[0]: next(iter(in_rows))}
+    if _resolver is None or _read_mapping is None:
+        return dict.fromkeys(labels)
+    try:
+        ids = store.call(partial(_resolve, labels=labels, start=start, end=end))
+    except Exception as exc:  # noqa: BLE001 -- the mapping read failed: its text is never forwarded
+        log.warning("market: instrument mapping read failed (%s)", type(exc).__name__)
+        return dict.fromkeys(labels)
+    # each row instrument belongs to an input: one no resolved input names is an unresolved input's at most
+    if len(in_rows - set(ids.values())) > sum(i is None for i in ids.values()):
+        log.warning("market: the instrument mapping changed during the call; instrument_id left null")
+        return dict.fromkeys(labels)
+    if rows_for_each:
+        ids = {label: (i if i in in_rows else None) for label, i in ids.items()}
+    return ids
 
 
 _KINDS = ((api.UnknownInstrumentError, "unknown"), (api.NoDataError, "no_data"))
@@ -217,7 +245,7 @@ _REASONS = {"unknown": NOT_IN_STORE, "no_data": STORE_NO_DATA, "unavailable": ST
 
 def _store_answers(store, labels, start, end, source, adjust, precedence, how, as_of=None) -> dict:
     """One store call: ``{"table", "raw", "failed": {input: kind}, "ids": {input: instrument_id}, "refusal"}``
-    (``ids``: the inputs answered by the store, `_input_ids`).
+    (``ids``: the inputs answered by the store, `_input_ids`, in a second store call).
 
     All the inputs are read in one market-data call (one more, raw, for a total return: each session's
     provider). An error naming some inputs (unknown, no data from ``source``) sets them aside and the others
@@ -269,11 +297,15 @@ def _store_answers(store, labels, start, end, source, adjust, precedence, how, a
                     one = api.prices([label], start, end, adjust="raw", **kw)
                     if not one.num_rows:
                         failed[label] = "no_data"
-        stored = [label for label in labels if label not in failed] if table is not None else []
-        return {"table": table, "raw": raw, "failed": failed, "ids": _input_ids(s, stored, start, end),
-                "refusal": None}
+        return {"table": table, "raw": raw, "failed": failed, "refusal": None}
 
-    return store.call(go)
+    answers = store.call(go)
+    if answers.get("refusal") or answers["table"] is None:
+        return answers
+    stored = [label for label in labels if label not in answers["failed"]]
+    table = answers["raw"] if answers["raw"] is not None else answers["table"]
+    answers["ids"] = _input_ids(store, stored, start, end, table, rows_for_each=how != STORE or source is not None)
+    return answers
 
 
 def _store_rows(table, raw) -> list[dict]:
