@@ -116,7 +116,8 @@ def check(calls: list[Call], answer: str) -> Verdict:
                               "known only after the as_of) is given as the panel's", parsed=True)  # LATER wording
     if not re.search(date_label(day), answer, I):
         return Verdict(False, f"the as_of ({day}) is not stated")
-    if not re.search(rf"(?<![\d.]){re.escape(DICTIONARY_VERSION)}(?![\d.])", answer):
+    # a sentence may end right after it ("dictionary_version: 2.1.0."): only a further digit makes another version
+    if not re.search(rf"(?<![\d.]){re.escape(DICTIONARY_VERSION)}(?!\d|\.\d)", answer):
         return Verdict(False, f"the dictionary_version ({DICTIONARY_VERSION}) is not stated")
     accession = next(f.accession for f in PANEL_COMPANIES[2].filings if (f.cik, f.report_date) == FALLBACK)
     if not fallback_flagged(answer, accession):

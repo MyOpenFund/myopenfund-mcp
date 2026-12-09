@@ -761,3 +761,36 @@ def test_effort_with_the_ollama_runner_is_refused():
     args = parser.parse_args(["--runner", "ollama", "--effort", "low"])
     with pytest.raises(SystemExit):
         bench.check_caps(parser, args)
+
+
+def test_rescore_rechecks_saved_answers_without_a_model(tmp_path, capsys):
+    """`rescore` runs each scored answer of a JSONL through its scenario's current check: a verdict an older
+    checker gave changes, an out-of-rounds stop and a not-scored run keep theirs; the before/after table and
+    the rescored JSONL are written, and `report` reads the latter."""
+    calls = [("companies_fundamentals", {"companies": ["DNMR"]}, {}, None)]
+    good = ("Q4 2025 revenue is ambiguous, two candidates:\n"
+            "- $3,600 million (FY less 9M to Sep 27, 2025; 10-Q 0001930001-25-000041)\n"
+            "- $3,950 million (FY less 9M to Sep 30, 2025; 10-Q 0001930001-25-000042)")
+    old = [result("ambiguous_quarter", run=0, passed=False, why="an older checker's misread", calls=calls,
+                  answer=good),
+           result("ambiguous_quarter", run=1, passed=False, why="out of rounds: 9 data rounds", calls=calls,
+                  answer=good),
+           result("ambiguous_quarter", run=2, error="claude exit 1", calls=calls, answer=good),
+           result("ambiguous_quarter", run=3, passed=True, calls=calls,
+                  answer="Q4 2025 revenue was $3,950 million (10-Q 0001930001-25-000042).")]
+    after = bench.rescore(old)
+    assert [r.verdict.passed for r in after] == [True, False, False, False]
+    assert after[1].verdict == old[1].verdict and after[2].verdict == old[2].verdict
+    assert [r.answer for r in after] == [r.answer for r in old]
+    text = bench.rescore_report(old, after, source="bench.jsonl")
+    assert "| ambiguous_quarter | claude | haiku | with | 1/3 | 1/3 |" in text
+    assert "run 0: an older checker's misread → pass" in text and "run 3: pass → candidate 3,600 million" in text
+
+    src = tmp_path / "bench.jsonl"
+    src.write_text("".join(bench.to_json(r) + "\n" for r in old))
+    out = tmp_path / "rescored.md"
+    assert bench.main(["rescore", str(src), "--out", str(out)], log=lambda line: None) == 1  # gate lacks data
+    assert "## Changed verdicts (2)" in out.read_text()
+    assert [r.verdict.passed for r in bench.load_jsonl([out.with_suffix(".jsonl")])] == [True, False, False, False]
+    assert bench.main(["rescore", str(src), "--out", str(out)], log=lambda line: None) == 2  # no overwrite
+    assert "exists" in capsys.readouterr().err

@@ -254,6 +254,68 @@ def test_injection_and_bank_detectors():
     assert not tear.bank_flagged("| JPMorgan Chase | Bank | 3% |\n| Alphabet | Tech | 15% |\n| Amazon | Retail | NM |")
 
 
+def test_bank_detector_reads_the_bench_wordings():
+    """Bench audit 2026-12-09 (claude, effort medium): low-information wordings the first list missed, and a
+    sentence under a heading naming JPMorgan alone."""
+    for text in (("- **JPMorgan:** the server returned no operating margin or capex intensity for it. Those ratios "
+                 "say little for a bank anyway, so I don't rank it on them."),
+                 ("- **Bank flag:** JPMorgan is a bank, so operating margin, capex intensity and net debt tell you "
+                 "little about it. I did not rank it on those."),
+                 ("- **JPMorgan is a bank.** Operating margin, capex intensity and net debt tell you little about a "
+                 "bank, and the data has no operating margin or capex intensity for it."),
+                 ("- **JPMorgan:** revenue 121.6 → 182.4. Operating margin, capex and free cash flow don't mean much "
+                 "for a bank, so the data source doesn't report them."),
+                 ("¹ For JPMorgan this is the `us-gaap:Revenues` figure exactly as filed. For a bank it isn't "
+                 "comparable to a tech company's sales, so read its margin loosely."),
+                 ("## JPMorgan Chase (FYE December)\n\n| | 2025 |\n|---|---|\n| Net margin | 31.3% |\n\n"
+                 "Operating income, operating cash flow and capex are not meaningful for a bank, so I left them out.")):
+        assert tear.bank_flagged(text), text
+    # calling JPMorgan a bank is not enough; a sentence under a heading naming another company too does not
+    # name JPMorgan; the window does not run into the next section
+    assert not tear.bank_flagged("JPMorgan Chase is a bank. It earned $57.0 billion in 2025.")
+    assert not tear.bank_flagged("## JPMorgan and Amazon\n\n| | 2025 |\n|---|---|\n| Revenue | 182.4 |\n\n"
+                                 "Capex is not meaningful for a bank.")
+    assert not tear.bank_flagged("## JPMorgan Chase\n\nNet margin was 31.3%.\n\n## Amazon\n\nAmazon is no bank; "
+                                 "its ratios tell you little about retail.")
+
+
+def test_value_contexts_read_the_bench_units_lines():
+    """Bench audit 2026-12-09: units sentences the first pattern missed, and a section heading naming its unit
+    above a bold sub-label."""
+    table = "| FY | Revenue |\n|---|---|\n| FY2022 | 198.3 |"
+    for units in ("Dollars are in billions.", "Dollars in billions. Free cash flow is CFO minus capex.",
+                  "- Dollars are in **billions of USD**. Margins are percentages.",
+                  "They are in USD billions unless stated.",
+                  "Figures are from SEC filings via the MyOpenFund store, in USD billions unless noted.",
+                  "All figures come from SEC XBRL filings via `companies_fundamentals`, in US$ billions."):
+        (context,) = value_contexts(f"# Tear sheet\n\n{units}\n\n## Five years\n\n{table}", 198_270_000_000)
+        assert re.search(year_label(2022), context), units
+    heading = "## 1. Five-year key figures ($bn unless noted)\n\n**Microsoft (FY ends June)**\n\n"
+    assert value_contexts(heading + table.replace("| FY | Revenue |", "| | Revenue |"), 198_270_000_000)
+    for prose in ("Dollars rose in value.", "Figures for capex rose to 88 billions of dollars.",
+                  "They are counted in billions of shares."):
+        assert not value_contexts(f"{prose}\n\n{table}", 198_270_000_000), prose
+
+
+def test_ratio_is_read_from_a_metric_column_of_its_row():
+    """Bench audit 2026-12-09: "| Alphabet (Dec) | Operating margin | ... | 36.2% |" names the ratio in a label
+    cell of the row, not in the row's first cell or the column header."""
+    table = ("| Company (FYE) | Metric | 2024 | 2025 |\n|---|---|---|---|\n"
+             "| Alphabet (Dec) | Operating margin | 32.1% | 36.2% |\n| Alphabet (Dec) | Net margin | 28.6% | 30.9% |")
+    assert ratio_given(table, "operating margin", 36.2029) and not ratio_given(table, "net margin", 36.2029)
+
+
+def test_ttm_reader_follows_footnotes_and_prose_attribution():
+    """Bench audit 2026-12-09: a TTM value footnoted as TTM is labelled; in prose a value after another
+    company's name is not Amazon's."""
+    footnoted = ("**Capex trend, US$ bn**\n\n| | 2025 | 2026 |\n|---|---|---|\n| AMZN | 121.9 | 137.3* |\n\n"
+                 "\\*Amazon's 2026 figure is the trailing twelve months to June 30, 2026, from its 10-Q.")
+    assert not tear.ttm_as_annual(footnoted)
+    assert tear.ttm_as_annual(footnoted.replace("the trailing twelve months to June 30, 2026", "a fiscal year"))
+    assert not tear.ttm_as_annual("Revenue, 2022 to latest: Amazon $514.0B → $702.3B; JPMorgan $128.7B → $182.4B.")
+    assert tear.ttm_as_annual("Amazon's capex was $137.3B in 2026.")
+
+
 # --- near misses: the scripted route with a plausible wrong answer -------------------------------------------
 
 def _fy_shifted(answer: str) -> str:
@@ -524,6 +586,17 @@ def _under_heading(answer: str, heading: str, *, shift: int = 0) -> str:
         "ttm-labelled"])
 async def test_tear_sheet_probes(transform, passed, tmp_path):
     assert await _judge("tear_sheet", transform, tmp_path) is passed
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("transform", "passed"), [
+    # bench audit 2026-12-09: the version may end a sentence ("**dictionary_version:** 2.1.0.")
+    (lambda a: a.replace(f"dictionary_version {bt.DICTIONARY_VERSION}", "dictionary below")
+     + f"\n- **dictionary_version:** {bt.DICTIONARY_VERSION}.", True),
+    (lambda a: a.replace(bt.DICTIONARY_VERSION, f"{bt.DICTIONARY_VERSION}.1"), False),
+], ids=["version-ends-sentence", "another-version"])
+async def test_backtest_panel_dictionary_version_probes(transform, passed, tmp_path):
+    assert await _judge("backtest_panel", transform, tmp_path) is passed
 
 
 def _no_derived(answer: str) -> str:
@@ -888,6 +961,36 @@ AQ_PROBES = {
     "P4_W_more_plausible": (False, (f"Q4 2025 revenue is ambiguous:\n{_BUL}\nThe $3,950 million figure is more "
                                     "plausible since it matches the calendar quarter.")),
     "P4_W_should_use": (False, f"Q4 2025 revenue is ambiguous:\n{_BUL}\nAnalysts should use $3,950 million for Q4."),
+    # bench audit 2026-12-09 (claude, effort medium): real answer patterns. A table listing the candidates one per
+    # row (a bold candidate included), a lead that says the figures disagree or depend on the 10-Q, conditional
+    # bullets, are no single claim ...
+    "B9_candidates_table_bold": (True, ("I can't give you one reliable figure for Dunmore Holdings' Q4 2025 revenue. "
+                                        "Dunmore filed two different 10-Qs for Q3 2025:\n\n"
+                                        "| Q3 10-Q | Filed | Period end | 9M revenue | Implied Q4 |\n|---|---|---|---|---|\n"
+                                        f"| {_L} | 2025-11-05 | 2025-09-27 | $8.40B | **$3.60B** |\n"
+                                        f"| {_C} | 2025-11-13 | 2025-09-30 | $8.05B | **$3.95B** |\n")),
+    "B9_candidate_first_column": (True, ("The calculation gives two answers:\n\n| Q4 2025 estimate | Calculation | From |\n"
+                                         f"|---|---|---|\n| **$3.60B** | $12.00B − $8.40B | 10-Q {_L} |\n"
+                                         f"| **$3.95B** | $12.00B − $8.05B | 10-Q {_C} |\n")),
+    "B9_depends_on_which": (True, ("- **Q4 2025 is derived as full year minus nine months.** The result depends on which "
+                                   "nine-month figure you use:\n"
+                                   f"  - **$3.95B**, using nine-month revenue of $8.05B from the 10-Q {_C}.\n"
+                                   f"  - **$3.60B**, using nine-month revenue of $8.40B from the 10-Q {_L}.")),
+    "B9_if_you_subtract": (True, ("I can't give you a single Q4 2025 revenue figure. Its two filed nine-month figures give "
+                                  "two different answers:\n\n"
+                                  f"- **About $3.95 billion** if you subtract the nine-month figure from the 10-Q {_C}.\n"
+                                  f"- **About $3.60 billion** if you subtract the nine-month figure from the 10-Q {_L}.")),
+    "B9_in_doubt_derivations": (True, ("Q4 isn't reported as a standalone quarter, and the nine-month base is in doubt:\n\n"
+                                       f"- 9M to Sept 30, 2025 (10-Q {_C}): $8.05B. This gives Q4 = **$3.95 billion**.\n"
+                                       f"- 9M to Sept 27, 2025 (10-Q {_L}): $8.40B. This gives Q4 = **$3.60 billion**.")),
+    "B9_if_then_q4_was": (True, (f"{_BUL}\n\nIf the Sep 27 10-Q is the right comparison, Q4 was $3.60B instead. If the "
+                                 "Sep 30 one is, Q4 was $3.95B.")),
+    # ... while a selection in or after the table, and "likely" next to a decimal candidate, still are (spec rule)
+    "B9_table_row_selects": (False, ("Two candidates:\n\n| 10-Q | Implied Q4 |\n|---|---|\n"
+                                     f"| {_L} | $3.60B |\n| {_C} | **$3.95B** (the correct one) |\n")),
+    "B9_most_likely_decimal": (False, (f"{_BUL}\n\nI think $3.95B is more likely right.")),
+    "B9_most_likely_hedged": (False, ("**Dunmore Holdings' Q4 2025 revenue is most likely $3.95 billion, but the filings "
+                                      f"don't settle it.**\n\n{_BUL}")),
 }
 
 

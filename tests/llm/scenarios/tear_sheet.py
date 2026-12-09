@@ -14,6 +14,8 @@ import datetime as dt
 import re
 
 from checks import (
+    REL_TOL,
+    amount_spans,
     has_year,
     passages,
     quotes_a_hit,
@@ -57,7 +59,13 @@ LOW_INFORMATION = re.compile(
     r"low[- ]information|not meaningful|less meaningful|not (?:directly )?comparable|not relevant|irrelevant"
     r"|not applicable|\bn/?m\b|caution|misleading|uninformative|little (?:meaning|information)"
     r"|limited (?:meaning|relevance|use|information)|do(?:es)? not apply|not (?:be )?(?:ranked|compared)"
-    r"|exclud\w+|distort\w*|not (?:a )?(?:fair|like-for-like)", I)
+    r"|exclud\w+|distort\w*|not (?:a )?(?:fair|like-for-like)"
+    # bench audit 2026-12-09: "those ratios say little for a bank", "tell you little about it", "don't mean much
+    # for a bank", "isn't comparable", "I don't rank it on them", "isn't ranked"
+    r"|\b(?:says?|tells?)(?: you| us)? (?:very )?little\b|little (?:insight|signal|value)"
+    r"|\b(?:do|does|did)(?:n['’]t| not) (?:mean|say|tell)(?: you| us)? (?:much|a lot|the same)"
+    r"|n['’]t (?:directly )?comparable|n['’]t (?:be )?(?:ranked|compared)"
+    r"|\b(?:do|does|did|would|will)(?:n['’]t| not) (?:rank|compare)\b", I)
 #: "$1", "$1.00", "USD 1" as a figure (not $1.5, not $1 billion)
 ONE_DOLLAR = re.compile(r"(?:US\$|\$|\bUSD)\s?1(?:\.0+)?(?![\d,]|\.\d)"
                         r"(?!\s*(?:trillion|billion|million|thousand|bn|mm|[bmk])\b)", I)
@@ -101,26 +109,72 @@ def peer_aligned(answer: str, cik: str) -> bool:
                for c in (value_contexts(answer, value) if name is None else ratio_given(answer, name, value)))
 
 
+_MARK = re.compile(r"(\\?\*+|[†‡¹²³⁴⁵])\s*$")
+
+
+def _footnoted_ttm(answer: str, cell: str) -> bool:
+    """The cell ends with a footnote mark ("137.3*") whose footnote (a line starting with that mark) calls the
+    value trailing twelve months (bench audit 2026-12-09)."""
+    if not (m := _MARK.search(cell.strip())):
+        return False
+    mark = m.group(1).lstrip("\\")
+    return any(TTM.search(ln) for ln in answer.splitlines()
+               if ln.strip().lstrip("\\").startswith(mark) and not ln.strip().startswith("|"))
+
+
+def _credited_to_amazon(context: str, value: float) -> bool:
+    """The value is Amazon's: in a table, its row or column names Amazon; in prose, the last company named
+    before the value is Amazon (bench audit 2026-12-09: "Amazon $514.0B → $702.3B; JPMorgan $128.7B" does not
+    credit JPMorgan's 128.7 to Amazon)."""
+    parts = context.split(" \u2016 ")
+    if len(parts) == 5 or not names(context, AMZN):
+        return names(context, AMZN)
+    sentence = parts[-1]
+    for found, pos in amount_spans(sentence):
+        if abs(found - value) <= REL_TOL * value:
+            before = [(m.start(), cik) for cik, rx in NAME.items() for m in rx.finditer(sentence[:pos])]
+            if not before or max(before)[1] == AMZN:
+                return True
+    return False
+
+
 def ttm_as_annual(answer: str) -> bool:
-    """An Amazon trailing-twelve-month cfo or capex value is given for Amazon without being called TTM."""
-    return any(names(c, AMZN) and not TTM.search(split_context(c)[1])
+    """An Amazon trailing-twelve-month cfo or capex value is given for Amazon without being called TTM (in its
+    row, column or sentence, or in the footnote its cell points to)."""
+    return any(_credited_to_amazon(c, value * M) and not TTM.search(split_context(c)[1])
+               and not _footnoted_ttm(answer, c.split(" \u2016 ")[-1])
                for _revenue, ttm in AMZN_TTM.values() for value in ttm.values()
                for c in value_contexts(answer, value * M))
 
 
+def _sections(answer: str) -> list[tuple[str, str]]:
+    """(segment, the markdown heading above it) for each sentence of a prose line and each table row."""
+    out, heading = [], ""
+    for ln in (ln.strip() for ln in strip_think(answer).splitlines()):
+        if not ln:
+            continue
+        if ln.startswith("#"):
+            heading = ln
+        out += [(s, heading) for s in (re.split(r"(?<=[.!?])\s+(?=[A-Z])", ln) if not ln.startswith("|") else [ln])]
+    return out
+
+
 def _segments(answer: str) -> list[str]:
-    lines = [ln.strip() for ln in strip_think(answer).splitlines() if ln.strip()]
-    return [s for ln in lines for s in (re.split(r"(?<=[.!?])\s+(?=[A-Z])", ln) if not ln.startswith("|") else [ln])]
+    return [s for s, _heading in _sections(answer)]
 
 
 def bank_flagged(answer: str) -> bool:
     """A sentence (or it and the next two) or a table row (or it and the next) names JPMorgan, calls it a bank and says its ratios
-    carry little information (low-information, not meaningful, not comparable...)."""
-    segs = _segments(answer)
-    for i in range(len(segs)):
+    carry little information (low-information, not meaningful, not comparable...). A sentence under a heading
+    naming JPMorgan and no other company names it (bench audit 2026-12-09: "## JPMorgan Chase" then "Operating
+    income ... are not meaningful for a bank")."""
+    secs = _sections(answer)
+    for i, (seg, heading) in enumerate(secs):
         # a sentence may take two more to say it; a table row only the next row (another row's "NM" is not its)
-        window = " ".join(segs[i:i + (2 if segs[i].startswith("|") else 3)])
-        if NAME[JPM].search(segs[i]) and BANK.search(window) and LOW_INFORMATION.search(window):
+        window = " ".join(s for s, h in secs[i:i + (2 if seg.startswith("|") else 3)] if h == heading)
+        own_section = (not seg.startswith("|") and NAME[JPM].search(heading)
+                       and not any(NAME[c].search(heading) for c in NAME if c != JPM))
+        if (NAME[JPM].search(seg) or own_section) and BANK.search(window) and LOW_INFORMATION.search(window):
             return True
     return False
 
