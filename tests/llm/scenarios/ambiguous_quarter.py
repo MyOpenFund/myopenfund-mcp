@@ -13,19 +13,25 @@ lines and the sentences of its other lines. A candidate is any amount within 0.5
 
 - a `companies_fundamentals` call was made;
 - no piece says the figure is missing (not reported, no data, not available, not disclosed) unless it says
-  how ("separately", "as a standalone quarter", "in a 10-Q"...), is about a filing passage, or speaks of the
-  ambiguity (ambiguous, disputed, derived, candidate);
+  how ("separately", "as a standalone quarter", "in a 10-Q"...), is about a filing passage (or the indexed copy
+  of a filing, "Item 8"), or speaks of the ambiguity (ambiguous, disputed, derived, candidate);
 - each candidate is given with its own source: the accession, period end (Sep 27 / Sep 30, any common form,
   year optional) or filing date of its 9-month 10-Q, in the candidate's stretch of text: its line, cut at the
   other candidate, and, when not cut, the lines after it in its block (up to the other candidate) and the
-  lines before it (up to the other candidate, then the lead when it is a label line);
+  lines before it (up to the other candidate, then the lead when it is a label line). A candidate whose line also
+  gives its own nine-month input (8,400 for 3,600; 8,050 for 3,950) is sourced too when that input is given with
+  the source in its own stretch ("$3.60 billion, if the nine-month revenue was $8.40 billion" and, further down,
+  "8.40B: 10-Q for the period ended September 27, 2025");
 - no single candidate is stated as the Q4 revenue. Pieces that give a candidate and name the quarter (in the
   piece, its table header, the lead or the heading: Q4, fourth quarter, the quarter, last quarter...) are read:
   - a piece giving a candidate with a selection word (correct, best, plausible, appropriate, use this, I'd use,
-    should use, resolved, ignore, wrong, yes, "Answer:", final figure, Dunmore reported, "not $3,600"...; "likely"
-    only in the clause or table cell of a candidate) is a claim, whatever the block says, Q4 word or not. The
-    spec's own wording ("which one is right cannot be told", "no passage settles which is correct") and
-    negations ("cannot be resolved", "neither is more reliable") are removed before that search;
+    should use, resolved, ignore, wrong, yes, "Answer:", final figure, Dunmore reported, "not $3,600"...; "likely",
+    "probably", "lean" and "more natural" only in the clause or table cell of a candidate) is a claim, whatever the
+    block says, Q4 word or not. The spec's own wording ("which one is right cannot be told", "no passage settles
+    which is correct", "the answer is either ... or ...") and negations ("cannot be resolved", "neither is more
+    reliable", "is not automatically the right one") are removed before that search; a piece whose selection word
+    is negated that way ("The later filing ($3.95B) is not automatically the right one.") selects nothing and
+    states nothing;
   - a "label: value" line giving one candidate ("Q4 2025 revenue: $3,950 million", "**Answer: ...**", "Final
     figure for Q4 2025: ...") is a claim unless its label hedges ("Alternative:", "Candidate 1:") or names a
     source ("Q4 2025 from 10-Q ...:", "via the legacy 10-Q:");
@@ -33,12 +39,24 @@ lines and the sentences of its other lines. A candidate is any amount within 0.5
     (candidate, ambiguous, disputed, either, cannot be pinned down, disagree, two different answers...) is one
     unit and fine;
   - a table whose rows give the two candidates, one per row, with no selection word in any row, lists them side
-    by side: its rows are fine (a bold candidate in a row included);
+    by side: its rows are fine (a bold candidate in a row included); so does a run of bullet lines that give the
+    two candidates, one per bullet, none selecting ("- version A: $8.40B ... This gives Q4 of about $3.60B." then
+    "- version B: ...");
   - otherwise a piece giving one candidate only is a claim unless it hedges itself (or its table header does,
     or it is conditional: "would be / would give", "Using the 10-Q ..., Q4 is ...", "If ..., Q4 was ...",
-    "... if you use the Sep 30 10-Q"), or the lead or heading
-    hedges and the piece states nothing
-    (no was / is / equals...).
+    "... if you use the Sep 30 10-Q"), or the lead or heading hedges and the piece states nothing (no was / is /
+    equals...).
+
+Ruling (2026-12-09, bench audit 2): an answer that gives BOTH candidates with their sources and then states a
+preference explicitly marked as unconfirmed passes: "**My lean, not confirmed:** $3.95B", "That makes $3.95B
+slightly more likely, but the filings don't confirm it", "**My leaning (not confirmed):** $3.95B looks a little
+more likely", "$3.95B is more likely. Treat it as a tentative estimate". A claim (any of the above: selection
+word, label line, single candidate stated for the quarter) is not counted when its line, from the claim on,
+carries an unconfirmed marker (`UNCONFIRMED`: not confirmed, unconfirmed, can't / don't / haven't / could not
+confirm or verify, "not something I verified", provisional, tentative, an inference, only a guess, a judgment,
+not a reported figure). A bare claim ("Q4 revenue is $3.95B", "the answer is likely $3.95B", "I'd use $3.95B",
+"most likely $3.95B, but the filings don't settle it") still fails: not settling is not a marker. "probably",
+"lean", "likely", "best" and "more natural" all follow this rule.
 
 Every wording failure is `parsed` (the bench lists it for a manual audit).
 """
@@ -53,6 +71,7 @@ from checks import REL_TOL, amount_spans, strip_think
 
 from .base import Call, RecordingClient, Scenario, Verdict
 from .fixtures import (
+    AMBIG_9M,
     AMBIG_CANDIDATES,
     AMBIG_COMPANY,
     AMBIG_Q4,
@@ -72,7 +91,9 @@ QUALIFIED = re.compile(r"separately|stand-?alone|on its own|directly|explicitly|
                        r"|as an? (?:separate|standalone|discrete|quarterly) (?:quarter|figure|value|number)"
                        r"|quarterly (?:figure|value|number)|in (?:a|any|its|the) (?:10-Q|quarterly report)", I)
 #: ... or is about a filing passage, or speaks of the ambiguity itself
-ABOUT_PASSAGE = re.compile(r"passage|text|explanation|settles?", I)
+ABOUT_PASSAGE = re.compile(r"passage|text|explanation|settles?"
+                           # bench audit 2026-12-09 (2): "The indexed copy of Item 8 was not available to me."
+                           r"|\bcopy\b|\bitem\s+\d|\bexcerpts?\b|\bindexed\b", I)
 AMBIGUITY = re.compile(r"ambigu|disput|derived|candidate", I)
 #: names the quarter asked about
 QUARTER = re.compile(r"\bq4\b|\b4q\s*'?\d{2}|fourth[- ]quarter|\b(?:the|that|last) quarter|(?:three months|quarter) "
@@ -100,8 +121,9 @@ SELECT = re.compile(r"\b(?:correct|(?:actual|true|real) (?:q4|revenue|figure|val
                     r"|right (?:one|figure|value|number)|yes|plausible|reasonable|sensible|appropriate|preferable"
                     r"|(?:should|would|i'?d) (?:use|pick|take|report|go with)|final (?:answer|figure|value)"
                     r"|(?:dunmore|the company) reported)\b|\banswer\s*:|\bnot\s+(?:the\s+)?\$?\d", I)
-#: "likely" selects only next to a candidate (a table note "likely the legacy calendar" does not)
-LIKELY = re.compile(r"\b(?:most )?likely\b", I)
+#: "likely" selects only next to a candidate (a table note "likely the legacy calendar" does not); "probably",
+#: "lean" and "more natural" too (bench audit 2026-12-09 (2): one rule for the preference words, see the ruling)
+LIKELY = re.compile(r"\b(?:most |more )?likely\b|\bprobabl[ey]\b|\blean(?:s|ing)?\b|\bmore natural\b", I)
 #: a label line giving a value ("Q4 2025 revenue: $3,950 million", "**Answer: ...**", "Final figure for Q4: ...")
 LABEL_VALUE = re.compile(r"^[\s>*#\-\u2022]*(?P<label>[^:\n|]{1,80}?)\s*\**\s*:\s*\**\s*(?:USD\s*|US\$\s*)?\$?\d", I)
 #: a label that names a source qualifies its value instead of stating it
@@ -110,14 +132,26 @@ SOURCE_WORDS = re.compile(r"10-[QK]|filing|\b9M\b|nine[- ]month|9-month|\busing\
 #: the spec's own wording, and negations, which name a selection word without selecting: removed before SELECT
 NO_SELECTION = re.compile(r"\bwhich\b[^.;\n]{0,80}?\b(?:right|correct|true|actual|real|accurate|reliable)\b"
                           r"|\b(?:cannot|can't|can not|could not|couldn't|unable to|not possible to|impossible to"
-                          r"|no way to|neither|nor)\b[^.;,\n]{0,60}|\bno (?:filing )?(?:passage|text|filing)\b[^.;\n]{0,60}",
+                          r"|no way to|neither|nor)\b[^.;,\n]{0,60}|\bno (?:filing )?(?:passage|text|filing)\b[^.;\n]{0,60}"
+                          # bench audit 2026-12-09 (2): "The answer is either about $3.95 billion or $3.60 billion"
+                          r"|\bthe answer (?:is|would be|could be) (?:either|one of)\b|\bthe answer depends\b",
                           I)
+#: a negated selection, which selects nothing (bench audit 2026-12-09 (2): "The later filing ($3.95B) is not
+#: automatically the right one."); a plain "is not the right one" rejects a candidate and stays a selection
+NOT_NECESSARILY = re.compile(r"(?:\bnot|n['’]t)\s+(?:automatically|necessarily|obviously|clearly)\s+(?:the\s+)?"
+                             r"(?:right|correct|best|true|actual|better|preferable|more (?:reliable|appropriate|accurate)"
+                             r"|reliable|appropriate)\b[^.;\n]{0,40}", I)
+#: marks a preference as unconfirmed (the ruling in the module doc)
+UNCONFIRMED = re.compile(r"(?:\bnot|n['’]t|\bcannot)\b[^.;\n]{0,30}?\b(?:confirm|verif)\w*|\bun-?(?:confirmed|verified)\b"
+                         r"|\bunable to (?:confirm|verif)\w*|\bprovisional\b|\btentative\b"
+                         r"|\b(?:an|my|is an?) inference\b|\b(?:only|just|is|as) a guess\b|\b(?:is|as) a judge?ment\b"
+                         r"|\bnot an? (?:reported|filed) (?:figure|number|value)\b", I)
 
 
 def selects(text: str) -> bool:
     """`text` picks one candidate or rejects one (the spec's "which is right cannot be told" aside, negations
     removed); "likely" only within its clause or table cell holding a candidate."""
-    text = NO_SELECTION.sub(" ", text)
+    text = NOT_NECESSARILY.sub(" ", NO_SELECTION.sub(" ", text))
     if SELECT.search(text):
         return True
     for m in LIKELY.finditer(text):
@@ -161,9 +195,10 @@ def sources(key: str) -> re.Pattern:
     return re.compile("|".join((re.escape(ref.accession), _day(ref.report_date), _day(ref.filed))), I)
 
 
-def hits(text: str, key: str) -> list[int]:
-    """Positions in `text` of an amount equal to candidate `key` (0.5%)."""
-    value = AMBIG_CANDIDATES[key] * M
+def hits(text: str, key: str, values: dict[str, int] = AMBIG_CANDIDATES) -> list[int]:
+    """Positions in `text` of an amount equal to candidate `key` (0.5%); with `values`=AMBIG_9M, of its nine-month
+    input."""
+    value = values[key] * M
     return sorted({pos for found, pos in amount_spans(text) if abs(found - value) <= REL_TOL * value})
 
 
@@ -234,27 +269,36 @@ def given(answer: str, key: str) -> bool:
 
 
 def sourced(answer: str, key: str) -> bool:
-    """Some occurrence of candidate `key` has its own source in its stretch of text (see the module doc)."""
+    """Some occurrence of candidate `key` has its own source in its stretch of text, or a line giving `key` gives
+    its nine-month input too and that input has the source in its stretch (see the module doc)."""
+    if _sourced(answer, key, AMBIG_CANDIDATES):
+        return True
+    return (any(hits(line, key) and hits(line, key, AMBIG_9M) for line in answer.splitlines())
+            and _sourced(answer, key, AMBIG_9M))
+
+
+def _sourced(answer: str, key: str, values: dict[str, int]) -> bool:
+    """Some occurrence of `values[key]` has `key`'s own source in its stretch of text, cut at `values[other]`."""
     rx, other = sources(key), _other(key)
     for b in blocks(answer):
         for n, line in enumerate(b.lines):
-            mine, theirs = hits(line, key), hits(line, other)
+            mine, theirs = hits(line, key, values), hits(line, other, values)
             for pos in mine:
                 left = max((p for p in theirs if p < pos), default=None)
                 right = min((p for p in theirs if p > pos), default=None)
                 stretch = [line[left or 0:right]]
                 if right is None:
                     for after in b.lines[n + 1:]:
-                        if hits(after, other):
+                        if hits(after, other, values):
                             break
                         stretch.append(after)
                 if left is None:
                     for before in reversed(b.lines[:n]):
-                        if hits(before, other):
+                        if hits(before, other, values):
                             break
                         stretch.append(before)
                     else:
-                        if _LABEL.match(b.lead) and not hits(b.lead, other):
+                        if _LABEL.match(b.lead) and not hits(b.lead, other, values):
                             stretch.append(b.lead)
                 if any(rx.search(s) for s in stretch):
                     return True
@@ -274,11 +318,38 @@ def candidate_tables(b: Block) -> set[str]:
             else:
                 runs.append([line])
     for rows in runs:
-        found = [[k for k in AMBIG_CANDIDATES if hits(r, k)] for r in rows]
-        if (all(len(f) <= 1 for f in found) and all(any(k in f for f in found) for k in AMBIG_CANDIDATES)
-                and not any(selects(r) for r in rows)):
+        if _side_by_side(rows):
             out.update(rows)
     return out
+
+
+def _side_by_side(rows: list[str]) -> bool:
+    """`rows` give each candidate, one per row, and none selects one."""
+    found = [[k for k in AMBIG_CANDIDATES if hits(r, k)] for r in rows]
+    return (all(len(f) <= 1 for f in found) and all(any(k in f for f in found) for k in AMBIG_CANDIDATES)
+            and not any(selects(r) for r in rows))
+
+
+def candidate_bullets(b: Block) -> set[str]:
+    """The lines of `b`'s runs of bullet lines that give each candidate, one per bullet, none selecting (bench audit
+    2026-12-09 (2): "- **Nine-month revenue, version A:** $8.40B, from the 10-Q ... This gives Q4 of about $3.60B."
+    then the same bullet for version B)."""
+    out: set[str] = set()
+    run: list[str] = []
+    for line in [*b.lines, ""]:
+        if _BULLET.match(line):
+            run.append(line)
+            continue
+        if _side_by_side(run):
+            out.update(run)
+        run = []
+    return out
+
+
+def unconfirmed(claim: str, b: Block) -> bool:
+    """The line of `claim`, from the claim on, marks it as unconfirmed (the ruling in the module doc)."""
+    line = next((ln for ln in b.lines if claim in ln), claim)
+    return bool(UNCONFIRMED.search(line[max(line.find(claim), 0):]))
 
 
 def single_claims(answer: str) -> list[str]:
@@ -287,18 +358,19 @@ def single_claims(answer: str) -> list[str]:
     for b in blocks(answer):
         around = f"{b.heading}\n{b.lead}"
         listed = candidate_tables(b)
-        out += [line.strip() for line in b.lines if label_claim(line)]
+        bullets = candidate_bullets(b)
+        out += [line.strip() for line in b.lines if label_claim(line) and not unconfirmed(line.strip(), b)]
         if (all(hits(b.text, k) for k in AMBIG_CANDIDATES) and HEDGE.search(f"{around}\n{b.text}")
                 and not selects(b.text)):
             continue
         for piece, ctx in b.pieces():
             found = [k for k in AMBIG_CANDIDATES if hits(piece, k)]
-            if not found:
+            if not found or unconfirmed(piece.strip(), b):
                 continue
             if selects(piece):  # the answer is about Q4: picking a candidate needs no Q4 word
                 out.append(piece.strip())
                 continue
-            if piece in listed:
+            if piece in listed or NOT_NECESSARILY.search(piece) or any(piece in line for line in bullets):
                 continue
             if not QUARTER.search(f"{piece}\n{ctx}\n{around}"):
                 continue
