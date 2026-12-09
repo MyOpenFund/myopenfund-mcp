@@ -1253,6 +1253,27 @@ def test_a_first_build_refetches_companyfacts_older_than_a_listed_filing(tmp_pat
         second.close()
 
 
+def test_a_first_build_refetches_companyfacts_that_lag_a_recent_filing(tmp_path, clock):
+    """A new process: the companyfacts on disk was read after the newest 10-Q was accepted but before
+    SEC added its facts (companyfacts lags the filing list); the first build asks SEC again."""
+    cache, sec, cached = _cached(tmp_path)
+    real_now = datetime.now(UTC)
+    _list_new_quarter(sec, real_now - timedelta(minutes=125))  # 10-Q accepted at 16:05
+    first = LiveSource(cached(sec), _settings(), clock=clock, now=lambda: real_now)
+    first.concept_rows(AAPL, LATER)
+    first.close()
+    _age(cache, AAPL_FACTS, real_now - timedelta(hours=2))  # companyfacts read at 16:10, without its facts
+    _age(cache, AAPL_SUB, real_now - timedelta(hours=3))  # expired on disk: SEC answers
+    second = LiveSource(cached(sec), _settings(), clock=clock, now=lambda: real_now)  # 18:10
+    try:
+        n = len(sec.calls)
+        _, fetched = second.concept_rows_dated(AAPL, LATER)
+        assert [m for u, m in sec.calls[n:] if u == AAPL_FACTS] == [0]  # disk hit, then from SEC
+        assert fetched >= real_now - timedelta(seconds=5)  # the refetched companyfacts dates them
+    finally:
+        second.close()
+
+
 def test_a_filing_list_from_the_disk_cache_expires_with_its_age(tmp_path, clock):
     cache, sec, cached = _cached(tmp_path)
     real_now = datetime.now(UTC)
