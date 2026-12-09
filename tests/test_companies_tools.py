@@ -126,6 +126,15 @@ async def test_facts_rows_shape_sort_and_utc(store):
     assert res["total"] == len(rows) == 10 and res["returned"] == 10
 
 
+async def test_facts_rows_carry_display_and_filing_url(store):
+    res = await _call(store, "companies_facts", {"companies": ["AAPL"], "tags": [REV],
+                                                  "as_of": "2025-01-01T00:00:00Z"})
+    (row,) = res["rows"]
+    assert row["display"] == "$391.0bn" and row["unit"] == "USD" and row["value"] == 391035000000
+    assert row["filing_url"] == "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123"
+    assert row["filing_ref"] == "0000320193-24-000123"  # unchanged, next to its url
+
+
 async def test_facts_frequency_period_and_paging(store):
     # facts stay raw as filed: frequency is the raw column, no instants added
     q = await _call(store, "companies_facts", {"companies": [JPM], "frequency": "quarterly"})
@@ -159,15 +168,23 @@ async def test_fundamentals_concepts_and_metrics(store):
     assert rev["value"] == 391036000000 and rev["label"] == "Revenue" and rev["unit"] == "USD"
     assert rev["known_at"] == "2025-10-31T20:00:00+00:00"
     assert set(rev) == {"cik", "name", "period_end", "frequency", "kind", "key", "label", "value", "unit",
-                        "original_tag", "filing_ref", "source_doc_id", "known_at", "location", "conflict",
-                        "derived", "period_published", "period_accession", "source", "reason"}
-    assert rev["derived"] is None  # filed
+                        "display", "original_tag", "filing_ref", "filing_url", "source_doc_id", "known_at",
+                        "location", "conflict", "derived", "period_published", "period_accession", "source",
+                        "reason"}
+    assert rev["derived"] is None and "derived_note" not in rev  # filed: no note
+    # ready to copy: the scaled value with its unit, the filing's EDGAR folder
+    assert rev["display"] == "$391.0bn"
+    assert rev["filing_url"] == "https://www.sec.gov/Archives/edgar/data/320193/" + AAPL_10K_2025.replace("-", "")
     # every concept row carries its period's first publication (company-corpus 0.4.0 R4)
     assert rev["period_published"] is not None and rev["period_accession"] is not None
     nm = next(r for r in res["rows"] if r["key"] == "net_margin")
     assert set(nm) == {"cik", "name", "period_end", "frequency", "kind", "key", "label", "value", "unit",
-                       "ttm", "sector_relevant", "derived", "source", "reason"}
-    assert nm["derived"] is None
+                       "display", "filing_url", "ttm", "sector_relevant", "derived", "source", "reason"}
+    assert nm["derived"] is None and nm["display"] == "24.0%"
+    # a metric has no filing_ref: its filing_url is the latest filing of its period's concept rows
+    same_period = [r for r in res["rows"] if r["kind"] == "concept" and r["period_end"] == nm["period_end"]]
+    latest = max(same_period, key=lambda r: r["known_at"])
+    assert nm["filing_url"] == latest["filing_url"] is not None
     # no contact: the store answers, its freshness unchecked (R27)
     assert (rev["source"], rev["reason"]) == (nm["source"], nm["reason"]) == ("store", "freshness_unchecked")
     assert nm["ttm"] is False and nm["unit"] == "%" and abs(nm["value"] - 23.97) < 0.01
@@ -1205,6 +1222,14 @@ async def test_fundamentals_ytd_filer_quarter_by_quarter(ytd_store):
     assert (q4["filing_ref"], q4["period_accession"], q4["period_published"]) == (
         GOOGL_10K, GOOGL_10K, "2025-02-04")
     assert q2["known_at"] == "2025-07-23T20:00:00+00:00"
+    # the sentence to copy, from the row's own mark (none on the filed Q1)
+    assert "derived_note" not in q1
+    assert q2["derived_note"] == "derived (not filed): Q2 = 6-month YTD - Q1"
+    assert q3["derived_note"] == "derived (not filed): Q3 = 9-month YTD - 6-month YTD"
+    assert q4["derived_note"] == "derived (not filed): Q4 = FY2024 - 9-month YTD"
+    assert (q4["display"], q1["display"]) == ("$14.3bn", "$12.0bn")
+    # a derived row's filing_url follows its filing_ref (the latest filing used)
+    assert q2["filing_url"].endswith("/" + GOOGL_Q2_2025.replace("-", ""))
 
 
 async def test_fundamentals_derived_row_without_a_summary_has_no_period_provenance(ytd_store, monkeypatch):
@@ -1275,6 +1300,9 @@ async def test_metric_from_derived_quarter_marked(ytd_store):
     assert ci["2024-06-30"]["derived"] == "derived input"
     assert abs(ci["2024-06-30"]["value"] - 100 * 13186 / 84742) < 1e-9
     assert ci["2024-03-31"]["derived"] is None  # filed inputs only
+    assert ci["2024-06-30"]["derived_note"] == ("rests on a derived quarter (computed from year-to-date "
+                                                "values, not filed)")
+    assert "derived_note" not in ci["2024-03-31"]
 
 
 async def test_metric_rows_carry_the_view_marks_unchanged(ytd_store, monkeypatch):
@@ -1413,6 +1441,9 @@ async def test_fundamentals_concept_gap_row_passes_through(ytd_store, monkeypatc
     assert (cand["value"], cand["formula"], cand["period_start"]) == (10.0, "9M - 6M", "2024-07-01")
     assert cand["inputs"][0]["known_at"] == "2024-08-01T20:00:00+00:00"
     assert gap["known_at"] == "2024-11-01T20:00:00+00:00"
+    assert gap["display"] is None and gap["filing_url"].endswith("/000000000024000002")
+    assert gap["derived_note"] == ("disputed, no value: 1 candidate ($10 = 9M - 6M with the quarter to 2024-06-30 from "
+                                  "0000000000-24-000001); none is confirmed by the filings: give each; see candidates")
 
 
 async def test_fundamentals_metric_gap_row_passes_through(ytd_store, monkeypatch):
@@ -1422,6 +1453,8 @@ async def test_fundamentals_metric_gap_row_passes_through(ytd_store, monkeypatch
     (gap,) = [r for r in res["rows"] if r["derived"] == "ambiguous input"]
     assert gap["value"] is None
     assert gap["ambiguous_inputs"] == [{"concept": "capex", "period_end": "2024-09-30"}]
+    assert gap["display"] is None
+    assert gap["derived_note"] == "no value: rests on a disputed quarter (capex 2024-09-30); see ambiguous_inputs"
     res = await _call(ytd_store, "companies_fundamentals", args)  # metrics not requested
     assert not [r for r in res["rows"] if r["kind"] == "metric"]
 

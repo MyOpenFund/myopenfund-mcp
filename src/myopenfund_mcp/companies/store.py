@@ -48,6 +48,21 @@ def covered_forms() -> tuple[str, ...]:
     return tuple(f.upper() for f in _config().store_report_forms)
 
 
+#: an EDGAR accession number, as the rows' ``filing_ref`` holds it
+_ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
+
+
+def filing_url(cik: str | None, accession: str | None) -> str | None:
+    """The filing's EDGAR folder (``https://www.sec.gov/Archives/edgar/data/<cik>/<accession
+    without dashes>``), built as company-corpus builds the ``url`` of ``companies_filings``; None
+    without a CIK or an accession number."""
+    if not cik or not accession or not _ACCESSION.fullmatch(accession):
+        return None
+    from company_corpus.live.filings import ARCHIVES, cik_to_path_int
+
+    return ARCHIVES.format(cik_int=cik_to_path_int(cik), acc_nodash=accession.replace("-", ""))
+
+
 def fallback_acceptance(filed: date) -> datetime:
     """The acceptance time company-corpus gives a filing EDGAR dated without one: the filing date at
     ``store_known_at_fallback_time`` in ``store_known_at_fallback_tz`` (23:59:59 New York by default), in
