@@ -291,7 +291,7 @@ def test_no_vault_defaults():
     assert (s.cache, s.cache_max_gb) == ("on", 20)
     assert (s.cache_evict_to, s.cache_tmp_grace_s) == (0.9, 3600)
     assert s.cache_dir is None and s.cache_path().endswith("myopenfund-mcp")
-    assert (s.cache_ttl_submissions_h, s.cache_ttl_companyfacts_h) == (24, 24)
+    assert (s.cache_ttl_submissions_h, s.cache_ttl_companyfacts_h) == (1, 24)  # filing lists: review I3
     assert (s.filings_max_docs, s.index_workers, s.rag_onnx_provider) == (40, 1, "cpu")
     assert (s.filings_search_default_limit, s.filings_search_max_limit) == (8, 20)
     assert (s.filings_search_max_docs, s.filings_not_ready_listed) == (40, 10)

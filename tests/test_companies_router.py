@@ -595,3 +595,33 @@ def test_real_store_known_filings_is_one_row_per_filing(real_filings):
     assert sorted(r["filing_ref"] for r in by_facts) == [AAPL_10K_2024, AAPL_10K_2025]
     with pytest.raises(StoreBadArgument):
         real_filings.known_filings(APPLE, dataset="filing_statements")
+
+
+# --- sec_fetched_at (review I3) -------------------------------------------------------------------
+
+
+def test_a_live_call_carries_when_sec_was_read_and_a_store_call_does_not():
+    from source_fakes import FETCHED
+
+    router = _router(FakeStore(), FakeLive())
+    live_route = Route("sec_live", "not_in_store")
+    for method, kwargs in (
+        ("concept_rows", {"cik": MSFT, "as_of": LATER}),
+        ("read", {"dataset": "fundamentals", "as_of": LATER, "filters": {"entity_value": [MSFT]},
+                  "columns": None, "limit": None}),
+        ("filings", {"cik": MSFT, "forms": None, "period_from": None, "period_to": None, "as_of": LATER}),
+    ):
+        route, _ = router.call(company=MSFT, route=live_route, method=method, **kwargs)
+        assert route == live_route  # same source and reason: the fetch time is not part of equality
+        assert route.sec_fetched_at == FETCHED
+    route, _ = router.call(company=APPLE, route=STORE, method="concept_rows", cik=APPLE, as_of=LATER)
+    assert route.sec_fetched_at is None
+
+
+def test_a_store_failure_answered_live_carries_the_fetch_time():
+    from source_fakes import FETCHED
+
+    store = FakeStore(fail={"concept_rows": RuntimeError("down")})
+    route, _ = _router(store, FakeLive()).call(company=APPLE, route=STORE, method="concept_rows",
+                                               cik=APPLE, as_of=LATER)
+    assert (route.reason, route.sec_fetched_at) == ("store_unavailable", FETCHED)

@@ -69,7 +69,7 @@ RESULT_FIELDS = frozenset({
     "accepted_is_fallback", "accepted_utc", "accession", "ambiguous_inputs", "candidates", "cik", "company", "conflict", "derived",
     "derived_note", "dictionary_version", "display", "filed", "filing_ref", "filing_url", "form", "indexed", "key", "known_at", "model_download",
     "more", "next_chunk_id", "next_cursor", "next_offset", "not_ready", "original_tag", "period_accession",
-    "period_end", "period_published", "report_date", "sector_relevant", "source", "state", "text", "ttm",
+    "period_end", "period_published", "report_date", "sec_fetched_at", "sector_relevant", "source", "state", "text", "ttm",
     "unit", "url", "valid_date", "value", "version",
 })
 ENUM_VALUES_AND_FRAGMENTS = frozenset({"annual", "_ttm"})

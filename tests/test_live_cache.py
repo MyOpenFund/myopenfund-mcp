@@ -302,3 +302,30 @@ def test_build_sec_unusable_folder_is_a_config_error(tmp_path):
     with pytest.raises(ConfigError) as err:
         build_sec(Settings(sec_contact="me@example.com", cache_dir=str(blocker / "sub")))
     assert "me@example.com" not in str(err.value)
+
+
+# --- fetch times (review I3: when the SEC data behind a live answer was fetched) -----------------
+def test_get_bytes_dated_gives_the_cache_write_time_on_a_hit_and_now_on_a_miss(tmp_path):
+    from datetime import UTC, datetime
+
+    cache, fake = DiskCache(tmp_path, max_bytes=10**6), FakeSec()
+    sec = CachedSec(fake, cache)
+    before = datetime.now(UTC)
+    body, at = sec.get_bytes_dated(URL, max_age_s=3600)
+    assert body == b"body" and before <= at <= datetime.now(UTC) and at.tzinfo is not None
+    written = datetime(2026, 12, 9, 8, 0, tzinfo=UTC).timestamp()
+    os.utime(_entry(cache, URL), (written, written))
+    body, at = sec.get_bytes_dated(URL, max_age_s=None)  # immutable: any age is a hit
+    assert (body, at) == (b"body", datetime(2026, 12, 9, 8, 0, tzinfo=UTC))
+    assert len(fake.calls) == 1
+    assert sec.get_bytes(URL, max_age_s=None) == b"body"  # the undated path is unchanged
+
+
+def test_get_dated_returns_the_body_and_its_mtime(tmp_path):
+    cache = DiskCache(tmp_path, max_bytes=10**6)
+    key = cache_key(URL)
+    assert cache.get_dated(key, None) is None
+    cache.put(key, b"x")
+    os.utime(_entry(cache, URL), (1_700_000_000, 1_700_000_000))
+    assert cache.get_dated(key, None) == (b"x", 1_700_000_000)
+    assert cache.get(key, None) == b"x"

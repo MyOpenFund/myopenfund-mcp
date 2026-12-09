@@ -17,6 +17,8 @@ K24, E24, K23 = "0000320193-24-000123", "0000320193-24-000130", "0000320193-23-0
 ACCEPTED_K24 = dt.datetime(2024, 11, 1, 20, 6, 22, tzinfo=UTC)
 ACCEPTED_E24 = dt.datetime(2024, 11, 5, 21, 0, tzinfo=UTC)
 ACCEPTED_K23 = dt.datetime(2023, 11, 3, 20, 0, tzinfo=UTC)
+#: when the fake SEC's data was fetched (``sec_fetched_at`` of every live answer)
+FETCHED = dt.datetime(2026, 11, 24, 23, 30, tzinfo=UTC)
 
 
 @dataclass(frozen=True)
@@ -205,3 +207,14 @@ class FakeLive(_Recording):
         self.periods.append((period_from, period_to))
         self.budgets.append(budget_s)
         return [concept_row(cik, self.value)], []
+
+    # the live source's dated variants (the router calls them): the plain method, so a subclass or a
+    # test that replaces it is followed, and the fake fetch time
+    def read_dated(self, dataset, **kwargs):
+        return self.read(dataset, **kwargs), FETCHED
+
+    def concept_rows_dated(self, cik, as_of, **kwargs):
+        return self.concept_rows(cik, as_of, **kwargs), FETCHED
+
+    def filings_dated(self, cik, **kwargs):
+        return self.filings(cik, **kwargs), FETCHED
