@@ -149,8 +149,11 @@ def attributed(answer: str, given: dict[str, float]) -> set[str]:
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
            "november", "december")
 #: a heading line: markdown "#", a bold label alone (maybe with a parenthetical, one level nested: "**Alder Instruments**
-#: (CIK 0001910001, ADLR; fiscal year ends Dec 31)"), or a short line ending with ":"
-_HEADING = re.compile(r"^\s*(?:#{1,6}\s+.+|\*\*[^*]+\*\*(?:\s*\((?:[^()]|\([^()]*\)){1,300}\))?:?|[^|]{1,80}:)\s*$")
+#: (CIK 0001910001, ADLR; fiscal year ends Dec 31)"), or a short line ending with ":"; bench audit 2026-12-09 (2): a
+#: bold label with its parenthetical may end its sentence and go on ("**JPMorgan Chase** (calendar years; $bn). Banks:
+#: ...") above the table it names
+_HEADING = re.compile(r"^\s*(?:#{1,6}\s+.+|\*\*[^*]+\*\*(?:\s*\((?:[^()]|\([^()]*\)){1,300}\))?:?|[^|]{1,80}:"
+                      r"|\*\*[^*]+\*\*\s*\((?:[^()]|\([^()]*\)){1,300}\)\.\s.*)\s*$")
 
 
 def _blank(text: str, rx: re.Pattern) -> str:
@@ -171,7 +174,8 @@ _UNITS_SENTENCE = re.compile(r"^\W*(?:(?:all\s+)?(?:dollar\s+)?(?:figures|amount
                              # "Dollars are in billions.", "Dollars in billions.", "They are in USD billions unless
                              # stated.", "Figures are from SEC filings via the store, in USD billions unless noted."
                              r"|^\W*(?:all\s+)?(?:(?:dollar\s+)?(?:figures|amounts|values|numbers)|dollars|they)"
-                             r"(?:\s+(?:are\s+)?in|[^.;:]{0,100}?,\s*in)\s+(?:USD\s*|US\$\s*|U\.S\.\s+dollars?\s+|\$\s*)?"
+                             # bench audit 2026-12-09 (2): "Figures come from SEC XBRL filings and are in US$ billions."
+                             r"(?:\s+(?:are\s+)?in|[^.;:]{0,100}?(?:,|\s+and\s+are)\s*in)\s+(?:USD\s*|US\$\s*|U\.S\.\s+dollars?\s+|\$\s*)?"
                              r"(?:billions?|bn|millions?|mn)\b", re.IGNORECASE)
 #: a header, heading or label that names millions itself: a units line never overrides it
 _MILLIONS = re.compile(r"\bmillions?\b|\bmn\b|\$\s?m\b|\(\$m\)", re.IGNORECASE)
@@ -191,11 +195,22 @@ def _scales(text: str) -> tuple[float, ...]:
     return tuple(scale for rx, scale in _SCALE if rx.search(text))
 
 
-def _has_value(piece: str, value: float, *, pct: bool, quotes: bool, scales: tuple[float, ...] = ()) -> bool:
+#: a table header or row label giving its cells in percent: "Operating margin (%)", "Net margin, %", "Margin (pct)"
+_PCT_UNIT = re.compile(r"%|\bper\s?cent\b|\bpct\b", re.IGNORECASE)
+#: a cell that is one bare number (bold or footnote mark allowed): "36.2", "**45.6**"
+_BARE_CELL = re.compile(r"^[\s*_]*(-?\d+(?:[.,]\d+)?)[\s*_]*$")
+
+
+def _has_value(piece: str, value: float, *, pct: bool, quotes: bool, scales: tuple[float, ...] = (),
+               pct_unit: bool = False) -> bool:
+    """`pct_unit`: `piece` is a table cell whose column header or row label gives the unit %, so a bare number
+    in it is a percentage."""
     piece = _blank(piece, _URL)
     if quotes:
         piece = _blank(piece, _QUOTED)
     if pct:
+        if pct_unit and (m := _BARE_CELL.match(piece)):
+            return rounds_to(m.group(1), value)
         return any(rounds_to(m.group(1), value) for m in _PERCENT.finditer(piece))
     found = amounts(piece)
     return any(_close(f, value) or any(_close(f, value / s) for s in scales) for f in found)
@@ -257,7 +272,8 @@ def own_context(context: str) -> str:
 
 def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool = True) -> list[str]:
     """For each place `answer` gives `value` (an amount in USD; with `pct`, a ratio in % written with its
-    '%' sign and rounded to the digits shown), the text that
+    '%' sign, or a bare number in a table cell whose column header or row label names % ("Net margin (%)"),
+    rounded to the digits shown), the text that
     says what it is: its sentence (in a line of prose or a CSV line) or, in a markdown table, its row, the
     column header of its cell, the row's first cell, the row and the cell itself (five parts joined by
     '\u2016'); each with the latest heading line above it. A bare
@@ -301,7 +317,9 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
             column = header[j] if j < len(header) else ""
             own = f"{heading} {column}"
             scales = _scales(own if _MILLIONS.search(f"{own} {cells[0]}") else f"{own} {units}")
-            if _has_value(cell, value, pct=pct, quotes=quotes, scales=scales):
+            # bench audit 2026-12-09 (2): "| Company | ... | Operating margin (%) |" over "| Alphabet | ... | 36.2 |"
+            pct_unit = bool(_PCT_UNIT.search(column) or (j and _PCT_UNIT.search(cells[0])))
+            if _has_value(cell, value, pct=pct, quotes=quotes, scales=scales, pct_unit=pct_unit):
                 out.append(f"{heading} ‖ {column} ‖ {cells[0]} ‖ {row} ‖ {cell}")
     return out
 
