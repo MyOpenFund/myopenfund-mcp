@@ -49,6 +49,16 @@
           "format": "filepath"
         },
         {
+          "name": "MOF_CACHE_TTL_SUBMISSIONS_H",
+          "description": "Hours a cached SEC filing list is reused before it is fetched again (the freshness of the latest filings). Unset: the server's default.",
+          "format": "number"
+        },
+        {
+          "name": "MOF_SEC_FAILURE_TTL_S",
+          "description": "Seconds a failed SEC fetch of a company is remembered before it is tried again. Unset: the server's default.",
+          "format": "number"
+        },
+        {
           "name": "TIINGO_API_KEY",
           "description": "Your own Tiingo API key, for live daily prices (market_prices). Never a tool argument, never shown.",
           "isSecret": true
