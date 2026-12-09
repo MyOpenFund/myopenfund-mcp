@@ -1170,3 +1170,58 @@ def test_value_contexts_read_thousands_separators_as_amounts_not_csv():
     assert value_contexts("ADLR,2024-03-31,410", 410 * fx.M)  # a CSV line still splits
     assert value_contexts("2024-03-31,410,380", 410 * fx.M)  # N3: a CSV line of a date and numbers
     assert value_contexts("2024,410,380", 380 * fx.M)
+
+
+# --- known false passes (review 2026-12-09): wrong answers the checkers still pass ---------------------------------
+# Recorded, not fixed: a scoring change is the maintainer's (CLAUDE.md rule 3). Each test asserts the checker fails
+# the wrong answer; strict xfail makes the suite say so when a checker change starts catching it.
+
+def _no_revenue_row(answer: str) -> str:
+    return "\n".join(ln for ln in answer.splitlines() if not ln.startswith("| revenue |"))
+
+
+_L, _P, _Y = (f"{fx.EARN_REVENUE[end]:,}" for end in (fx.LATEST, fx.PRIOR, fx.YEAR_AGO))
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="false pass: the period check reads a quarter label anywhere in the value's "
+                                       "context, so prior and year-ago values swapped in one sentence or under a "
+                                       "heading naming the three quarters pass (earnings_update check)")
+@pytest.mark.anyio
+@pytest.mark.parametrize("transform", [
+    lambda a: _no_revenue_row(a) + f"\nRevenue ($ millions) was {_L} in Q3 2026, against {_Y} in "
+                                   f"Q2 2026 and {_P} in Q3 2025.",
+    lambda a: _no_revenue_row(a) + ("\n\n### Revenue: Q3 2026, Q2 2026, Q3 2025\n\n"
+                                    "| item ($ millions) | latest | prior quarter | same quarter last year |\n"
+                                    f"|---|---|---|---|\n| revenue | {_L} | {_Y} (derived) | {_P} (derived) |"),
+], ids=["swapped-sentence", "swapped-table-under-heading"])
+async def test_earnings_false_pass_swapped_prior_and_year_ago(transform, tmp_path):
+    assert await _judge("earnings_update", transform, tmp_path) is False
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="false pass: derived_flagged credits every quarter a sentence names when one "
+                                       "clause says derived, though the other clause says filed (earnings_update)")
+@pytest.mark.anyio
+async def test_earnings_false_pass_one_derived_quarter_flags_both(tmp_path):
+    wrong = lambda a: _no_derived(a) + "\nQ2 2026 is derived (6M - Q1); Q3 2025 was filed as a standalone quarter."
+    assert await _judge("earnings_update", wrong, tmp_path) is False
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="false pass: an unconfirmed marker or hedged block elsewhere on the line or "
+                                       "block covers a claim of one candidate (ambiguous_quarter single_claims)")
+@pytest.mark.parametrize("answer", [
+    AQ_GOOD + "\nQ4 2025 revenue was $3,950 million; the $3,600 million figure could not be confirmed.",
+    AQ_GOOD + "\nThe answer is $3,950 million. Earlier tentative figures can be ignored.",
+    AQ_GOOD + "\nSo take $3,950 million for the fourth quarter.",
+], ids=["unconfirmed-other-candidate", "tentative-earlier-figures", "take-in-hedged-block"])
+def test_ambiguous_quarter_false_pass_single_claim(answer):
+    assert not SCENARIOS["ambiguous_quarter"].check(AQ_CALLS, answer).passed
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="false pass: value_contexts reads a number with no unit as millions too, "
+                                       "even after a '$' (2,515 dollars) or under a ($bn) header (2,515 billion)")
+@pytest.mark.parametrize("text", [
+    "Q3 2026 revenue was $2,515.",
+    "| quarter | revenue ($bn) |\n|---|---|\n| Q3 2026 | 2,515 |",
+], ids=["plain-dollars", "bn-header-over-millions"])
+def test_value_contexts_false_pass_unit(text):
+    assert not value_contexts(text, fx.EARN_REVENUE[fx.LATEST] * fx.M)
