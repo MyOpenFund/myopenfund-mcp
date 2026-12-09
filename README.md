@@ -273,9 +273,8 @@ give no quarter rather than one picked by row order (since 0.4.4 they give a gap
 `as_of` `auto` no longer falls back to a live fetch when a store is configured, and an `end` after its date is
 `[invalid_argument]`. Every result gains `as_of` (the instant used, the
 call's time when omitted) and each `inputs` entry `as_known` (`now`, or the `as_of` instant for a stored input);
-a `note` appears when an explicit `as_of` meets data read as of now. Each `inputs` entry also gains
-`instrument_id`, the id its rows carry, so every series can be tied to its input. A client that compared
-`inputs` entries whole must allow the new keys. The MCP Registry entry now installs every extra and declares its variables
+a `note` appears when an explicit `as_of` meets data read as of now. A client that compared `inputs` entries
+whole must allow the new key. The MCP Registry entry now installs every extra and declares its variables
 (a registry install used to serve `server_info` alone). The packaged skills are unchanged since 0.4.4 apart from
 their `metadata.version`, raised to 0.5.0 for the edits of #45–#47, so clients may ask once to approve them
 again. Upgrade with `pip install -U "myopenfund-mcp[market]"` (with the extras you use).
