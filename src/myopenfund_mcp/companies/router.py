@@ -57,7 +57,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -80,12 +80,18 @@ STORE_FORMS_NOT_COVERED = "store_forms_not_covered"
 _ARGUMENT_ERRORS = (StoreBadArgument, StoreUnknownDataset)
 #: the live source's methods that take a per-call wait (``budget_s``)
 _BUDGETED = frozenset({"read", "concept_rows"})
+#: the live source's methods with a ``<method>_dated`` variant: ``(result, sec_fetched_at)``
+_DATED = frozenset({"read", "concept_rows", "filings"})
 
 
 @dataclass(frozen=True)
 class Route:
+    """Where a company's rows come from. ``sec_fetched_at``: set by :meth:`SourceRouter.call` on a
+    live answer, when the SEC files behind it were fetched (the oldest); not part of equality."""
+
     source: Literal["store", "sec_live"]
     reason: str | None = None
+    sec_fetched_at: datetime | None = field(default=None, compare=False)
 
 
 class LiveNotConfigured(RuntimeError):
@@ -369,7 +375,8 @@ class SourceRouter:
     ) -> tuple[Route, object]:
         """``(route, result)`` of ``method(**kwargs)`` on ``route``'s source for the CIK ``company``.
         A store failure under ``auto`` answers from SEC (``store_unavailable``). ``budget_s``: the live
-        source's wait for this call (the router's freshness check counts in the same budget)."""
+        source's wait for this call (the router's freshness check counts in the same budget). A live
+        answer's route carries ``sec_fetched_at``."""
         if route.source == STORE:
             result = self.try_store(method=method, **kwargs)
             if result is not None:
@@ -381,7 +388,10 @@ class SourceRouter:
             kwargs.pop("as_of", None)
         if budget_s is not None and method in _BUDGETED:
             kwargs["budget_s"] = budget_s
-        return route, _live(getattr(self.live, method), **kwargs)
+        if method not in _DATED:
+            return route, _live(getattr(self.live, method), **kwargs)
+        result, fetched_at = _live(getattr(self.live, f"{method}_dated"), **kwargs)
+        return replace(route, sec_fetched_at=fetched_at), result
 
     def _on_store(self, method: str, kwargs: dict):
         if method == "concept_rows":

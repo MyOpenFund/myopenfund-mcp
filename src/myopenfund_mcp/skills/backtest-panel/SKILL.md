@@ -37,7 +37,7 @@ metadata:
 - An ambiguous cell (no value) stays empty and flagged, never filled with a `candidates` value.
 - `conflict` true = candidate tags disagree or a later filing changed the value: say so, compare two `as_of`.
 - Fiscal quarters are not calendar quarters: align by `period_end` and state each company's fiscal year end.
-- `source` sec_live = read from SEC now, filtered to `as_of`; store = a published batch: say which, for reproducibility.
+- `source` sec_live = fetched from SEC at `sec_fetched_at`, filtered to `as_of`; store = a published batch: say which.
 - Banks and insurers (known from the name or the filing): EBITDA, net debt, debt with leases, coverage, liquidity and working-capital ratios, gross margin, asset turnover, ROIC and capex intensity are low-information: say so. On this server `sector_relevant` is null on those ratios (true on the others) for every company: it never identifies a bank.
 
 Out of scope: prices, returns (use market_prices if available), valuation, consensus estimates, ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.

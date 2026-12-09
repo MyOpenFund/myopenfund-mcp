@@ -320,8 +320,11 @@ class Settings:
     # MOF_CACHE_TMP_GRACE_S: seconds a temporary file of an interrupted write is left before eviction
     # removes it
     cache_tmp_grace_s: int = 3600
-    cache_ttl_submissions_h: int = 24  # MOF_CACHE_TTL_SUBMISSIONS_H: hours a filing list is reused
-    cache_ttl_companyfacts_h: int = 24  # MOF_CACHE_TTL_COMPANYFACTS_H: hours a company-facts file is reused
+    # MOF_CACHE_TTL_SUBMISSIONS_H: hours a filing list is reused; live tables are checked against it as often
+    cache_ttl_submissions_h: int = 1
+    # MOF_CACHE_TTL_COMPANYFACTS_H: hours a company-facts file is reused while the filing list shows no
+    # new filing (a new one refetches it)
+    cache_ttl_companyfacts_h: int = 24
     filings_max_docs: int = 40  # MOF_FILINGS_MAX_DOCS: filings downloaded and indexed by one call
     # MOF_FILINGS_SEARCH_DEFAULT_LIMIT: passages companies_search_filings returns when the caller gives no limit
     filings_search_default_limit: int = 8
@@ -448,7 +451,7 @@ class Settings:
             cache_max_gb=_int(env, "MOF_CACHE_MAX_GB", 20, maximum=100_000),
             cache_evict_to=_float(env, "MOF_CACHE_EVICT_TO", 0.9, 1.0),
             cache_tmp_grace_s=_int(env, "MOF_CACHE_TMP_GRACE_S", 3600, minimum=60, maximum=86_400),
-            cache_ttl_submissions_h=_int(env, "MOF_CACHE_TTL_SUBMISSIONS_H", 24, maximum=8760),
+            cache_ttl_submissions_h=_int(env, "MOF_CACHE_TTL_SUBMISSIONS_H", 1, maximum=8760),
             cache_ttl_companyfacts_h=_int(env, "MOF_CACHE_TTL_COMPANYFACTS_H", 24, maximum=8760),
             filings_max_docs=_int(env, "MOF_FILINGS_MAX_DOCS", 40, maximum=1000),
             filings_search_default_limit=_int(env, "MOF_FILINGS_SEARCH_DEFAULT_LIMIT", 8, maximum=1000),

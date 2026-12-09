@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from company_corpus.live.sec import SecRefused, SecUnavailable
 from live_fixture import (
     AAPL,
     AAPL_E24,
+    AAPL_FILINGS,
+    AAPL_FORMER,
     AAPL_K23,
     AAPL_K24,
     AAPL_Q24,
@@ -31,8 +34,10 @@ from live_fixture import (
     MSFT_YTD9_REVENUE,
     NOFACTS,
     REV,
+    SUBMISSIONS_URL,
     TICKERS_URL,
     FakeSec,
+    submissions_main,
 )
 
 from myopenfund_mcp.companies import resolve
@@ -983,7 +988,7 @@ async def test_store_and_live_same_derived_rows(make):
                                   args, companies_live=live)
 
     def view(res):
-        return [{k: v for k, v in r.items() if k not in ("source", "reason")} for r in res["rows"]]
+        return [{k: v for k, v in r.items() if k not in ("source", "reason", "sec_fetched_at")} for r in res["rows"]]
 
     assert {r["source"] for r in by_store["rows"]} == {"store"} and "concept_rows" in store.calls
     assert {r["source"] for r in by_live["rows"]} == {"sec_live"}
@@ -994,3 +999,274 @@ async def test_store_and_live_same_derived_rows(make):
     assert q4[0]["value"] == MSFT_REVENUE_FY2024 - MSFT_YTD9_REVENUE
     assert q4[0]["period_accession"] == MSFT_K24 and q4[0]["period_published"] == "2024-07-30"
     assert "semiannual" not in {r["frequency"] for r in by_live["rows"]}
+
+
+# --- freshness (review I3): filing lists kept MOF_CACHE_TTL_SUBMISSIONS_H, tables follow them ---------
+AAPL_SUB = SUBMISSIONS_URL.format(cik=AAPL)
+AAPL_FACTS = COMPANYFACTS_URL.format(cik=AAPL)
+NEW_Q = "0000320193-26-000077"  # a 10-Q SEC lists after the first build; companyfacts has no fact of it
+
+
+class Now:
+    """A wall clock the test moves (the live source's ``now``)."""
+
+    def __init__(self, at=NOW):
+        self.at = at
+
+    def __call__(self) -> datetime:
+        return self.at
+
+
+@pytest.fixture
+def fresh(clock):
+    made = []
+
+    def _make(sec, now, **kw):
+        src = LiveSource(sec, _settings(**kw), clock=clock, now=now)
+        made.append(src)
+        return src
+
+    yield _make
+    for src in made:
+        src.close()
+
+
+def _list_new_quarter(sec, accepted: datetime) -> None:
+    """SEC's submissions now list ``NEW_Q``, accepted at ``accepted``."""
+    stamp = accepted.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    filings = [(NEW_Q, stamp, "10-Q", accepted.date().isoformat(), "2026-09-26"), *AAPL_FILINGS]
+    sec.routes[AAPL_SUB] = json.dumps(
+        submissions_main(AAPL, name="Apple Inc.", tickers=("AAPL",), former=AAPL_FORMER, filings=filings)
+    ).encode()
+
+
+def test_the_filing_list_is_read_again_after_the_submissions_ttl(fresh, clock):
+    sec, now = FakeSec(), Now()
+    src = fresh(sec, now)
+    src.filings(AAPL, forms=None, period_from=None, period_to=None)
+    clock.t += 3599
+    _list_new_quarter(sec, NOW - timedelta(days=30))
+    assert NEW_Q not in [r.accession for r in src.filings(AAPL, forms=None, period_from=None, period_to=None)]
+    assert sec.urls().count(AAPL_SUB) == 1
+    clock.t += 2
+    assert src.filings(AAPL, forms=None, period_from=None, period_to=None)[0].accession == NEW_Q
+    assert sec.calls[-1] == (AAPL_SUB, 3600)  # the TTL reaches the disk cache as max_age_s
+
+
+def test_a_new_filing_rebuilds_the_tables_with_companyfacts_from_sec(fresh, clock):
+    sec, now = FakeSec(), Now()
+    src = fresh(sec, now)  # companyfacts TTL: 24 h (default)
+    src.concept_rows(AAPL, LATER)
+    assert sec.urls().count(AAPL_FACTS) == 1
+    _list_new_quarter(sec, NOW - timedelta(days=30))
+    clock.t += 3601
+    now.at = NOW + timedelta(hours=1)
+    rows, fetched = src.concept_rows_dated(AAPL, LATER)
+    assert rows
+    assert sec.urls().count(AAPL_FACTS) == 2
+    assert [m for u, m in sec.calls if u == AAPL_FACTS] == [86400, 0]  # the rebuild bypasses the disk cache
+    assert fetched == NOW + timedelta(hours=1)
+    n = len(sec.calls)
+    src.concept_rows(AAPL, LATER)  # rebuilt: memoised again
+    assert len(sec.calls) == n
+
+
+def test_no_new_filing_rechecks_the_list_only(fresh, clock):
+    sec, now = FakeSec(), Now()
+    src = fresh(sec, now)
+    src.concept_rows(AAPL, LATER)
+    n = len(sec.calls)
+    clock.t += 3601
+    now.at = NOW + timedelta(hours=1)
+    _, fetched = src.concept_rows_dated(AAPL, LATER)
+    assert sec.urls()[n:] == [AAPL_SUB]  # the filing list, no companyfacts
+    assert fetched == NOW  # the tables' files were fetched at the first build
+    _, listed_at = src.filings_dated(AAPL, forms=None, period_from=None, period_to=None)
+    assert listed_at == NOW + timedelta(hours=1)
+    m = len(sec.calls)
+    src.concept_rows(AAPL, LATER)
+    assert len(sec.calls) == m  # checked: kept another MOF_CACHE_TTL_SUBMISSIONS_H
+
+
+def test_a_report_filing_without_facts_yet_is_rechecked_until_the_facts_ttl(fresh, clock):
+    sec, now = FakeSec(), Now()
+    _list_new_quarter(sec, NOW - timedelta(hours=2))  # filed, companyfacts not updated yet
+    src = fresh(sec, now)
+    src.concept_rows(AAPL, LATER)
+    clock.t += 3601
+    now.at = NOW + timedelta(hours=1)
+    src.concept_rows(AAPL, LATER)
+    assert [m for u, m in sec.calls if u == AAPL_FACTS] == [86400, 0]  # lag: companyfacts asked again
+    clock.t += 3601
+    now.at = NOW + timedelta(hours=23)  # accepted 25 h ago: older than the companyfacts TTL
+    src.concept_rows(AAPL, LATER)
+    assert [m for u, m in sec.calls if u == AAPL_FACTS] == [86400, 0]  # no longer rechecked
+
+
+def test_read_dated_and_the_as_of_semantics_are_unchanged(fresh, clock):
+    sec, now = FakeSec(), Now()
+    src = fresh(sec, now)
+    flt = {"entity_scheme": "cik", "entity_value": [AAPL]}
+    old = datetime(2024, 1, 1, tzinfo=UTC)
+    rows, fetched = src.read_dated("fundamentals", as_of=old, filters=flt, columns=None, limit=None)
+    assert fetched == NOW
+    assert rows == _read(src, as_of=old) and {r["filing_ref"] for r in rows} == {AAPL_K23}
+    assert src.read_dated("fundamentals", as_of=old, filters={**flt, "entity_scheme": ["lei"]},
+                          columns=None, limit=None) == ([], None)
+
+
+def test_sec_fetched_at_is_the_disk_cache_write_time(tmp_path, clock):
+    from myopenfund_mcp.live.cache import DiskCache
+    from myopenfund_mcp.live.sec import CachedSec
+
+    cache = DiskCache(tmp_path, max_bytes=10**8)
+    first = LiveSource(CachedSec(FakeSec(), cache), _settings(), clock=clock, now=Now())
+    first.concept_rows(AAPL, LATER)
+    first.close()
+    written = datetime(2026, 11, 25, 11, 30, tzinfo=UTC)
+    for f in (tmp_path / "http").rglob("*"):
+        if f.is_file():
+            os.utime(f, (written.timestamp(), written.timestamp()))
+    # a later process: its memo is empty, the disk cache answers (bodies younger than the TTLs)
+    second = LiveSource(CachedSec(FakeSec(), cache), _settings(cache_ttl_submissions_h=8760,
+                        cache_ttl_companyfacts_h=8760), clock=clock, now=Now())
+    try:
+        _, fetched = second.concept_rows_dated(AAPL, LATER)
+        assert fetched == written
+        assert second.filings_dated(AAPL, forms=None, period_from=None, period_to=None)[1] == written
+    finally:
+        second.close()
+
+
+def test_the_tables_rest_on_the_filing_list_the_router_reads(fresh, clock):
+    """A newer filing list (the router's store check reads it through filings()) is the one the
+    tables are checked against at the next call: the router never sees a filing the live answer lacks."""
+    sec, now = FakeSec(), Now()
+    src = fresh(sec, now)
+    src.concept_rows(AAPL, LATER)
+    clock.t += 1800
+    src.filings(AAPL, forms=None, period_from=None, period_to=None)  # memo hit: no new list
+    clock.t += 1801  # the first list expired; the tables were checked against it
+    _list_new_quarter(sec, NOW - timedelta(days=30))
+    assert src.filings(AAPL, forms=None, period_from=None, period_to=None)[0].accession == NEW_Q
+    n = sec.urls().count(AAPL_FACTS)
+    src.concept_rows(AAPL, LATER)
+    assert sec.urls().count(AAPL_FACTS) == n + 1  # the router's list showed NEW_Q: rebuilt
+
+
+def test_a_recheck_through_a_kept_list_expires_with_that_list(fresh, clock):
+    sec, now = FakeSec(), Now()
+    src = fresh(sec, now)
+    src.concept_rows(AAPL, LATER)  # tables and list read at t0
+    clock.t += 3601
+    src.filings(AAPL, forms=None, period_from=None, period_to=None)  # list read again at t1
+    clock.t += 1800
+    src.concept_rows(AAPL, LATER)  # checked against the t1 list (kept): no request
+    clock.t += 1801  # the t1 list expired
+    _list_new_quarter(sec, NOW - timedelta(days=30))
+    n = sec.urls().count(AAPL_FACTS)
+    src.concept_rows(AAPL, LATER)
+    assert sec.urls().count(AAPL_FACTS) == n + 1
+
+
+class _FailingSec(FakeSec):
+    """A FakeSec whose ``fail`` (a URL substring -> exception) answers instead of the body."""
+
+    def __init__(self):
+        super().__init__()
+        self.fail: dict[str, Exception] = {}
+
+    def get_bytes(self, url, *, max_age_s=None):
+        for part, exc in self.fail.items():
+            if part in url:
+                with self._lock:
+                    self.calls.append((url, max_age_s))
+                raise exc
+        return super().get_bytes(url, max_age_s=max_age_s)
+
+
+def test_an_sec_failure_on_the_recheck_keeps_the_tables_until_the_failure_ttl(fresh, clock):
+    sec, now = _FailingSec(), Now()
+    src = fresh(sec, now)
+    src.concept_rows(AAPL, LATER)
+    clock.t += 3601
+    sec.fail["/submissions/"] = SecUnavailable("down")
+    rows, fetched = src.concept_rows_dated(AAPL, LATER)  # served from the tables, dated
+    assert rows[0] and fetched == NOW
+    n = len(sec.calls)
+    src.concept_rows(AAPL, LATER)
+    assert len(sec.calls) == n  # not asked again before MOF_SEC_FAILURE_TTL_S
+    clock.t += 61
+    del sec.fail["/submissions/"]
+    _list_new_quarter(sec, NOW - timedelta(days=30))
+    src.concept_rows(AAPL, LATER)
+    assert sec.urls().count(AAPL_FACTS) == 2  # rechecked after the failure TTL: rebuilt
+
+
+def test_a_new_8k_alone_does_not_refetch_companyfacts(fresh, clock):
+    sec, now = FakeSec(), Now()
+    src = fresh(sec, now)
+    src.concept_rows(AAPL, LATER)
+    stamp = (NOW - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    filings = [("0000320193-26-000088", stamp, "8-K", "2026-11-25", ""), *AAPL_FILINGS]
+    sec.routes[AAPL_SUB] = json.dumps(
+        submissions_main(AAPL, name="Apple Inc.", tickers=("AAPL",), former=AAPL_FORMER, filings=filings)
+    ).encode()
+    clock.t += 3601
+    src.concept_rows(AAPL, LATER)
+    assert sec.urls().count(AAPL_FACTS) == 1
+
+
+def _cached(tmp_path):
+    from myopenfund_mcp.live.cache import DiskCache
+    from myopenfund_mcp.live.sec import CachedSec
+
+    cache = DiskCache(tmp_path, max_bytes=10**8)
+    return cache, FakeSec(), (lambda fake: CachedSec(fake, cache))
+
+
+def _age(cache, url: str, written: datetime) -> None:
+    from myopenfund_mcp.live.cache import cache_key
+
+    key = cache_key(url)
+    path = cache.root / "http" / key[:2] / key
+    os.utime(path, (written.timestamp(), written.timestamp()))
+
+
+def test_a_first_build_refetches_companyfacts_older_than_a_listed_filing(tmp_path, clock):
+    """Restart, eviction or warm: the companyfacts on disk predates a filing the fresh list shows."""
+    cache, sec, cached = _cached(tmp_path)
+    real_now = datetime.now(UTC)
+    first = LiveSource(cached(sec), _settings(), clock=clock, now=lambda: real_now)
+    first.concept_rows(AAPL, LATER)
+    first.close()
+    _age(cache, AAPL_FACTS, real_now - timedelta(hours=2))  # companyfacts read 2 h ago
+    _list_new_quarter(sec, real_now - timedelta(hours=1))  # a 10-Q since; the list is read again
+    _age(cache, AAPL_SUB, real_now - timedelta(hours=3))  # expired on disk: SEC answers
+    second = LiveSource(cached(sec), _settings(), clock=clock, now=lambda: real_now)
+    try:
+        n = len(sec.calls)
+        _, fetched = second.concept_rows_dated(AAPL, LATER)
+        assert [m for u, m in sec.calls[n:] if u == AAPL_FACTS] == [0]  # disk hit, then from SEC
+        assert fetched >= real_now - timedelta(seconds=5)  # the refetched companyfacts dates them
+    finally:
+        second.close()
+
+
+def test_a_filing_list_from_the_disk_cache_expires_with_its_age(tmp_path, clock):
+    cache, sec, cached = _cached(tmp_path)
+    real_now = datetime.now(UTC)
+    src = LiveSource(cached(sec), _settings(), clock=clock, now=lambda: real_now)
+    try:
+        src.filings(AAPL, forms=None, period_from=None, period_to=None)
+        _age(cache, AAPL_SUB, real_now - timedelta(minutes=50))
+        src2 = LiveSource(cached(sec), _settings(), clock=clock, now=lambda: real_now)
+        src2.filings(AAPL, forms=None, period_from=None, period_to=None)  # a 50-minute-old disk hit
+        stamp = src2._archives[AAPL][0]  # the memo's stamp: set back by the body's age
+        clock.t += 599
+        assert src2._fresh(stamp, 3600)
+        clock.t += 2  # 60 min since SEC sent it, 10 since it was read
+        assert not src2._fresh(stamp, 3600)
+        src2.close()
+    finally:
+        src.close()

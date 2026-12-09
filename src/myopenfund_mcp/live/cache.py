@@ -88,6 +88,12 @@ class DiskCache:
     def get(self, key: str, max_age_s: float | None) -> bytes | None:
         """The cached body, or None (absent, stale, or corrupt: a corrupt entry is removed).
         A negative age (mtime in the future) is stale; ``max_age_s=None`` never expires."""
+        hit = self.get_dated(key, max_age_s)
+        return None if hit is None else hit[0]
+
+    def get_dated(self, key: str, max_age_s: float | None) -> tuple[bytes, float] | None:
+        """``(body, mtime)`` of a hit, as :meth:`get` finds it: the mtime is when the body was written
+        (fetched from SEC), in epoch seconds."""
         _check_key(key)
         path = self._path(key)
         try:
@@ -113,7 +119,8 @@ class DiskCache:
         body = None if blob is None else _decode(blob)
         if body is None:
             self._drop(path)
-        return body
+            return None
+        return body, st.st_mtime
 
     def put(self, key: str, data: bytes) -> None:
         _check_key(key)

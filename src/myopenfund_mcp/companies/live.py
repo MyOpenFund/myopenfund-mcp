@@ -12,7 +12,13 @@ after), or every row with ``vintages``.
 Fetching: one issuer's tables are built in a worker thread (at most
 ``MOF_COMPANIES_MAX_CONCURRENCY`` at once, one build per CIK: concurrent callers wait on the same
 one) and kept in memory for ``MOF_CACHE_TTL_COMPANYFACTS_H`` (at most ``MOF_SEC_MEMO_COMPANIES``
-issuers, the oldest built dropped first). A caller waits up to ``MOF_SEC_CALL_BUDGET_S``, then
+issuers, the oldest built dropped first), checked against SEC's filing list each time that list
+expires (``MOF_CACHE_TTL_SUBMISSIONS_H``, counted from when SEC sent it) or a newer one was read: a
+10-K/10-Q/20-F/40-F the tables lack, or the newest one's facts still missing within the companyfacts
+TTL, rebuilds them with companyfacts from SEC; a build whose companyfacts (from the disk cache)
+predates a listed filing is redone the same way. When SEC cannot give the list, the tables keep
+answering and the list is asked again after ``MOF_SEC_FAILURE_TTL_S``. Every live answer carries
+``sec_fetched_at``: the oldest fetch of the companyfacts and submissions behind it. A caller waits up to ``MOF_SEC_CALL_BUDGET_S``, then
 gets :class:`Warming` with the requests done and expected while the build goes on; a later call
 gets the finished tables.
 
@@ -149,11 +155,15 @@ class _Counting:
     the build (the submissions, read first to size the work: ``issuer_tables`` asks for them
     again) and dropped with it."""
 
-    def __init__(self, sec, closed: threading.Event):
+    def __init__(self, sec, closed: threading.Event, now: Callable[[], datetime]):
         self._sec = sec
         self._closed = closed
+        self._now = now
         self._lock = threading.Lock()
         self.kept: dict[str, bytes] = {}
+        #: when each changing file (companyfacts, submissions: ``max_age_s`` set) came from SEC: the
+        #: disk cache's write time on a hit (``get_bytes_dated``), else the time of the request
+        self.fetched: dict[str, datetime] = {}
         self.recording = True
         self.done = 0
         self.total = FIRST_REQUESTS
@@ -172,7 +182,11 @@ class _Counting:
         with self._lock:
             self.requested.append(url)
         try:
-            body = self._sec.get_bytes(url, max_age_s=max_age_s)
+            dated = getattr(self._sec, "get_bytes_dated", None)
+            if dated is not None:
+                body, at = dated(url, max_age_s=max_age_s)
+            else:
+                body, at = self._sec.get_bytes(url, max_age_s=max_age_s), self._now()
         except SecNotFound:
             with self._lock:
                 self.missing = url
@@ -182,10 +196,17 @@ class _Counting:
                 self.done += 1
         if self._closed.is_set():
             raise LiveClosed
-        if self.recording:
-            with self._lock:
+        with self._lock:
+            if max_age_s is not None:
+                self.fetched[url] = min(at, self.fetched.get(url, at))
+            if self.recording:
                 self.kept[url] = body
         return body
+
+    def oldest(self) -> datetime | None:
+        """The oldest fetch time of the changing files read so far (None: none read)."""
+        with self._lock:
+            return min(self.fetched.values(), default=None)
 
 
 @dataclass
@@ -199,12 +220,18 @@ class _Job:
 class _Entry:
     """One issuer, replaced (never changed) by each round of its build."""
 
-    at: float
+    at: float  # when built (monotonic): the tables are kept MOF_CACHE_TTL_COMPANYFACTS_H from it
     tables: object | None = None  # company_corpus.live.IssuerTables, positions of no filing
     archive: object | None = None  # the submissions the tables were built from
     statements: object | None = None  # filing_statements rows fetched so far (pa.Table)
     fetched: frozenset = frozenset()  # accessions whose positions were asked for, found or not
     no_facts: bool = False
+    #: when the filing list the tables were last checked against was read (monotonic): the tables
+    #: are checked again when that list expires (MOF_CACHE_TTL_SUBMISSIONS_H), at the latest when
+    #: the router's store check reads a newer one
+    checked: float = 0.0
+    #: when the companyfacts and submissions the tables come from were fetched from SEC (the oldest)
+    sec_fetched_at: datetime | None = None
 
 
 @contextmanager
@@ -263,8 +290,9 @@ def _known(ref) -> datetime | None:
     return ref.accepted
 
 
-def _issuer_tables(src, cik, counting, now, lo, hi, *, forms):
-    """company-corpus's issuer_tables with this source's settings."""
+def _issuer_tables(src, cik, counting, now, lo, hi, *, forms, facts_max_age_s=None):
+    """company-corpus's issuer_tables with this source's settings (``facts_max_age_s``: the
+    companyfacts TTL unless given)."""
     from company_corpus.live.issuer import issuer_tables
 
     return issuer_tables(
@@ -274,7 +302,7 @@ def _issuer_tables(src, cik, counting, now, lo, hi, *, forms):
         now=now,
         positions_from=lo,
         positions_to=hi,
-        facts_max_age_s=src._facts_ttl_s,
+        facts_max_age_s=src._facts_ttl_s if facts_max_age_s is None else facts_max_age_s,
         submissions_max_age_s=src._submissions_ttl_s,
         positions_forms=forms,
     )
@@ -344,7 +372,8 @@ class LiveSource:
         # memo, bounded like the tables (MOF_SEC_MEMO_COMPANIES, oldest read dropped) and kept
         # MOF_CACHE_TTL_SUBMISSIONS_H. A CIK dropped from it loses its former names in entities()
         # until its submissions are read again (resolution by ticker or current name still works).
-        self._archives: OrderedDict[str, tuple[float, object]] = OrderedDict()
+        # Values: (read at, monotonic; the archive; when its files were fetched from SEC).
+        self._archives: OrderedDict[str, tuple[float, object, datetime | None]] = OrderedDict()
         self._tickers: tuple[float, list[dict]] | None = None
         self._closed = threading.Event()
 
@@ -374,9 +403,15 @@ class LiveSource:
         while len(memo) > self._settings.sec_memo_companies:
             memo.popitem(last=False)
 
-    def _remember_archive(self, cik: str, archive) -> None:
+    def _remember_archive(self, cik: str, archive, fetched_at: datetime | None) -> float:
+        """Keep the issuer's submissions; returns their monotonic stamp: the read time, set back by
+        the age of the oldest file (a disk-cache hit), so the list expires
+        ``MOF_CACHE_TTL_SUBMISSIONS_H`` after SEC sent it, not after it was read."""
+        age = 0.0 if fetched_at is None else max(0.0, (self._now() - fetched_at).total_seconds())
         with self._lock:
-            self._keep(self._archives, cik, (self._clock(), archive))
+            at = self._clock() - age
+            self._keep(self._archives, cik, (at, archive, fetched_at))
+            return at
 
     def _period_start(self, period_from: date | None, period_to: date | None) -> date:
         """The first date of the period a call answers for: ``period_from``, or
@@ -451,20 +486,29 @@ class LiveSource:
                     break
         return used, missing
 
-    def _base(self, cik: str, counting: _Counting) -> _Entry:
-        """Companyfacts and submissions -> the issuer's tables without positions."""
+    def _base(self, cik: str, counting: _Counting, *, refetch_facts: bool = False) -> _Entry:
+        """Companyfacts and submissions -> the issuer's tables without positions. ``refetch_facts``:
+        companyfacts from SEC, not from the disk cache (SEC lists a filing the tables lack)."""
         from company_corpus.live.filings import fetch_submissions
         from company_corpus.live.sec import SecNotFound
+        from company_corpus.sources.edgar_xbrl import COMPANYFACTS_URL
 
+        if refetch_facts:  # a copy read earlier in this build is neither reused nor dates the tables
+            facts_url = COMPANYFACTS_URL.format(cik=cik)
+            with counting._lock:
+                counting.kept.pop(facts_url, None)
+                counting.fetched.pop(facts_url, None)
         now = self._now()
         first = None
         try:
             with _data_faults():
                 archive = fetch_submissions(cik, counting, max_age_s=self._submissions_ttl_s, now=now)
-                self._remember_archive(cik, archive)
+                listed_at = self._remember_archive(cik, archive, counting.oldest())
                 counting.total = 1 + counting.done
                 first = len(counting.requested)  # issuer_tables requests companyfacts first
-                tables = _issuer_tables(self, cik, counting, now, None, None, forms=())
+                tables = _issuer_tables(
+                    self, cik, counting, now, None, None, forms=(), facts_max_age_s=0 if refetch_facts else None
+                )
         except SecNotFound:
             # Only the main submissions file (the build's first request: the CIK is unknown to
             # SEC) or the companyfacts file means "no facts".
@@ -474,9 +518,45 @@ class LiveSource:
             self._store(cik, _Entry(self._clock(), no_facts=True))
             raise NoFacts(cik) from None
         counting.recording = False
-        entry = _Entry(self._clock(), tables=tables, archive=archive)
+        entry = _Entry(
+            self._clock(), tables=tables, archive=archive, checked=listed_at, sec_fetched_at=counting.oldest()
+        )
         self._store(cik, entry)
         return entry
+
+    def _behind(self, entry: _Entry, archive) -> bool:
+        """Whether SEC's current filing list (``archive``) shows the tables are behind: it lists a
+        10-K/10-Q/20-F/40-F (amendments included: the forms that file financial facts) they were not
+        built from, or the newest such filing (not an amendment) accepted less than
+        ``MOF_CACHE_TTL_COMPANYFACTS_H`` ago has no fact in them yet (companyfacts lags the filing
+        list). A new 8-K alone does not refetch companyfacts."""
+        from company_corpus.live.filings import list_filings
+
+        with _data_faults():
+            built = {r.accession for r in list_filings(entry.archive, forms=None, period_from=None, period_to=None)}
+            listed = list_filings(archive, forms=self.positions_forms, period_from=None, period_to=None)
+        if any(r.accession not in built for r in listed):
+            return True
+        reports = [r for r in listed if r.form in self.positions_forms and r.accepted is not None]
+        if not reports:
+            return False
+        newest = reports[0]  # newest accepted first
+        if (self._now() - newest.accepted).total_seconds() >= self._facts_ttl_s:
+            return False
+        return newest.accession not in set(entry.tables.fundamentals["filing_ref"].to_pylist())
+
+    def _facts_predate_a_filing(self, cik: str, entry: _Entry, counting: _Counting) -> bool:
+        """After a build: whether its companyfacts (a disk-cache hit) was fetched before a
+        10-K/10-Q/20-F/40-F the filing list shows was accepted, so it may lack that filing's facts."""
+        from company_corpus.live.filings import list_filings
+        from company_corpus.sources.edgar_xbrl import COMPANYFACTS_URL
+
+        facts_at = counting.fetched.get(COMPANYFACTS_URL.format(cik=cik))
+        if facts_at is None or entry.tables is None:
+            return False
+        with _data_faults():
+            listed = list_filings(entry.archive, forms=self.positions_forms, period_from=None, period_to=None)
+        return any(r.accepted is not None and r.accepted > facts_at for r in listed)
 
     def _positions(self, cik: str, entry: _Entry, accessions: set, counting: _Counting) -> _Entry:
         """Fetch the positions of ``accessions`` and add them to the entry: company-corpus's
@@ -534,6 +614,35 @@ class LiveSource:
                 entry = self._entries.get(cik)
             if entry is None or entry.no_facts or not self._fresh(entry.at, self._facts_ttl_s):
                 entry = self._base(cik, counting)
+                if self._facts_predate_a_filing(cik, entry, counting):
+                    entry = self._base(cik, counting, refetch_facts=True)
+            elif self._recheck_due(cik, entry):
+                # the filing list first (kept by the build: _base reads it again from there)
+                try:
+                    listed_at, archive, _ = self._listing(cik, counting)
+                except Exception as exc:
+                    if sec_error_code(exc) is None and not isinstance(exc, LiveDataError):
+                        raise
+                    # SEC could not give the list: the tables still answer (their sec_fetched_at
+                    # says how old they are); the list is asked again after MOF_SEC_FAILURE_TTL_S
+                    log.warning("companies: SEC filing list recheck failed, keeping the tables (%s)",
+                                type(exc).__name__)
+                    listed_at, archive = None, None
+                if listed_at is None:
+                    counting.recording = False
+                    counting.kept.clear()
+                    counting.total = counting.done
+                    retry_at = self._clock() - self._submissions_ttl_s + self._failure_ttl_s
+                    entry = replace(entry, checked=max(entry.checked, retry_at))
+                    self._store(cik, entry)
+                elif archive is None or self._behind(entry, archive):
+                    entry = self._base(cik, counting, refetch_facts=True)
+                else:
+                    counting.recording = False
+                    counting.kept.clear()
+                    counting.total = counting.done
+                    entry = replace(entry, checked=listed_at)
+                    self._store(cik, entry)
             else:
                 counting.recording = False
                 counting.total = counting.done
@@ -559,7 +668,7 @@ class LiveSource:
 
     def _start(self, cik: str, need) -> _Job:
         """Under the lock: a build of ``cik`` for ``need``."""
-        job = _Job(need, _Counting(self._sec, self._closed))
+        job = _Job(need, _Counting(self._sec, self._closed, self._now))
         self._jobs[cik] = job
         # set before the lock is released: the build's own clean-up takes the lock first
         job.future = self._pool.submit(self._build, cik, job)
@@ -572,8 +681,20 @@ class LiveSource:
         failed = self._failures.get(cik)
         return None if failed is None else _own(failed[1])
 
-    def _ready(self, entry: _Entry | None, need) -> bool:
+    def _recheck_due(self, cik: str, entry: _Entry) -> bool:
+        """Whether the tables must be checked against SEC's filing list: the list they were checked
+        against expired, or a newer one was read since (the router's store check: its answer and
+        the tables then rest on the same list)."""
+        if not self._fresh(entry.checked, self._submissions_ttl_s):
+            return True
+        with self._lock:
+            kept = self._archives.get(cik)
+        return kept is not None and kept[0] > entry.checked
+
+    def _ready(self, cik: str, entry: _Entry | None, need) -> bool:
         if entry is None or entry.no_facts or not self._fresh(entry.at, self._facts_ttl_s):
+            return False
+        if self._recheck_due(cik, entry):
             return False
         return need is None or not self._needed(entry, *need)[1]
 
@@ -600,7 +721,7 @@ class LiveSource:
                     entry = self._entries.get(cik)
                 if entry is not None and entry.no_facts and self._fresh(entry.at, self._facts_ttl_s):
                     raise NoFacts(cik)
-                if self._ready(entry, need):
+                if self._ready(cik, entry, need):
                     out[cik] = entry
                     continue
                 with self._lock:
@@ -672,7 +793,7 @@ class LiveSource:
         with self._lock:
             archives = {
                 cik: archive
-                for cik, (at, archive) in self._archives.items()
+                for cik, (at, archive, _) in self._archives.items()
                 if self._fresh(at, self._submissions_ttl_s)
             }
         out = [{**r, "name": None} if r["subject_value"] in archives else dict(r) for r in tickers[1]]
@@ -692,10 +813,28 @@ class LiveSource:
         vintages: bool = False,
         budget_s: float | None = None,
     ) -> list[dict]:
-        """``CompaniesStore.read`` on the live tables of the CIKs named by the ``entity_value``
-        filter (required: a live read is per issuer): rows knowable at ``as_of``, sorted by
-        natural key then ``known_at``; ``limit`` and ``columns`` apply after the sort.
-        ``budget_s``: this call's wait before :class:`Warming` (at most ``MOF_SEC_CALL_BUDGET_S``)."""
+        """:meth:`read_dated`'s rows."""
+        return self.read_dated(
+            dataset, as_of=as_of, filters=filters, columns=columns, limit=limit, vintages=vintages, budget_s=budget_s
+        )[0]
+
+    def read_dated(
+        self,
+        dataset: str,
+        *,
+        as_of: datetime,
+        filters: dict | None,
+        columns: list[str] | None,
+        limit: int | None,
+        vintages: bool = False,
+        budget_s: float | None = None,
+    ) -> tuple[list[dict], datetime | None]:
+        """``(rows, sec_fetched_at)``: ``CompaniesStore.read`` on the live tables of the CIKs named
+        by the ``entity_value`` filter (required: a live read is per issuer): rows knowable at
+        ``as_of``, sorted by natural key then ``known_at``; ``limit`` and ``columns`` apply after the sort.
+        ``budget_s``: this call's wait before :class:`Warming` (at most ``MOF_SEC_CALL_BUDGET_S``).
+        ``sec_fetched_at``: the oldest fetch from SEC of the files the companies' tables come from
+        (None when no company was read)."""
         if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
             raise StoreBadArgument("limit must be a non-negative int")
         if not isinstance(vintages, bool):
@@ -709,14 +848,14 @@ class LiveSource:
                 "a live read needs an entity_value filter (10-digit CIKs): data is fetched per company"
             )
         if "cik" not in checked.get("entity_scheme", ["cik"]):
-            return []
+            return [], None
         ciks = list(dict.fromkeys(v for v in checked["entity_value"] if _is_cik(v)))
         if len(ciks) > self._settings.companies_max_companies:
             raise StoreBadArgument(
                 f"{len(ciks)} companies; at most {self._settings.companies_max_companies} per read"
             )
         if not ciks:
-            return []
+            return [], None
         import pyarrow as pa
 
         built = self._tables(ciks, None, budget_s)
@@ -730,7 +869,7 @@ class LiveSource:
             t = t.slice(0, limit)
         if columns:
             t = t.select(list(columns))
-        return t.to_pylist()
+        return t.to_pylist(), _oldest(built[c].sec_fetched_at for c in ciks)
 
     def concept_rows(
         self,
@@ -741,10 +880,25 @@ class LiveSource:
         period_to: date | None = None,
         budget_s: float | None = None,
     ) -> tuple[list[dict], list[dict]]:
-        """``(selection_rows, vintages)`` as ``CompaniesStore.concept_rows`` gives them, from the
-        live tables. The period (facts dated in it) decides which filings' statement positions are
+        """``(selection_rows, vintages)`` as ``CompaniesStore.concept_rows`` gives them: see
+        :meth:`concept_rows_dated`."""
+        return self.concept_rows_dated(
+            cik, as_of, period_from=period_from, period_to=period_to, budget_s=budget_s
+        )[0]
+
+    def concept_rows_dated(
+        self,
+        cik: str,
+        as_of: datetime,
+        *,
+        period_from: date | None = None,
+        period_to: date | None = None,
+        budget_s: float | None = None,
+    ) -> tuple[tuple[list[dict], list[dict]], datetime | None]:
+        """``((selection_rows, vintages), sec_fetched_at)``: the rows as
+        ``CompaniesStore.concept_rows`` gives them, from the live tables. The period (facts dated in it) decides which filings' statement positions are
         fetched and read: those filings and their borrow donors only, whatever was fetched before.
-        ``budget_s`` as in :meth:`read`."""
+        ``budget_s`` and ``sec_fetched_at`` as in :meth:`read_dated`."""
         from company_corpus.concepts.selection import run_selection
 
         if not _is_cik(cik):
@@ -757,7 +911,7 @@ class LiveSource:
             entry.tables.fundamentals, self._contracts["fundamentals"], as_of, {}, vintages=True
         )
         if facts.num_rows == 0:
-            return [], []
+            return ([], []), entry.sec_fetched_at
         statements = entry.statements if entry.statements is not None else entry.tables.filing_statements
         positions = self._asof(
             statements, self._statements, as_of, {"filing_ref": sorted(used)}, vintages=False
@@ -766,7 +920,7 @@ class LiveSource:
             selected = run_selection(facts, positions)
         except Exception as exc:  # the SEC data, never the caller's arguments
             raise LiveDataError(f"concept selection failed ({type(exc).__name__})") from exc
-        return selected, facts.to_pylist()
+        return (selected, facts.to_pylist()), entry.sec_fetched_at
 
     def summaries(self, cik: str, name: str, rows: list[dict], vintages: list[dict] | None) -> list:
         """company-corpus period summaries, as ``CompaniesStore.summaries`` computes them (sector
@@ -791,9 +945,11 @@ class LiveSource:
         return [dict(m) for m in _metric_catalog()]
 
     # --- filings (submissions only, no tables) ---------------------------------------------------
-    def _archive(self, cik: str):
-        """The issuer's submissions (kept ``MOF_CACHE_TTL_SUBMISSIONS_H``); None when SEC does not
-        know the CIK (404 on the main file)."""
+    def _listing(self, cik: str, counting: _Counting | None = None):
+        """``(read_at, archive, fetched_at)``: the issuer's submissions (kept
+        ``MOF_CACHE_TTL_SUBMISSIONS_H``), when they were read (monotonic) and when their files were
+        fetched from SEC; ``(now, None, None)`` when SEC does not know the CIK (404 on the main
+        file). ``counting``: a build's, so its progress counts the request."""
         from company_corpus.live.filings import fetch_submissions
         from company_corpus.live.sec import SecNotFound
 
@@ -803,17 +959,17 @@ class LiveSource:
         with self._lock:
             kept = self._archives.get(cik)
         if kept is not None and self._fresh(kept[0], self._submissions_ttl_s):
-            return kept[1]
-        counting = _Counting(self._sec, self._closed)
+            return kept
+        counting = counting or _Counting(self._sec, self._closed, self._now)
         try:
             with _data_faults():
                 archive = fetch_submissions(cik, counting, max_age_s=self._submissions_ttl_s, now=self._now())
         except SecNotFound:
             if counting.missing == counting.requested[0]:  # the main file: a CIK unknown to SEC
-                return None
+                return self._clock(), None, None
             raise LiveDataError("an SEC submissions page is missing (404)") from None
-        self._remember_archive(cik, archive)
-        return archive
+        fetched_at = counting.oldest()
+        return self._remember_archive(cik, archive, fetched_at), archive, fetched_at
 
     def filings(
         self,
@@ -824,19 +980,36 @@ class LiveSource:
         period_to: date | None,
     ) -> list:
         """The issuer's filings (``FilingRef``), newest accepted first; ``[]`` for an unknown CIK."""
+        return self.filings_dated(cik, forms=forms, period_from=period_from, period_to=period_to)[0]
+
+    def filings_dated(
+        self,
+        cik: str,
+        *,
+        forms: Collection[str] | None,
+        period_from: date | None,
+        period_to: date | None,
+    ) -> tuple[list, datetime | None]:
+        """``(filings, sec_fetched_at)``: :meth:`filings` and when the submissions they come from
+        were fetched from SEC (None for an unknown CIK)."""
         from company_corpus.live.filings import list_filings
 
-        archive = self._archive(cik)
+        _, archive, fetched_at = self._listing(cik)
         if archive is None:
-            return []
+            return [], None
         with _data_faults():
-            return list_filings(archive, forms=forms, period_from=period_from, period_to=period_to)
+            return list_filings(archive, forms=forms, period_from=period_from, period_to=period_to), fetched_at
 
     def latest_filing(self, cik: str, *, forms: Collection[str] | None = None):
         """The newest filing (``FilingRef``) of ``forms`` (None = any form; a ``/A`` form matches its
         base form), or None."""
         found = self.filings(cik, forms=forms, period_from=None, period_to=None)
         return found[0] if found else None
+
+
+def _oldest(times) -> datetime | None:
+    """The earliest of ``times`` that are known (None when none is)."""
+    return min((t for t in times if t is not None), default=None)
 
 
 def _apply(table, filters: dict):

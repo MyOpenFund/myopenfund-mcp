@@ -519,6 +519,25 @@ async def test_mixed_call_tags_rows_per_company():
     assert live.calls.count("concept_rows") == 1  # Microsoft only: Apple came from the store
 
 
+async def test_live_rows_say_when_sec_was_read_and_as_of_is_still_the_call_instant():
+    """Review I3: a sec_live row carries `sec_fetched_at` (when the SEC files behind it were
+    fetched); a store row does not; `as_of` stays the instant the rows are filtered at."""
+    from source_fakes import APPLE, FETCHED, MSFT, FakeLive, FakeStore
+
+    store, live = FakeStore(), FakeLive(refs=_msft_refs())
+    as_of = "2026-12-09T12:00:00Z"
+    facts = await _routed_call(store, live, "companies_facts", {"companies": [APPLE, MSFT], "as_of": as_of})
+    fund = await _routed_call(store, live, "companies_fundamentals", {"companies": [APPLE, MSFT], "as_of": as_of})
+    for res in (facts, fund):
+        assert res["as_of"] == "2026-12-09T12:00:00+00:00"
+        by_cik = {r["cik"]: r for r in res["rows"]}
+        assert "sec_fetched_at" not in by_cik[APPLE]
+        assert by_cik[MSFT]["sec_fetched_at"] == FETCHED.isoformat()
+    filings = await _routed_call(store, live, "companies_filings", {"companies": [MSFT]})
+    assert {r["sec_fetched_at"] for r in filings["rows"]} == {FETCHED.isoformat()}
+    assert "sec_fetched_at" not in filings  # per row, not per result
+
+
 async def test_sec_mode_rows_carry_no_reason_and_the_store_is_not_read():
     from source_fakes import APPLE, FakeLive, FakeStore
 
@@ -954,7 +973,7 @@ async def test_filings_microsoft_10k_from_2022_with_amendment_in_utc():
     first = res["rows"][0]
     assert first["accepted_utc"] == "2024-08-15T13:00:00+00:00"
     assert set(first) == {"cik", "name", "form", "accession", "report_date", "filed", "accepted_utc", "url",
-                          "doc_id", "source", "reason", "accepted_is_fallback"}
+                          "doc_id", "source", "reason", "accepted_is_fallback", "sec_fetched_at"}
     assert (first["cik"], first["name"], first["report_date"], first["filed"]) == (
         MSFT, "MICROSOFT CORP", "2024-06-30", "2024-08-15")
     assert (first["source"], first["reason"]) == ("sec_live", "not_in_store")

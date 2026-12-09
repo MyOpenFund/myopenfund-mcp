@@ -87,8 +87,12 @@ def _newest_first(day: dt.date) -> int:
 
 
 def _origin(route: Route) -> dict:
-    """The row fields saying where a company's rows come from."""
-    return {"source": route.source, **({"reason": route.reason} if route.reason else {})}
+    """The row fields saying where a company's rows come from, and, for a live answer, when the SEC
+    files behind them were fetched (``sec_fetched_at``)."""
+    out = {"source": route.source, **({"reason": route.reason} if route.reason else {})}
+    if route.source == LIVE and route.sec_fetched_at is not None:
+        out["sec_fetched_at"] = route.sec_fetched_at
+    return out
 
 
 def _with_note(row: dict) -> dict:
@@ -309,8 +313,8 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         With only a name, call companies_resolve first. Raw: `frequency` filters the filed column
         as is (no balance-sheet values added to a period). Rows: newest period first per company;
         `valid_date` is the period end; datetimes are UTC; `source` says where a company's rows
-        come from (store or sec_live), `reason` why SEC answered when the store could have.
-        Ready to copy: `display` = the value scaled with its unit (e.g. '$198.3bn'), `filing_url` =
+        come from (store or sec_live), `reason` why SEC answered when the store could have,
+        `sec_fetched_at` (sec_live) when SEC's data was fetched. Ready to copy: `display` = the value scaled with its unit (e.g. '$198.3bn'), `filing_url` =
         the EDGAR folder of `filing_ref`. `[warming]` = still fetching from SEC: call again."""
         page, offset = check(companies, period_from, period_to, limit, cursor)
         when = parse_as_of(as_of)
@@ -387,8 +391,8 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         if you only have a name. Banks and insurers: the sector is unknown to the store, so judge
         debt and margin ratios accordingly. Rows: newest period first per company, concepts before
         metrics; datetimes are UTC; `source` says where a company's rows come from (store or
-        sec_live), `reason` why SEC answered when the store could have. `[warming]` = still fetching
-        from SEC: call again. Derived quarters: rows with `derived` set are standalone quarters
+        sec_live), `reason` why SEC answered when the store could have, `sec_fetched_at` (sec_live)
+        when SEC's data was fetched. `[warming]` = still fetching from SEC: call again. Derived quarters: rows with `derived` set are standalone quarters
         computed from filed year-to-date values (Q2 = 6M - Q1, Q3 = 9M - 6M, Q4 = FY - 9M); filed
         rows have it null. `derived` on a concept row = that formula (location 'derived',
         original_tag 'derived:<tag>'); on a metric row = 'derived input' when the metric, TTM
@@ -527,7 +531,7 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         first across the companies; `report_date` is the period the filing reports on, `filed` the
         filing date; `url` is the filing's EDGAR folder and `doc_id` its document id; datetimes are UTC;
         `source` says where a company's rows come from (store or sec_live), `reason` why SEC answered
-        when the store could have. When only the store can answer (MOF_COMPANIES_SOURCE=store, or no SEC
+        when the store could have, `sec_fetched_at` (sec_live) when SEC's list was fetched. When only the store can answer (MOF_COMPANIES_SOURCE=store, or no SEC
         contact), the result adds `covered_forms` (the report forms the store holds), `all_forms_covered`
         (false when `forms` is omitted or names others) and `forms_not_covered` (the requested forms the
         store cannot answer). `[warming]` = still fetching from SEC: call again."""

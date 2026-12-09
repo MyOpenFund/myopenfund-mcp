@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 
 from company_corpus.live.sec import SecClient, SecGet
 
@@ -25,16 +26,22 @@ class CachedSec:
         return self._cache
 
     def get_bytes(self, url: str, *, max_age_s: float | None = None) -> bytes:
+        return self.get_bytes_dated(url, max_age_s=max_age_s)[0]
+
+    def get_bytes_dated(self, url: str, *, max_age_s: float | None = None) -> tuple[bytes, datetime]:
+        """``(body, fetched_at)``: when the body came from SEC (UTC), the cache entry's write time
+        on a hit."""
         key = cache_key(url)
-        hit = self._cache.get(key, max_age_s)
+        hit = self._cache.get_dated(key, max_age_s)
         if hit is not None:
-            return hit
+            return hit[0], datetime.fromtimestamp(hit[1], UTC)
         body = self._client.get_bytes(url, max_age_s=max_age_s)
+        fetched_at = datetime.now(UTC)
         try:
             self._cache.put(key, body)
         except OSError as exc:  # a full or read-only disk must not fail a fetch that succeeded
             log.warning("cache write failed: %s", type(exc).__name__)
-        return body
+        return body, fetched_at
 
 
 def build_sec(settings: Settings) -> CachedSec | None:
