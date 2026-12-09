@@ -110,7 +110,7 @@ argument, never logged and never shown. What you may do with the prices is the p
 - **Everything is cached** under `MOF_CACHE_DIR` (default: `~/.cache/myopenfund-mcp` on Linux,
   `~/Library/Caches/myopenfund-mcp` on macOS, `%LOCALAPPDATA%\myopenfund-mcp` on Windows): HTTP answers,
   the local filings index and the model. Filing lists are reused for 1 hour (`MOF_CACHE_TTL_SUBMISSIONS_H`),
-  company facts for 24 hours (`MOF_CACHE_TTL_COMPANYFACTS_H`) unless the filing list shows a new filing,
+  company facts for 24 hours (`MOF_CACHE_TTL_COMPANYFACTS_H`) unless the filing list shows a newer 10-K, 10-Q, 20-F or 40-F,
   which fetches them again; the HTTP part is capped at
   `MOF_CACHE_MAX_GB` (20 GB), the model and the index are never evicted. Delete the folder to start over.
 - **One server per cache folder.** The filings index is locked by the process that opened it: a second
@@ -1206,8 +1206,8 @@ questions are answered from the cache. Needs `MOF_SEC_CONTACT` and the `[compani
 (`[warm] 12/20 documents ready (3 indexing)`). Exit codes: `0` all ready, `1` a step or document failed
 (listed), `2` bad arguments or no `MOF_SEC_CONTACT`, `130` interrupted (Ctrl-C: the indexer closes within
 `MOF_INDEX_CLOSE_TIMEOUT_S`). Run it again to resume: documents already `ready` are not fetched again;
-facts are requested again once the companyfacts/submissions cache entries pass their TTL
-(`MOF_CACHE_TTL_COMPANYFACTS_H`, `MOF_CACHE_TTL_SUBMISSIONS_H`). It refuses `MOF_CACHE=off` and
+facts are requested again once the companyfacts cache entries pass `MOF_CACHE_TTL_COMPANYFACTS_H` (24 h)
+or SEC lists a newer 10-K, 10-Q, 20-F or 40-F, and filing lists after `MOF_CACHE_TTL_SUBMISSIONS_H` (1 h). It refuses `MOF_CACHE=off` and
 `MOF_COMPANIES_SOURCE=store` (exit 2). It always reads SEC, never a company store: with
 `MOF_COMPANIES_SOURCE=auto` the warmed facts serve as the fallback when the store is stale. With no progress
 for `MOF_WARM_STALL_S` it lists the stuck documents and exits 1. If the filings index is open in another process
@@ -1276,7 +1276,7 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_CACHE_EVICT_TO` | `0.9` | Fraction of `MOF_CACHE_MAX_GB` the cache is shrunk to when it is over the limit (above 0, at most 1). |
 | `MOF_CACHE_TMP_GRACE_S` | `3600` | Seconds a temporary file of an interrupted write is kept before eviction removes it (60-86400). |
 | `MOF_CACHE_TTL_SUBMISSIONS_H` | `1` | Hours a cached filing list is reused (1-8760); live company tables are checked against SEC's filing list as often, and the `auto` store check reads it. The default was 24 in 0.4.x. |
-| `MOF_CACHE_TTL_COMPANYFACTS_H` | `24` | Hours a cached company-facts file is reused (1-8760) while SEC's filing list shows no new report filing; a new one (or a recent 10-K/10-Q/20-F/40-F whose facts are not in it yet) fetches it again from SEC. |
+| `MOF_CACHE_TTL_COMPANYFACTS_H` | `24` | Hours a cached company-facts file is reused (1-8760) while SEC's filing list shows no new 10-K, 10-Q, 20-F or 40-F; a new one (or a recent one whose facts are not in it yet) fetches it again from SEC. |
 | `MOF_FILINGS_MAX_DOCS` | `40` | Filings downloaded and indexed by one call (1-1000). |
 | `MOF_FILINGS_SEARCH_DEFAULT_LIMIT` | `8` | Passages `companies_search_filings` returns when the caller gives no `limit`; at most `MOF_FILINGS_SEARCH_MAX_LIMIT`. |
 | `MOF_FILINGS_SEARCH_MAX_LIMIT` | `20` | Largest `limit` a caller may ask `companies_search_filings` for (1-1000); a larger one is refused with `[limit_exceeded]`. |

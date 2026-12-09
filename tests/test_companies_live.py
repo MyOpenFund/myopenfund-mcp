@@ -1167,3 +1167,106 @@ def test_a_recheck_through_a_kept_list_expires_with_that_list(fresh, clock):
     n = sec.urls().count(AAPL_FACTS)
     src.concept_rows(AAPL, LATER)
     assert sec.urls().count(AAPL_FACTS) == n + 1
+
+
+class _FailingSec(FakeSec):
+    """A FakeSec whose ``fail`` (a URL substring -> exception) answers instead of the body."""
+
+    def __init__(self):
+        super().__init__()
+        self.fail: dict[str, Exception] = {}
+
+    def get_bytes(self, url, *, max_age_s=None):
+        for part, exc in self.fail.items():
+            if part in url:
+                with self._lock:
+                    self.calls.append((url, max_age_s))
+                raise exc
+        return super().get_bytes(url, max_age_s=max_age_s)
+
+
+def test_an_sec_failure_on_the_recheck_keeps_the_tables_until_the_failure_ttl(fresh, clock):
+    sec, now = _FailingSec(), Now()
+    src = fresh(sec, now)
+    src.concept_rows(AAPL, LATER)
+    clock.t += 3601
+    sec.fail["/submissions/"] = SecUnavailable("down")
+    rows, fetched = src.concept_rows_dated(AAPL, LATER)  # served from the tables, dated
+    assert rows[0] and fetched == NOW
+    n = len(sec.calls)
+    src.concept_rows(AAPL, LATER)
+    assert len(sec.calls) == n  # not asked again before MOF_SEC_FAILURE_TTL_S
+    clock.t += 61
+    del sec.fail["/submissions/"]
+    _list_new_quarter(sec, NOW - timedelta(days=30))
+    src.concept_rows(AAPL, LATER)
+    assert sec.urls().count(AAPL_FACTS) == 2  # rechecked after the failure TTL: rebuilt
+
+
+def test_a_new_8k_alone_does_not_refetch_companyfacts(fresh, clock):
+    sec, now = FakeSec(), Now()
+    src = fresh(sec, now)
+    src.concept_rows(AAPL, LATER)
+    stamp = (NOW - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    filings = [("0000320193-26-000088", stamp, "8-K", "2026-11-25", ""), *AAPL_FILINGS]
+    sec.routes[AAPL_SUB] = json.dumps(
+        submissions_main(AAPL, name="Apple Inc.", tickers=("AAPL",), former=AAPL_FORMER, filings=filings)
+    ).encode()
+    clock.t += 3601
+    src.concept_rows(AAPL, LATER)
+    assert sec.urls().count(AAPL_FACTS) == 1
+
+
+def _cached(tmp_path):
+    from myopenfund_mcp.live.cache import DiskCache
+    from myopenfund_mcp.live.sec import CachedSec
+
+    cache = DiskCache(tmp_path, max_bytes=10**8)
+    return cache, FakeSec(), (lambda fake: CachedSec(fake, cache))
+
+
+def _age(cache, url: str, written: datetime) -> None:
+    from myopenfund_mcp.live.cache import cache_key
+
+    key = cache_key(url)
+    path = cache.root / "http" / key[:2] / key
+    os.utime(path, (written.timestamp(), written.timestamp()))
+
+
+def test_a_first_build_refetches_companyfacts_older_than_a_listed_filing(tmp_path, clock):
+    """Restart, eviction or warm: the companyfacts on disk predates a filing the fresh list shows."""
+    cache, sec, cached = _cached(tmp_path)
+    real_now = datetime.now(UTC)
+    first = LiveSource(cached(sec), _settings(), clock=clock, now=lambda: real_now)
+    first.concept_rows(AAPL, LATER)
+    first.close()
+    _age(cache, AAPL_FACTS, real_now - timedelta(hours=2))  # companyfacts read 2 h ago
+    _list_new_quarter(sec, real_now - timedelta(hours=1))  # a 10-Q since; the list is read again
+    _age(cache, AAPL_SUB, real_now - timedelta(hours=3))  # expired on disk: SEC answers
+    second = LiveSource(cached(sec), _settings(), clock=clock, now=lambda: real_now)
+    try:
+        n = len(sec.calls)
+        _, fetched = second.concept_rows_dated(AAPL, LATER)
+        assert [m for u, m in sec.calls[n:] if u == AAPL_FACTS] == [0]  # disk hit, then from SEC
+        assert fetched >= real_now - timedelta(seconds=5)  # the refetched companyfacts dates them
+    finally:
+        second.close()
+
+
+def test_a_filing_list_from_the_disk_cache_expires_with_its_age(tmp_path, clock):
+    cache, sec, cached = _cached(tmp_path)
+    real_now = datetime.now(UTC)
+    src = LiveSource(cached(sec), _settings(), clock=clock, now=lambda: real_now)
+    try:
+        src.filings(AAPL, forms=None, period_from=None, period_to=None)
+        _age(cache, AAPL_SUB, real_now - timedelta(minutes=50))
+        src2 = LiveSource(cached(sec), _settings(), clock=clock, now=lambda: real_now)
+        src2.filings(AAPL, forms=None, period_from=None, period_to=None)  # a 50-minute-old disk hit
+        stamp = src2._archives[AAPL][0]  # the memo's stamp: set back by the body's age
+        clock.t += 599
+        assert src2._fresh(stamp, 3600)
+        clock.t += 2  # 60 min since SEC sent it, 10 since it was read
+        assert not src2._fresh(stamp, 3600)
+        src2.close()
+    finally:
+        src.close()
