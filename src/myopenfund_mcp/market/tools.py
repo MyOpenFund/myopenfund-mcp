@@ -36,7 +36,8 @@ corrections and corporate actions known by that instant), while market-data read
 without MOF_MARKET_PRECEDENCE, the source order as they stand now. A live source serves what it knows today
 (its corrections and corporate actions included): a live fetch is never given a past ``as_of`` (it would only
 drop the in-memory rows), and its inputs are marked ``as_known: now``. With an explicit ``as_of``, a session
-after its date was not known then: ``end`` after it is refused, in every mode. The result echoes the instant
+after its date was not known then: ``end`` after it is refused, in every mode; a live fetch also refuses an
+``end`` on that date (a live row does not say when its close became known). The result echoes the instant
 used (``as_of``), says per input how its rows are known (``as_known``: the as_of instant, or ``now``), and adds
 a ``note`` when an explicit ``as_of`` meets what is read as of now.
 
@@ -511,6 +512,10 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
                 raise tool_error(MARKET_UNKNOWN_INSTRUMENT,
                                  f"{_listed(ciks)}: a CIK names an instrument through the store's identifiers "
                                  "only; live sources take tickers")
+            if as_of is not None and last >= when.date():  # its close may come after the as_of instant
+                raise tool_error(INVALID_ARGUMENT, f"{_listed(live_labels)} would be fetched live, which cannot "
+                                                   f"tell whether the session of {last.isoformat()} was known at "
+                                                   "as_of: end before as_of's date")
             only_store = _store_only(live_labels)
             if only_store:
                 raise tool_error(MARKET_UNKNOWN_INSTRUMENT,

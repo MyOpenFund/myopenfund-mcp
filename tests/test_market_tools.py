@@ -798,13 +798,17 @@ async def test_as_of_without_offset_is_utc_and_a_bad_one_is_refused(late_store):
 
 async def test_sessions_after_as_of_are_refused_never_cut(late_store):
     """A session after as_of was not known then: end after as_of's date is refused, in every mode (a live
-    fetch could not hide it). end on as_of's date is accepted."""
+    fetch could not hide it). end on as_of's date is accepted from the store (each row's known_at decides)."""
     requests: list = []
     async with _client(store=late_store, requests=requests) as c:
         for mode in ("auto", "store", "live"):
             with pytest.raises(ToolError, match=r"^\[invalid_argument\].*end .*after as_of"):
                 await _call(c, instruments=["AAA"], mode=mode, as_of="2025-06-05T23:00:00Z")
         same_day = await _call(c, instruments=["AAA"], mode="store", as_of="2025-06-06T23:00:00Z")
+        # a live row does not say when its close became known: a session on as_of's date is refused live
+        for mode in ("auto", "live"):
+            with pytest.raises(ToolError, match=r"^\[invalid_argument\].*BBB.*live.*end before as_of's date"):
+                await _call(c, instruments=["AAA", "BBB"], mode=mode, as_of="2025-06-06T12:00:00Z")
     assert requests == [] and same_day["returned"] == 5
 
 

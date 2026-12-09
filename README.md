@@ -1051,7 +1051,8 @@ computed here.
   `MOF_MARKET_PRECEDENCE` for a reproducible as-of backtest. A live source serves what it knows today (its
   corrections and corporate actions included), so live rows are as known now whatever `as_of`; with an explicit
   `as_of`, `auto` still falls back to live and says so. With an explicit `as_of`, a session after its date was
-  not known then: an `end` after it is `[invalid_argument]` (refused, never cut). The result echoes `as_of` (the
+  not known then: an `end` after it is `[invalid_argument]` (refused, never cut), and so is an `end` on that date
+for an input fetched live (a live row does not say when its close became known). The result echoes `as_of` (the
   call's time when omitted); each `inputs` entry says `as_known`: the `as_of` instant for a stored input read
   with an explicit `as_of`, else `now`; a `note` names what an explicit `as_of` did not cover.
 - **Your own sources.** A history you imported into the store with market-data (a broker export, declared
