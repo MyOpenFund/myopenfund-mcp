@@ -964,6 +964,17 @@ them `0700` for its own uid). Configuration:
   needing a value the company did not file is absent (no row), never computed another way.
   `sum_of_quarters` instead takes FY minus Q1, Q2 and Q3 whenever those three quarters exist, filed or
   derived.
+- **Ready-to-copy fields.** Added next to the existing ones (no field changed): every `companies_facts` and
+  `companies_fundamentals` row carries `display`, the value scaled with its unit (currencies in bn or M with one
+  decimal, `$198.3bn`, `-$12.3bn`, `512.3M EUR`: a `$` only for USD; `$6.13/share`; `15.2bn shares`; `36.2%`, `1.85x`,
+  `45.3 days`; XBRL `pure` as a plain number, never turned into a percentage; null without a value), and
+  `filing_url`, the EDGAR folder of `filing_ref` (as `url` in `companies_filings`; on a metric row, which has no
+  `filing_ref`, the folder of the latest filing among the concept rows of the same company and period end;
+  null when no accession is known). A `companies_fundamentals` row whose `derived` is set also carries
+  `derived_note`, one sentence built from the row: `derived (not filed): Q4 = FY2025 - 9-month YTD`, `rests on a
+  derived quarter (computed from year-to-date values, not filed)`, `disputed, no value: 2 candidates (...)`,
+  `no value: rests on a disputed quarter (capex 2024-09-30); see ambiguous_inputs`. The key is absent on rows
+  without a mark.
 - **`frequency`.** In `companies_fundamentals`, `annual`, `quarterly` and `semiannual` also return the
   balance-sheet values (frequency `instant`) dated at the ends of the included periods, as the ratios use
   them; `instant` alone returns balance-sheet values only. In `companies_facts`, `frequency` filters the

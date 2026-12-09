@@ -45,6 +45,7 @@ from .common import (
     store_call,
     time_budget,
 )
+from .display import derived_note, display_value
 from .router import (
     LIVE,
     STORE,
@@ -54,7 +55,7 @@ from .router import (
     Route,
     SourceRouter,
 )
-from .store import covered_forms, fallback_acceptance
+from .store import covered_forms, fallback_acceptance, filing_url
 
 Frequency = Literal["annual", "semiannual", "quarterly", "instant"]
 #: as filed in the store; ytd9 = the 9-month year-to-date, which derives Q3 (9M - 6M) and Q4 (FY - 9M)
@@ -88,6 +89,32 @@ def _newest_first(day: dt.date) -> int:
 def _origin(route: Route) -> dict:
     """The row fields saying where a company's rows come from."""
     return {"source": route.source, **({"reason": route.reason} if route.reason else {})}
+
+
+def _with_note(row: dict) -> dict:
+    """``row`` plus its ``derived_note``, only when ``derived`` is set (the key is absent otherwise)."""
+    note = derived_note(row)
+    return {**row, "derived_note": note} if note else row
+
+
+def _latest_filings(concept_rows: list[dict]) -> dict[tuple, tuple]:
+    """``(period end, frequency) -> (known_at, filing_ref)`` of the latest filing among a company's
+    concept rows (all of them, before the concept filter), for a metric row's ``filing_url``."""
+    out: dict[tuple, tuple] = {}
+    for r in concept_rows:
+        if r.get("filing_ref") and r.get("known_at") is not None:
+            k = (r["valid_date"], r["frequency"])
+            if k not in out or r["known_at"] > out[k][0]:
+                out[k] = (r["known_at"], r["filing_ref"])
+    return out
+
+
+def _metric_filing(latest: dict[tuple, tuple], metric: dict) -> str | None:
+    """The accession of a metric row: the latest filing among the same company's concept rows at its
+    period end, of its frequency or balance-sheet values ('instant')."""
+    found = [latest[k] for k in ((metric["period_end"], metric["frequency"]), (metric["period_end"], "instant"))
+             if k in latest]
+    return max(found, key=lambda f: f[0])[1] if found else None
 
 
 def check_companies(companies: list[str], settings: Settings) -> None:
@@ -268,7 +295,8 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         as is (no balance-sheet values added to a period). Rows: newest period first per company;
         `valid_date` is the period end; datetimes are UTC; `source` says where a company's rows
         come from (store or sec_live), `reason` why SEC answered when the store could have.
-        `[warming]` = still fetching from SEC: call again."""
+        Ready to copy: `display` = the value scaled with its unit (e.g. '$198.3bn'), `filing_url` =
+        the EDGAR folder of `filing_ref`. `[warming]` = still fetching from SEC: call again."""
         page, offset = check(companies, period_from, period_to, limit, cursor)
         when = parse_as_of(as_of)
         flt: dict = {"entity_scheme": ["cik"]}
@@ -306,7 +334,9 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
             for h, part in zip(live_hits, await per_company(live_hits, one), strict=True):
                 by_cik[h["cik"]] = part
         rows = [{"cik": h["cik"], "name": h["current_name"],
-                 **{k: v for k, v in r.items() if k != "batch_id"}, **_origin(routes[h["cik"]])}
+                 **{k: v for k, v in r.items() if k != "batch_id"},
+                 "display": display_value(r.get("value"), r.get("unit")),
+                 "filing_url": filing_url(h["cik"], r.get("filing_ref")), **_origin(routes[h["cik"]])}
                 for h in hits for r in by_cik.get(h["cik"], [])
                 if _in_range(r["valid_date"], period_from, period_to)]
         rows.sort(key=lambda r: (r["cik"], _newest_first(r["valid_date"]), r["original_tag"], r["frequency"]))
@@ -354,7 +384,11 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         re-filing). `derived` = 'ambiguous' (concept: no value, its competing `candidates` with
         formula, inputs and filings) or 'ambiguous input' (metric: no value, `ambiguous_inputs` names
         the quarter): the value is disputed, not unreported; read the filings to settle it. The filed 6- and
-        9-month year-to-date values stay in companies_facts (see `frequency`). As filed: Amazon's `annual` rows include trailing twelve-month values from
+        9-month year-to-date values stay in companies_facts (see `frequency`). Ready to copy:
+        `display` = the value scaled with its unit ('$198.3bn', '36.2%', '1.85x'; null without a
+        value); `filing_url` = the EDGAR folder of `filing_ref` (metric row: of the latest filing among
+        its period's concept rows); `derived_note`, only when `derived` is set, says in one sentence
+        what the mark means. As filed: Amazon's `annual` rows include trailing twelve-month values from
         its 10-Qs (at quarter ends); total_debt may be at face value."""
         concept_labels, metric_keys = catalogs()
         bad = sorted(set(concepts or []) - set(concept_labels))
@@ -415,28 +449,35 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
                 period_ends = {r["valid_date"] for r in concept_view if in_scope(r["valid_date"], r["frequency"])}
                 for r in concept_view:
                     if keep_concept(r, period_ends):
-                        rows.append({"cik": cik, "name": name, "period_end": r["valid_date"],
-                                     "frequency": r["frequency"], "kind": "concept", "key": r["concept"],
-                                     "label": concept_labels.get(r["concept"], r["concept"]),
-                                     "value": r["value"], "unit": r["unit"], "original_tag": r["original_tag"],
-                                     "filing_ref": r["filing_ref"], "source_doc_id": r["source_doc_id"],
-                                     "known_at": r["known_at"], "location": r["location"],
-                                     "conflict": r["conflict"], "derived": r["derived"],
-                                     "period_published": r["period_published"],
-                                     "period_accession": r["period_accession"],
-                                     **({"candidates": r["candidates"]} if "candidates" in r else {}),
-                                     **origin})
+                        row = {"cik": cik, "name": name, "period_end": r["valid_date"],
+                               "frequency": r["frequency"], "kind": "concept", "key": r["concept"],
+                               "label": concept_labels.get(r["concept"], r["concept"]),
+                               "value": r["value"], "unit": r["unit"],
+                               "display": display_value(r["value"], r["unit"]), "original_tag": r["original_tag"],
+                               "filing_ref": r["filing_ref"], "filing_url": filing_url(cik, r["filing_ref"]),
+                               "source_doc_id": r["source_doc_id"],
+                               "known_at": r["known_at"], "location": r["location"],
+                               "conflict": r["conflict"], "derived": r["derived"],
+                               "period_published": r["period_published"],
+                               "period_accession": r["period_accession"],
+                               **({"candidates": r["candidates"]} if "candidates" in r else {}),
+                               **origin}
+                        rows.append(_with_note(row))
+                latest = _latest_filings(concept_view)
                 for m in view:
                     if (m["kind"] != KIND_CONCEPT and m["key"] in wanted
                             and in_scope(m["period_end"], m["frequency"])):
-                        rows.append({"cik": cik, "name": name, "period_end": m["period_end"],
-                                     "frequency": m["frequency"], "kind": "metric", "key": m["key"],
-                                     "label": m["label"], "value": m["value"], "unit": m["unit"],
-                                     "ttm": m["ttm"], "sector_relevant": m["sector_relevant"],
-                                     "derived": m["derived"],
-                                     **({"ambiguous_inputs": m["ambiguous_inputs"]}
-                                        if "ambiguous_inputs" in m else {}),
-                                     **origin})
+                        row = {"cik": cik, "name": name, "period_end": m["period_end"],
+                               "frequency": m["frequency"], "kind": "metric", "key": m["key"],
+                               "label": m["label"], "value": m["value"], "unit": m["unit"],
+                               "display": display_value(m["value"], m["unit"]),
+                               "filing_url": filing_url(cik, _metric_filing(latest, m)),
+                               "ttm": m["ttm"], "sector_relevant": m["sector_relevant"],
+                               "derived": m["derived"],
+                               **({"ambiguous_inputs": m["ambiguous_inputs"]}
+                                  if "ambiguous_inputs" in m else {}),
+                               **origin}
+                        rows.append(_with_note(row))
         rows.sort(key=lambda r: (r["cik"], _newest_first(r["period_end"]), r["frequency"],
                                  r["kind"] != "concept", r["key"]))
         chunk, nxt = page_of(rows, page, offset)

@@ -1,0 +1,104 @@
+"""The server-side formatting of the companies rows: `display`, `derived_note`, `filing_url`."""
+import datetime as dt
+from decimal import Decimal
+
+import pytest
+
+from myopenfund_mcp.companies.display import derived_note, display_value
+from myopenfund_mcp.companies.store import filing_url
+
+
+@pytest.mark.parametrize(("value", "unit", "shown"), [
+    # money: bn, M, then the plain amount; USD gets a $, other currencies their code
+    (198_268_000_000, "USD", "$198.3bn"),
+    (Decimal(391036000000), "USD", "$391.0bn"),
+    (3_245_100_000_000, "USD", "$3,245.1bn"),  # huge stays in bn
+    (512_340_000, "USD", "$512.3M"),
+    (999_960_000, "USD", "$1.0bn"),  # rounds to 1.0 bn: the larger tier
+    (999_960, "USD", "$1.0M"),
+    (1_234_000, "USD", "$1.2M"),
+    (12_345, "USD", "$12,345"),
+    (Decimal("0.5"), "USD", "$0.50"),
+    (-12_300_000_000, "USD", "-$12.3bn"),
+    (-4_200_000, "USD", "-$4.2M"),
+    (0, "USD", "$0"),
+    (198_268_000_000, "EUR", "198.3bn EUR"),
+    (512_340_000, "JPY", "512.3M JPY"),
+    (12_345, "EUR", "12,345 EUR"),
+    # per share and share counts
+    (Decimal("6.13"), "USD/shares", "$6.13/share"),
+    (Decimal("-0.42"), "USD/shares", "-$0.42/share"),
+    (Decimal("4.56"), "EUR/shares", "4.56 EUR/share"),
+    (15_204_137_000, "shares", "15.2bn shares"),
+    (7_400_000, "shares", "7.4M shares"),
+    (12_345, "shares", "12,345 shares"),
+    # metric units (company-corpus's catalogue)
+    (36.2149, "%", "36.2%"),
+    (-3.04, "%", "-3.0%"),
+    (0.0012, "%", "0.0012%"),  # non-zero but rounds to zero: 2 significant digits
+    (1.8549, "x", "1.85x"),
+    (0.004, "x", "0.004x"),
+    (45.27, "days", "45.3 days"),
+    # raw XBRL: pure stays a plain number, never a percentage
+    (Decimal("0.21"), "pure", "0.21"),
+    (Decimal("0.000012"), "pure", "0.000012"),
+    # an unknown unit: the number and the unit
+    (Decimal(1250), "employee", "1,250 employee"),
+    (Decimal("12.5"), "sqft", "12.5 sqft"),
+    (42, None, "42"),
+])
+def test_display_value(value, unit, shown):
+    assert display_value(value, unit) == shown
+
+
+@pytest.mark.parametrize("value", [None, float("nan"), float("inf"), Decimal("NaN"), True])
+def test_display_value_is_null_without_a_finite_value(value):
+    assert display_value(value, "USD") is None
+
+
+def test_filing_url_is_the_edgar_folder():
+    assert filing_url("0000789019", "0000789019-26-000106") == \
+        "https://www.sec.gov/Archives/edgar/data/789019/000078901926000106"
+    assert filing_url("789019", "0000950170-24-087843") == \
+        "https://www.sec.gov/Archives/edgar/data/789019/000095017024087843"
+
+
+@pytest.mark.parametrize(("cik", "accession"), [
+    ("0000789019", None), ("0000789019", ""), ("0000789019", "derived"), ("0000789019", "000078901926000106"),
+    (None, "0000789019-26-000106"), ("", "0000789019-26-000106"),
+])
+def test_filing_url_is_null_without_an_accession_or_a_cik(cik, accession):
+    assert filing_url(cik, accession) is None
+
+
+@pytest.mark.parametrize(("derived", "end", "note"), [
+    (None, dt.date(2025, 6, 30), None),
+    ("6M - Q1", dt.date(2025, 6, 30), "derived (not filed): Q2 = 6-month YTD - Q1"),
+    ("9M - 6M", dt.date(2025, 9, 30), "derived (not filed): Q3 = 9-month YTD - 6-month YTD"),
+    ("FY - 9M", dt.date(2025, 6, 30), "derived (not filed): Q4 = FY2025 - 9-month YTD"),
+    ("derived", dt.date(2025, 6, 30), "derived (not filed): quarter computed from year-to-date values"),
+    ("H2 - X", dt.date(2025, 6, 30), "derived (not filed): H2 - X"),
+    ("derived input", dt.date(2025, 6, 30),
+     "rests on a derived quarter (computed from year-to-date values, not filed)"),
+])
+def test_derived_note(derived, end, note):
+    assert derived_note({"derived": derived, "period_end": end, "unit": "USD"}) == note
+
+
+def test_derived_note_of_an_ambiguous_quarter_lists_its_candidates():
+    row = {"derived": "ambiguous", "period_end": dt.date(2024, 9, 30), "unit": "USD", "value": None,
+           "candidates": [{"value": Decimal(1200000000), "formula": "9M - 6M"},
+                          {"value": Decimal(-35000000), "formula": "FY - 9M"}]}
+    assert derived_note(row) == ("disputed, no value: 2 candidates ($1.2bn by 9M - 6M, -$35.0M by FY - 9M); "
+                                 "see candidates")
+    assert derived_note({**row, "candidates": []}) == "disputed, no value: see candidates"
+
+
+def test_derived_note_of_a_metric_on_an_ambiguous_quarter_names_it():
+    row = {"derived": "ambiguous input", "period_end": dt.date(2024, 12, 31), "unit": "%", "value": None,
+           "ambiguous_inputs": [{"concept": "capex", "period_end": dt.date(2024, 9, 30)},
+                                {"concept": "revenue", "period_end": "2024-06-30"}]}
+    assert derived_note(row) == ("no value: rests on a disputed quarter (capex 2024-09-30, revenue 2024-06-30); "
+                                 "see ambiguous_inputs")
+    assert derived_note({**row, "ambiguous_inputs": None}) == \
+        "no value: rests on a disputed quarter; see ambiguous_inputs"

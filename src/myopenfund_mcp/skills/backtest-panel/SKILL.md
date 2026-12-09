@@ -17,14 +17,14 @@ metadata:
 3. **Fix the `as_of`.** The rebalancing instant, ISO 8601 UTC. A bare date means midnight UTC, before that day's filings; to include them write `T23:59:59Z`. Never leave `as_of` out (omitted = now = look-ahead).
 4. **Panel.** At most 10 companies per call by default (`[too_many_companies]` otherwise): split larger sets. There is no metrics-only call: always pass at least one concept, or you get all ~70 concepts. `companies_fundamentals(companies=['MSFT', 'AAPL', 'NVDA'], concepts=['revenue', 'net_income'], metrics=['operating_margin'], frequency='quarterly', period_from='2022-01-01', period_to='2023-12-31', as_of='2024-03-01T23:59:59Z')`. While `next_cursor` is not null, call again with the same arguments plus `cursor=` set to it unchanged.
    - Keep from the result: `as_of` (echoed) and `dictionary_version` (top-level field: the version of company-corpus's concept dictionary that mapped the tags; null when no concept row came back).
-   - Keep per row: `cik`, `period_end`, `key`, `value`, `unit`, `derived`, `source`; on concept rows also `known_at`, `filing_ref`, `period_published`, `conflict` (metric rows have none: see Traps).
+   - Keep per row: `cik`, `period_end`, `key`, `value`, `display`, `derived`, `derived_note`, `filing_url`, `source`; on concept rows also `known_at`, `filing_ref`, `period_published`, `conflict` (metric rows have none: see Traps).
 5. **Event times.** `companies_filings(companies=['MSFT', 'AAPL', 'NVDA'], forms=['10-Q', '10-K'], period_from='2022-01-01')` (page with `next_cursor` as above). It takes no `as_of`: drop rows whose `accepted_utc` is after your `as_of`. Match each figure's `filing_ref` to a row's `accession`; take its `accepted_utc` (the moment it became public on EDGAR), `accepted_is_fallback` and `url`.
 6. **Restatement check (optional, if context allows).** The same call without `as_of` (now). A `value` that differs = restated later: the panel keeps the value at your `as_of`; report the later one next to it with its `filing_ref` and `known_at`.
 7. **Several rebalancing dates:** repeat step 4 once per date with its own `as_of`; never reuse one date's panel for another.
 
 ## Output (these sections, in this order)
 
-1. **Panel:** one row per company × `period_end` × item: value (scaled, unit said), `known_at`, `filing_ref`, `accepted_utc` (for a metric, those taken from its concept rows). Mark derived rows and fallback times.
+1. **Panel:** one row per company × `period_end` × item: value (the row's `display`, copied), `known_at`, `filing_ref`, `accepted_utc` (for a metric, those taken from its concept rows). Mark derived rows (`derived_note`), fallback times.
 2. **Flags:** every `accepted_is_fallback` row, every `derived` row, every `conflict` row, every restatement found (value at `as_of` vs now, each with its filing), every missing value ("not reported"), every `derived` 'ambiguous' / 'ambiguous input' cell (disputed).
 3. **Reproducibility note:** one line each for the exact `as_of` and the `dictionary_version` value, then the calls made with their arguments, the event times used (`accepted_utc`), `source` (store or sec_live) of each company, and the server `version` and the company store's last publication (when shown) from `server_info()`.
 
@@ -32,7 +32,7 @@ metadata:
 
 - A value is usable from its `known_at` (or the filing's `accepted_utc`), never from `period_end`.
 - Metric rows have no `known_at` or `filing_ref`: use the latest `known_at` (and its `filing_ref`) of the same company's concept rows at that `period_end`, and say so.
-- `derived` set = a quarter computed from year-to-date filings (Q4 = FY - 9M), not filed: its `known_at` is the latest filing used; `period_published` says when the period was first published. On a metric row, `derived` = 'derived input': the ratio (TTM included) rests on such a quarter.
+- `derived` set = a quarter computed from year-to-date filings, not filed: its `known_at` is the latest filing used; `period_published` says when the period was first published. On a metric row, 'derived input' = the ratio (TTM included) rests on such a quarter.
 - `accepted_is_fallback` true = EDGAR gave no time: `accepted_utc` is 23:59:59 New York on the filing day, a bound. Treat the time as unknown and use the next trading day as the event date.
 - An ambiguous cell (no value) stays empty and flagged, never filled with a `candidates` value.
 - `conflict` true = candidate tags disagree or a later filing changed the value: say so, compare two `as_of`.

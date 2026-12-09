@@ -1,0 +1,129 @@
+"""Ready-to-copy text for the companies rows (code detects, the model explains): `display` next to a
+value, `derived_note` next to a `derived` mark. Pure functions of what a row already holds; the
+`filing_url` of a row is ``store.filing_url``.
+
+`display` rules (one place, unit-tested):
+
+- a currency (3 upper-case letters): >= 1e9 in bn, >= 1e6 in M, one decimal, else the plain amount
+  (two decimals when not whole); USD with a leading ``$`` (``$198.3bn``, ``-$12.3bn``, ``$512.3M``,
+  ``$12,345``), any other currency with its code after the amount (``198.3bn EUR``), never a ``$``.
+  A value that rounds to 1.0 of a larger tier takes it (999,960,000 USD is ``$1.0bn``); bn is the top
+  tier (``$3,245.1bn``).
+- ``<currency>/shares``: two decimals per share (``$6.13/share``, ``4.56 EUR/share``); ``shares``:
+  counts scaled as money (``15.2bn shares``).
+- company-corpus's metric units: ``%`` (already a percentage, one decimal: ``36.2%``), ``x`` (two
+  decimals, ``1.85x``), ``days`` (one decimal, ``45.3 days``). A value is shown as a percentage only when its unit says
+  ``%``: XBRL ``pure`` stays a plain number.
+- any other unit: the number, then the unit.
+
+Negatives keep their sign; a non-zero value that would round to zero shows two significant digits
+(``0.004x``); no finite value -> None.
+"""
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+
+_CURRENCY = re.compile(r"[A-Z]{3}")
+_PER_SHARE = re.compile(r"([A-Z]{3})/shares?")
+#: (threshold, label), largest first: the scale tiers of money and share counts
+_TIERS = ((Decimal(10) ** 9, "bn"), (Decimal(10) ** 6, "M"))
+
+#: concept rows: the derived quarter's formula (company-corpus's FORMULA_Q2/Q3/Q4) -> its note
+_FORMULAS = {
+    "6M - Q1": "Q2 = 6-month YTD - Q1",
+    "9M - 6M": "Q3 = 9-month YTD - 6-month YTD",
+}
+_NOT_FILED = "derived (not filed): "
+
+
+def _number(value: Decimal, decimals: int, *, strip: bool = False) -> str:
+    """``value`` with thousands separators and ``decimals`` decimals (trailing zeros dropped when
+    ``strip``); a non-zero value that would show as zero keeps two significant digits instead."""
+    text = f"{value:,.{decimals}f}"
+    if value != 0 and not any(c in "123456789" for c in text):
+        return format(Decimal(f"{value:.2g}"), "f")
+    if strip and "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def _scaled(value: Decimal) -> tuple[str, str | None]:
+    """(number, tier label or None): one decimal in the largest tier the value reaches once rounded
+    (999,960,000 is 1.0 bn), else the plain amount."""
+    for threshold, label in _TIERS:
+        if abs(round(value / threshold, 1)) >= 1:
+            return _number(value / threshold, 1), label
+    return _number(value, 0 if value == value.to_integral_value() else 2), None
+
+
+def display_value(value, unit: str | None) -> str | None:
+    """The row's value as a reader writes it, with its unit (rules in the module docstring)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        v = Decimal(str(value)) if isinstance(value, float) else Decimal(value)
+    except (ArithmeticError, ValueError, TypeError):
+        return None
+    if not v.is_finite():
+        return None
+    unit = unit or ""
+    if _CURRENCY.fullmatch(unit):
+        number, tier = _scaled(v)
+        if unit == "USD":  # -$12.3bn
+            return f"{'-' if number.startswith('-') else ''}${number.lstrip('-')}{tier or ''}"
+        return f"{number}{tier or ''} {unit}"
+    if per_share := _PER_SHARE.fullmatch(unit):
+        number, currency = _number(v, 2), per_share.group(1)
+        if currency == "USD":
+            return f"{'-' if number.startswith('-') else ''}${number.lstrip('-')}/share"
+        return f"{number} {currency}/share"
+    if unit == "shares":
+        number, tier = _scaled(v)
+        return f"{number}{tier or ''} shares"
+    if unit == "%":
+        return f"{_number(v, 1)}%"
+    if unit == "x":
+        return f"{_number(v, 2)}x"
+    if unit == "days":
+        return f"{_number(v, 1)} days"
+    number = _number(v, 0 if v == v.to_integral_value() else 4, strip=True)
+    return f"{number} {unit}" if unit and unit != "pure" else number
+
+
+def _day(value) -> str:
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def derived_note(row: dict) -> str | None:
+    """One sentence on the row's ``derived`` mark (None when it has none), from the row alone:
+    ``derived``, ``period_end``, ``unit``, and on gap rows ``candidates`` / ``ambiguous_inputs``."""
+    mark = row.get("derived")
+    if not mark:
+        return None
+    if mark == "FY - 9M":
+        end = row.get("period_end")
+        year = f"FY{end.year}" if hasattr(end, "year") else "FY"
+        return f"{_NOT_FILED}Q4 = {year} - 9-month YTD"
+    if mark in _FORMULAS:
+        return _NOT_FILED + _FORMULAS[mark]
+    if mark == "derived":  # company-corpus's DERIVED_UNKNOWN: a derived quarter whose formula was lost
+        return _NOT_FILED + "quarter computed from year-to-date values"
+    if mark == "derived input":
+        return "rests on a derived quarter (computed from year-to-date values, not filed)"
+    if mark == "ambiguous":
+        candidates = row.get("candidates") or []
+        if not candidates:
+            return "disputed, no value: see candidates"
+        listed = ", ".join(f"{display_value(c.get('value'), row.get('unit')) or 'no value'} by "
+                           f"{c.get('formula') or 'an unknown formula'}" for c in candidates)
+        n = len(candidates)
+        return f"disputed, no value: {n} candidate{'s' if n > 1 else ''} ({listed}); see candidates"
+    if mark == "ambiguous input":
+        inputs = row.get("ambiguous_inputs") or []
+        named = ", ".join(f"{i.get('concept')} {_day(i.get('period_end'))}" for i in inputs)
+        return f"no value: rests on a disputed quarter{f' ({named})' if named else ''}; see ambiguous_inputs"
+    return _NOT_FILED + str(mark)
+
+
+__all__ = ["derived_note", "display_value"]

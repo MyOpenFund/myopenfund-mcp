@@ -48,6 +48,21 @@ def covered_forms() -> tuple[str, ...]:
     return tuple(f.upper() for f in _config().store_report_forms)
 
 
+#: an EDGAR accession number, as the rows' ``filing_ref`` holds it
+_ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
+
+
+def filing_url(cik: str | None, accession: str | None) -> str | None:
+    """The filing's EDGAR folder (``https://www.sec.gov/Archives/edgar/data/<cik>/<accession
+    without dashes>``), built as company-corpus builds the ``url`` of ``companies_filings``; None
+    without a CIK or an accession number."""
+    if not cik or not accession or not _ACCESSION.fullmatch(accession):
+        return None
+    from company_corpus.live.filings import ARCHIVES, cik_to_path_int
+
+    return ARCHIVES.format(cik_int=cik_to_path_int(cik), acc_nodash=accession.replace("-", ""))
+
+
 def fallback_acceptance(filed: date) -> datetime:
     """The acceptance time company-corpus gives a filing EDGAR dated without one: the filing date at
     ``store_known_at_fallback_time`` in ``store_known_at_fallback_tz`` (23:59:59 New York by default), in
@@ -470,7 +485,7 @@ class CompaniesStore:
         ``doc_id`` are built as company-corpus builds them. ``[]`` while the dataset is not published."""
         from collections import Counter
 
-        from company_corpus.live.filings import ARCHIVES, FilingRef, cik_to_path_int, source_doc_id
+        from company_corpus.live.filings import FilingRef, source_doc_id
 
         rows = self.read("filings", as_of=as_of or datetime.now(UTC), limit=None, columns=None,
                          filters={"entity_scheme": ["cik"], "entity_value": [cik]})
@@ -494,7 +509,7 @@ class CompaniesStore:
             refs.append(FilingRef(
                 cik=cik, accession=accn, form=form, report_date=report, filed=filed, accepted=accepted,
                 primary_document=None,
-                url=ARCHIVES.format(cik_int=cik_to_path_int(cik), acc_nodash=accn.replace("-", "")),
+                url=filing_url(cik, accn),
                 doc_id=r["source_doc_id"] or source_doc_id(cik, form, accn, frozenset(), Counter())))
         refs.sort(key=lambda f: (f.accepted, f.accession), reverse=True)
         return refs

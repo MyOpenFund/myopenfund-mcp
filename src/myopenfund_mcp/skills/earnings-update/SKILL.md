@@ -24,13 +24,13 @@ metadata:
 ## Output (these sections, in this order)
 
 1. **Filing:** form, quarter end (`report_date`), `filed`, `accepted_utc` (the moment it became public on EDGAR: the event time), `url`.
-2. **Figures:** a table, one column each for the latest quarter, the prior quarter, the same quarter last year, QoQ and YoY; each quarter with its `period_end`. Mark each value from a `derived` row as derived. Scale dollars to millions or billions and say which.
+2. **Figures:** a table, one column each for the latest quarter, the prior quarter, the same quarter last year, QoQ and YoY; each quarter with its `period_end`. Values: each row's `display`, copied; `derived` rows marked, with their `derived_note`.
 3. **What changed in MD&A:** at least one sentence that is new or reworded, quoted verbatim from the latest 10-Q, next to the previous 10-Q's version (or "new" when it has none); each quote with `form`, `filed` and `url`.
-4. **Sources:** a table with item, form, `period_end` or `report_date`, `filing_ref` or `accession`, `filed`, `url`, plus the `as_of` of the figures.
+4. **Sources:** a table with item, form, `period_end` or `report_date`, `filing_ref` or `accession`, `filed`, url (a figure row's `filing_url`, a filing's `url`), plus the `as_of` of the figures.
 
 ## Traps (say them in the answer when they apply)
 
-- `derived` set on a row = a standalone quarter computed from year-to-date filings (Q2 = 6M - Q1, Q3 = 9M - 6M, Q4 = FY - 9M), not filed: flag it. Cash-flow items (`cfo`, `capex`) are filed year-to-date in 10-Qs, so their quarters are often derived. When the prior quarter is the fiscal Q4 (no 10-Q), it is derived from the 10-K.
+- `derived` set = a standalone quarter computed from year-to-date filings, not filed: flag it (`derived_note`). Cash-flow items (`cfo`, `capex`) are filed year-to-date in 10-Qs, so their quarters are often derived. When the prior quarter is the fiscal Q4 (no 10-Q), it is derived from the 10-K.
 - `accepted_is_fallback` true = EDGAR gave no time: `accepted_utc` is 23:59:59 New York on the filing day, a bound. Say the time is unknown and use the next trading day as the event date.
 - Fiscal quarters are not calendar quarters: name them by `period_end` and say the company's fiscal year end.
 - A quarter missing from the rows: write "not reported", never fill it in or estimate it. Not so for `derived` 'ambiguous' / 'ambiguous input' (disputed): say so, lead with every `candidates` value and its inputs' `filing_ref`; a preference may follow, marked unconfirmed unless a quoted filing passage proves it.
