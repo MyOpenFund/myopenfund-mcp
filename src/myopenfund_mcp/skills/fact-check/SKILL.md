@@ -29,7 +29,7 @@ metadata:
 
 ## Output
 
-A table, one row per claim: the claim quoted, verdict, source value (scaled, unit said), `period_end`, the `as_of` used, form and `filed`, `url` (or the scope statement for out-of-scope claims). Then one line on the text's date used.
+A table, one row per claim: the claim quoted, verdict, source value (scaled, unit said), `period_end`, the `as_of` used, form and `filed`, `url` (or the scope statement for out-of-scope claims). Each row carries its own full `url`, even when the filing repeats: never "same 10-K" or "URL above". Then one line on the text's date used.
 
 ## Traps (say them in the answer when they apply)
 

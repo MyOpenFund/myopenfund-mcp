@@ -21,7 +21,7 @@ metadata:
 ## Output (these sections, in this order)
 
 1. **Identity:** name, CIK (from `companies_resolve` or the rows' `cik`), ticker, fiscal year end, the `as_of` of the figures.
-2. **Five fiscal years:** one row per fiscal year (FY and `period_end`): revenue, operating margin, net margin, free cash flow, capex, net debt. Scale dollars to millions or billions and say which.
+2. **Five fiscal years:** one row per fiscal year (FY and `period_end`): revenue, operating margin, net margin, free cash flow, capex, net debt. Scale dollars to millions or billions and put the unit in each column header: Revenue ($bn), Free cash flow ($bn).
 3. **Peers:** company, fiscal year end, fiscal year used, the 3 metrics, bank/insurer flagged; one line on what stands out.
 4. **What management says:** each topic in one or two sentences, with at least one verbatim quote in quotation marks, citing `company`, `form`, `filed` and `url`.
 5. **Sources:** a table with columns item, company, form, `period_end`, `filing_ref`, `filed`, `url`. Metric rows have no `filing_ref`: cite the filing of the same company and `period_end`.
