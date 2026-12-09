@@ -226,3 +226,20 @@ async def test_one_unresolvable_input_does_not_null_the_others(market_store, mon
     async with _client(market_store) as c:
         out = await _call(c, instruments=["AAA", USER_LABEL], mode="store")
     assert _ids(out) == {"AAA": I1, USER_LABEL: None}
+
+
+async def test_inputs_refused_one_error_after_another_null_only_themselves(market_store, monkeypatch):
+    """market-data reports ambiguous inputs before unknown ones: each refused input is dropped in turn."""
+    real = tools._resolver
+
+    def strict(labels, identifiers, on):
+        if FIGI1 in labels:
+            raise api.AmbiguousInstrumentError([FIGI1], {})
+        if CIK1 in labels:
+            raise api.UnknownInstrumentError([CIK1], "gone")
+        return real(labels, identifiers, on)
+
+    monkeypatch.setattr(tools, "_resolver", strict)
+    async with _client(market_store) as c:
+        out = await _call(c, instruments=["AAA", FIGI1, CIK1, USER_LABEL], mode="store")
+    assert _ids(out) == {"AAA": I1, FIGI1: None, CIK1: None, USER_LABEL: I2}

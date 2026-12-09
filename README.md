@@ -1053,7 +1053,7 @@ computed here.
   the rows; null in the rare case it cannot be resolved again and checked against the rows); a live input's is
   the id of its fetched series (`live:<source>:<symbol>`), not a store id. The store is read in one call for
   all the inputs (one more for a total return, to name each session's provider, and one read of the instrument
-  mapping when several inputs come from the store, for their ids).
+  mapping for their ids, unless one stored input and its rows already tie them).
 - **Point in time (`as_of`).** The store is read as known at `as_of`: the prices, their corrections and the
   corporate actions (hence a total return) published by then, nothing later. market-data reads two things as
   they stand now whatever `as_of`: the instrument mapping (which instrument a ticker or FIGI names), and,
