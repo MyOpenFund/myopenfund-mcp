@@ -1442,7 +1442,8 @@ async def test_fundamentals_concept_gap_row_passes_through(ytd_store, monkeypatc
     assert cand["inputs"][0]["known_at"] == "2024-08-01T20:00:00+00:00"
     assert gap["known_at"] == "2024-11-01T20:00:00+00:00"
     assert gap["display"] is None and gap["filing_url"].endswith("/000000000024000002")
-    assert gap["derived_note"] == "disputed, no value: 1 candidate ($10 by 9M - 6M); see candidates"
+    assert gap["derived_note"] == ("disputed, no value: 1 candidate ($10 = 9M - 6M with the quarter to 2024-06-30 from "
+                                  "0000000000-24-000001); see candidates")
 
 
 async def test_fundamentals_metric_gap_row_passes_through(ytd_store, monkeypatch):

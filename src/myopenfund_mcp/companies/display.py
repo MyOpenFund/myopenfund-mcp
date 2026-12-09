@@ -48,20 +48,21 @@ def _number(value: Decimal, decimals: int, *, strip: bool = False) -> str:
     return text
 
 
-def _scaled(value: Decimal) -> tuple[str, str | None]:
+def _scaled(value: Decimal, digits: int = 1) -> tuple[str, str | None]:
     """(number, tier label or None): one decimal in the largest tier the value reaches, moved one
     tier up when it would read 1,000.0 (999,960,000 is 1.0 bn; 960,000,000 stays 960.0 M); below
     the smallest tier, the plain amount."""
     for i, (threshold, label) in enumerate(_TIERS):
         if abs(value) >= threshold:
-            if i > 0 and abs(round(value / threshold, 1)) >= 1000:
+            if i > 0 and abs(round(value / threshold, digits)) >= 1000:
                 threshold, label = _TIERS[i - 1]
-            return _number(value / threshold, 1), label
+            return _number(value / threshold, digits), label
     return _number(value, 0 if value == value.to_integral_value() else 2), None
 
 
-def display_value(value, unit: str | None) -> str | None:
-    """The row's value as a reader writes it, with its unit (rules in the module docstring)."""
+def display_value(value, unit: str | None, *, digits: int = 1) -> str | None:
+    """The row's value as a reader writes it, with its unit (rules in the module docstring);
+    ``digits``: the decimals of a value scaled to bn or M."""
     if value is None or isinstance(value, bool):
         return None
     try:
@@ -74,7 +75,7 @@ def display_value(value, unit: str | None) -> str | None:
         v = abs(v)  # no "-$0"
     unit = unit or ""
     if _CURRENCY.fullmatch(unit):
-        number, tier = _scaled(v)
+        number, tier = _scaled(v, digits)
         if unit == "USD":  # -$12.3bn
             return f"{'-' if number.startswith('-') else ''}${number.lstrip('-')}{tier or ''}"
         return f"{number}{tier or ''} {unit}"
@@ -84,7 +85,7 @@ def display_value(value, unit: str | None) -> str | None:
             return f"{'-' if number.startswith('-') else ''}${number.lstrip('-')}/share"
         return f"{number} {currency}/share"
     if unit == "shares":
-        number, tier = _scaled(v)
+        number, tier = _scaled(v, digits)
         return f"{number}{tier or ''} shares"
     if unit == "%":
         return f"{_number(v, 1)}%"
@@ -98,6 +99,31 @@ def display_value(value, unit: str | None) -> str | None:
 
 def _day(value) -> str:
     return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+
+def _exact(value, digits: int) -> bool:
+    """``value`` scaled to its tier (bn, M) shows exactly with ``digits`` decimals."""
+    try:
+        v = abs(value if isinstance(value, Decimal) else Decimal(str(value)))
+    except (ArithmeticError, ValueError, TypeError):
+        return True
+    if not v.is_finite():
+        return True
+    scaled = next((v / t for t, _ in _TIERS if v >= t), v)
+    return scaled == round(scaled, digits)
+
+
+#: an input's ``frequency`` -> how a derived note names it
+_INPUT_NAMES = {"ytd9": "9-month YTD", "semiannual": "6-month YTD", "quarterly": "quarter", "annual": "FY"}
+
+
+def _inputs(candidate: dict) -> str:
+    """What sets a candidate apart: its earlier inputs (the later one, first, is usually shared),
+    each with its period end and filing."""
+    parts = [f"{_INPUT_NAMES.get(i.get('frequency'), i.get('frequency') or 'input')} to "
+             f"{_day(i.get('valid_date'))} from {i.get('filing_ref') or 'an unknown filing'}"
+             for i in (candidate.get("inputs") or [])[1:] if isinstance(i, dict)]
+    return f" with the {', '.join(parts)}" if parts else ""
 
 
 def derived_note(row: dict) -> str | None:
@@ -121,8 +147,12 @@ def derived_note(row: dict) -> str | None:
         candidates = row.get("candidates") or []
         if not candidates:
             return "disputed, no value: see candidates"
-        listed = ", ".join(f"{display_value(c.get('value'), row.get('unit')) or 'no value'} by "
-                           f"{c.get('formula') or 'an unknown formula'}" for c in candidates)
+        unit = row.get("unit")
+        # decimals that round no candidate (up to 3): $3.95bn, never $4.0bn next to $3.6bn
+        digits = next((d for d in (1, 2) if all(_exact(c.get("value"), d) for c in candidates)), 3)
+        shown = [display_value(c.get("value"), unit, digits=digits) or "no value" for c in candidates]
+        listed = "; ".join(f"{v} = {c.get('formula') or 'an unknown formula'}{_inputs(c)}"
+                           for v, c in zip(shown, candidates, strict=True))
         n = len(candidates)
         return f"disputed, no value: {n} candidate{'s' if n > 1 else ''} ({listed}); see candidates"
     if mark == "ambiguous input":

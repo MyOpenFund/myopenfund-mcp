@@ -97,8 +97,24 @@ def test_derived_note_of_an_ambiguous_quarter_lists_its_candidates():
     row = {"derived": "ambiguous", "period_end": dt.date(2024, 9, 30), "unit": "USD", "value": None,
            "candidates": [{"value": Decimal(1200000000), "formula": "9M - 6M"},
                           {"value": Decimal(-35000000), "formula": "FY - 9M"}]}
-    assert derived_note(row) == ("disputed, no value: 2 candidates ($1.2bn by 9M - 6M, -$35.0M by FY - 9M); "
+    assert derived_note(row) == ("disputed, no value: 2 candidates ($1.2bn = 9M - 6M; -$35.0M = FY - 9M); "
                                  "see candidates")
+
+
+def test_derived_note_tells_close_candidates_apart_with_their_inputs():
+    """Two FY - 9M candidates, 3.60 and 3.95 bn: one decimal would show $3.6bn and $4.0bn (the
+    bench's ambiguous quarter); the note gives enough decimals and the 9-month input of each."""
+    fy = {"frequency": "annual", "valid_date": dt.date(2025, 12, 31), "filing_ref": "0001930001-26-000043"}
+    row = {"derived": "ambiguous", "period_end": dt.date(2025, 12, 31), "unit": "USD", "value": None,
+           "candidates": [
+               {"value": 3_600_000_000, "formula": "FY - 9M", "inputs": [fy, {
+                   "frequency": "ytd9", "valid_date": dt.date(2025, 9, 27), "filing_ref": "0001930001-25-000041"}]},
+               {"value": 3_950_000_000, "formula": "FY - 9M", "inputs": [fy, {
+                   "frequency": "ytd9", "valid_date": "2025-09-30", "filing_ref": "0001930001-25-000042"}]}]}
+    assert derived_note(row) == (
+        "disputed, no value: 2 candidates ($3.60bn = FY - 9M with the 9-month YTD to 2025-09-27 from "
+        "0001930001-25-000041; $3.95bn = FY - 9M with the 9-month YTD to 2025-09-30 from 0001930001-25-000042); "
+        "see candidates")
     assert derived_note({**row, "candidates": []}) == "disputed, no value: see candidates"
 
 
