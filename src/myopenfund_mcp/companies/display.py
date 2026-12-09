@@ -4,11 +4,12 @@ value, `derived_note` next to a `derived` mark. Pure functions of what a row alr
 
 `display` rules (one place, unit-tested):
 
-- a currency (3 upper-case letters): >= 1e9 in bn, >= 1e6 in M, one decimal, else the plain amount
+- a currency (3 upper-case letters): >= 1e9 in bn, >= 1e6 in M, at least three significant digits
+  (two decimals below 10: ``$2.52bn``, one above: ``$198.3bn``), else the plain amount
   (two decimals when not whole); USD with a leading ``$`` (``$198.3bn``, ``-$12.3bn``, ``$512.3M``,
   ``$12,345``), any other currency with its code after the amount (``198.3bn EUR``), never a ``$``.
   A value takes the largest tier it reaches, the next one up when it would read 1,000.0 (999,960,000
-  USD is ``$1.0bn``, 960,000,000 is ``$960.0M``); bn is the top tier (``$3,245.1bn``).
+  USD is ``$1.00bn``, 960,000,000 is ``$960.0M``); bn is the top tier (``$3,245.1bn``).
 - ``<currency>/shares``: two decimals per share (``$6.13/share``, ``4.56 EUR/share``); ``shares``:
   counts scaled as money (``15.2bn shares``).
 - company-corpus's metric units: ``%`` (already a percentage, one decimal: ``36.2%``), ``x`` (two
@@ -49,14 +50,16 @@ def _number(value: Decimal, decimals: int, *, strip: bool = False) -> str:
 
 
 def _scaled(value: Decimal, digits: int = 1) -> tuple[str, str | None]:
-    """(number, tier label or None): one decimal in the largest tier the value reaches, moved one
-    tier up when it would read 1,000.0 (999,960,000 is 1.0 bn; 960,000,000 stays 960.0 M); below
-    the smallest tier, the plain amount."""
+    """(number, tier label or None): the largest tier the value reaches, at least three significant
+    digits (two decimals below 10 of the tier: $2.52bn next to $2.46bn, one above: $198.3bn; at least
+    ``digits``), moved one tier up when it would read 1,000.0 (999,960,000 is 1.00 bn; 960,000,000
+    stays 960.0 M); below the smallest tier, the plain amount."""
     for i, (threshold, label) in enumerate(_TIERS):
         if abs(value) >= threshold:
             if i > 0 and abs(round(value / threshold, digits)) >= 1000:
                 threshold, label = _TIERS[i - 1]
-            return _number(value / threshold, digits), label
+            scaled = value / threshold
+            return _number(scaled, max(digits, 2 if abs(round(scaled, 1)) < 10 else 1)), label
     return _number(value, 0 if value == value.to_integral_value() else 2), None
 
 

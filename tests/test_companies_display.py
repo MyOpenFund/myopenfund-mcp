@@ -14,19 +14,23 @@ from myopenfund_mcp.companies.store import filing_url
     (Decimal(391036000000), "USD", "$391.0bn"),
     (3_245_100_000_000, "USD", "$3,245.1bn"),  # huge stays in bn
     (512_340_000, "USD", "$512.3M"),
-    (999_960_000, "USD", "$1.0bn"),  # rounds to 1.0 bn: the larger tier
+    (999_960_000, "USD", "$1.00bn"),  # would read 1,000.0 M: the larger tier
     (999_960, "USD", "$999,960"),
     (960_000_000, "USD", "$960.0M"),  # not promoted: it does not read 1,000.0 M
     (950_000_000, "USD", "$950.0M"),
     (999_949_999, "USD", "$999.9M"),
-    (-999_960_000, "USD", "-$1.0bn"),
+    (-999_960_000, "USD", "-$1.00bn"),
     (Decimal("-0"), "USD", "$0"),
     (-0.0, "%", "0.0%"),
-    (1_234_000, "USD", "$1.2M"),
+    (1_234_000, "USD", "$1.23M"),
     (12_345, "USD", "$12,345"),
     (Decimal("0.5"), "USD", "$0.50"),
     (-12_300_000_000, "USD", "-$12.3bn"),
-    (-4_200_000, "USD", "-$4.2M"),
+    (-4_200_000, "USD", "-$4.20M"),
+    (2_515_000_000, "USD", "$2.52bn"),  # three significant digits: not $2.5bn next to $2.46bn
+    (2_462_000_000, "USD", "$2.46bn"),
+    (9_996_000_000, "USD", "$10.0bn"),
+    (44_477_000_000, "USD", "$44.5bn"),
     (0, "USD", "$0"),
     (198_268_000_000, "EUR", "198.3bn EUR"),
     (512_340_000, "JPY", "512.3M JPY"),
@@ -36,7 +40,7 @@ from myopenfund_mcp.companies.store import filing_url
     (Decimal("-0.42"), "USD/shares", "-$0.42/share"),
     (Decimal("4.56"), "EUR/shares", "4.56 EUR/share"),
     (15_204_137_000, "shares", "15.2bn shares"),
-    (7_400_000, "shares", "7.4M shares"),
+    (7_400_000, "shares", "7.40M shares"),
     (12_345, "shares", "12,345 shares"),
     # metric units (company-corpus's catalogue)
     (36.2149, "%", "36.2%"),
@@ -97,7 +101,7 @@ def test_derived_note_of_an_ambiguous_quarter_lists_its_candidates():
     row = {"derived": "ambiguous", "period_end": dt.date(2024, 9, 30), "unit": "USD", "value": None,
            "candidates": [{"value": Decimal(1200000000), "formula": "9M - 6M"},
                           {"value": Decimal(-35000000), "formula": "FY - 9M"}]}
-    assert derived_note(row) == ("disputed, no value: 2 candidates ($1.2bn = 9M - 6M; -$35.0M = FY - 9M); "
+    assert derived_note(row) == ("disputed, no value: 2 candidates ($1.20bn = 9M - 6M; -$35.0M = FY - 9M); "
                                  "none is confirmed by the filings: give each; see candidates")
 
 

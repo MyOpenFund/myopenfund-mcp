@@ -965,8 +965,8 @@ them `0700` for its own uid). Configuration:
   `sum_of_quarters` instead takes FY minus Q1, Q2 and Q3 whenever those three quarters exist, filed or
   derived.
 - **Ready-to-copy fields.** Added next to the existing ones (no field changed): every `companies_facts` and
-  `companies_fundamentals` row carries `display`, the value scaled with its unit (currencies in bn or M with one
-  decimal, `$198.3bn`, `-$12.3bn`, `512.3M EUR`: a `$` only for USD; `$6.13/share`; `15.2bn shares`; `36.2%`, `1.85x`,
+  `companies_fundamentals` row carries `display`, the value scaled with its unit (currencies in bn or M with at least
+  three significant digits, `$198.3bn`, `$2.52bn`, `-$12.3bn`, `512.3M EUR`: a `$` only for USD; `$6.13/share`; `15.2bn shares`; `36.2%`, `1.85x`,
   `45.3 days`; XBRL `pure` as a plain number, never turned into a percentage; null without a value), and
   `filing_url`, the EDGAR folder of `filing_ref` (as `url` in `companies_filings`; on a metric row, which has no
   `filing_ref`, the folder of the latest filing among the concept rows of the same company and period end;
