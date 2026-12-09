@@ -3,7 +3,7 @@ name: company-tear-sheet
 description: One-page tear sheet of a US-listed SEC filer - identity and fiscal year end, 5 fiscal years of revenue, margins, FCF, capex, net debt, 3-5 peers, management quoted, sources table. Use for "tear sheet", "company profile/overview/snapshot". Not for a single figure or ratio (company-figures).
 metadata:
   kind: recipe
-  version: 0.4.4
+  version: 0.5.0
 ---
 
 # Company tear sheet

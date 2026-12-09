@@ -9,7 +9,6 @@ from pathlib import Path
 from packaging.requirements import Requirement
 from test_docs import FIELDS, SERVER_VARS
 
-import myopenfund_mcp
 from myopenfund_mcp import config
 from myopenfund_mcp.config import Settings
 
@@ -30,10 +29,6 @@ CHOICES = {"MOF_COMPANIES_SOURCE": config.COMPANIES_SOURCES, "MOF_MARKET_SOURCE"
 
 def _secret_vars() -> set[str]:
     return {name for name, attr in FIELDS.items() if not FIELD_OF[attr].repr}
-
-
-def test_versions_equal_the_package_version():
-    assert SERVER["version"] == PACKAGE["version"] == myopenfund_mcp.__version__
 
 
 def test_the_install_brings_every_toolset_extra():

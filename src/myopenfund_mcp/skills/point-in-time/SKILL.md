@@ -3,7 +3,7 @@ name: point-in-time
 description: What was publicly known about an SEC filer's figures at a past date (as_of), when each value became public (known_at), restatements, filing times (accepted_utc) for backtests and event studies. Use for "as of", "known then", "restated?", "when was it filed". Not for latest figures (company-figures).
 metadata:
   kind: base
-  version: 0.4.4
+  version: 0.5.0
 ---
 
 # Point in time

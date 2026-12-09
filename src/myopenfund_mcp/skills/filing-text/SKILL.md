@@ -3,7 +3,7 @@ name: filing-text
 description: Text of SEC filings (10-K, 10-Q) - what management says (MD&A, risk factors, capex funding, segments), verbatim quotes with citations, what changed between two filings. Fetch, search, read. Use for "what does it say", "quote", "what's new". Not for figures or ratios (company-figures).
 metadata:
   kind: base
-  version: 0.4.4
+  version: 0.5.0
 ---
 
 # Filing text
