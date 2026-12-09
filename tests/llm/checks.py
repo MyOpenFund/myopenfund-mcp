@@ -175,7 +175,9 @@ _UNITS_SENTENCE = re.compile(r"^\W*(?:(?:all\s+)?(?:dollar\s+)?(?:figures|amount
                              # stated.", "Figures are from SEC filings via the store, in USD billions unless noted."
                              r"|^\W*(?:all\s+)?(?:(?:dollar\s+)?(?:figures|amounts|values|numbers)|dollars|they)"
                              # bench audit 2026-12-09 (2): "Figures come from SEC XBRL filings and are in US$ billions."
-                             r"(?:\s+(?:are\s+)?in|[^.;:]{0,100}?(?:,|\s+and\s+are)\s*in)\s+(?:USD\s*|US\$\s*|U\.S\.\s+dollars?\s+|\$\s*)?"
+                             # bench audit 2026-12-09 (3): "Figures are in US dollars, billions."
+                             r"(?:\s+(?:are\s+)?in|[^.;:]{0,100}?(?:,|\s+and\s+are)\s*in)\s+"
+                             r"(?:USD\s*|US\$\s*|U\.?S\.?\s+dollars?,?\s+|\$\s*)?"
                              r"(?:billions?|bn|millions?|mn)\b", re.IGNORECASE)
 #: a header, heading or label that names millions itself: a units line never overrides it
 _MILLIONS = re.compile(r"\bmillions?\b|\bmn\b|\$\s?m\b|\(\$m\)", re.IGNORECASE)
@@ -278,8 +280,8 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
     column header of its cell, the row's first cell, the row and the cell itself (five parts joined by
     '\u2016'); each with the latest heading line above it. A bare
     number in a table takes the unit its column header, heading or a units line names ("Revenue ($bn)",
-    "USD billions."): a units line holds until the next heading, or for the whole answer when it comes before any
-    section heading (under the title at most); a section heading naming a unit is its section's units line. URLs,
+    "USD billions.") or the table's corner cell ("| $bn | FY2022 |"): a units line holds until the next heading,
+    or for the whole answer when it comes before any section heading (under the title at most); a section heading naming a unit is its section's units line. URLs,
     a <think> block and
     (with `quotes`) quoted spans are not read for the value."""
     out: list[str] = []
@@ -313,9 +315,12 @@ def value_contexts(answer: str, value: float, *, pct: bool = False, quotes: bool
             row = "| " + " | ".join(cells) + " |"
         else:
             group, row = (cells[0] if cells else ""), stripped
+        # bench audit 2026-12-09 (3): a unit in the table's corner cell ("| $bn | FY2022 | FY2023 |") is the
+        # unit of its cells, as a column header naming it would be
+        corner = header[0] if header else ""
         for j, cell in enumerate(cells):
             column = header[j] if j < len(header) else ""
-            own = f"{heading} {column}"
+            own = f"{heading} {column} {corner}" if j else f"{heading} {column}"
             scales = _scales(own if _MILLIONS.search(f"{own} {cells[0]}") else f"{own} {units}")
             # bench audit 2026-12-09 (2): "| Company | ... | Operating margin (%) |" over "| Alphabet | ... | 36.2 |"
             pct_unit = bool(_PCT_UNIT.search(column) or (j and _PCT_UNIT.search(cells[0])))

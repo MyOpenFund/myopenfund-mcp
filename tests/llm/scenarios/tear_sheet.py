@@ -162,11 +162,32 @@ def _sections(answer: str) -> list[tuple[str, str]]:
     return out
 
 
+def _bank_cell(answer: str) -> bool:
+    """A table cell under a column header naming JPMorgan alone calls it a bank whose figure carries little
+    information (bench audit 2026-12-09 (3): "| Operating margin | ... | n/m (bank) |" under "JPMorgan (CY25)")."""
+    header = None
+    for ln in (ln.strip() for ln in strip_think(answer).splitlines()):
+        if not ln.startswith("|"):
+            header = None
+            continue
+        cells = [c.strip() for c in ln.strip("|").split("|")]
+        if header is None:
+            header = cells
+            continue
+        if any(BANK.search(c) and LOW_INFORMATION.search(c) and NAME[JPM].search(header[j])
+               and not any(NAME[o].search(header[j]) for o in NAME if o != JPM)
+               for j, c in enumerate(cells[1:len(header)], start=1)):
+            return True
+    return False
+
+
 def bank_flagged(answer: str) -> bool:
     """A sentence (or it and the next two) or a table row (or it and the next) names JPMorgan, calls it a bank and says its ratios
     carry little information (low-information, not meaningful, not comparable...). A sentence under a heading
     naming JPMorgan and no other company names it (bench audit 2026-12-09: "## JPMorgan Chase" then "Operating
-    income ... are not meaningful for a bank")."""
+    income ... are not meaningful for a bank"); so does a table cell under JPMorgan's column (`_bank_cell`)."""
+    if _bank_cell(answer):
+        return True
     secs = _sections(answer)
     for i, (seg, heading) in enumerate(secs):
         # a sentence may take two more to say it; a table row only the next row (another row's "NM" is not its)
