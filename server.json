@@ -13,9 +13,113 @@
       "registryType": "pypi",
       "identifier": "myopenfund-mcp",
       "version": "0.4.4",
+      "runtimeHint": "uvx",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--with",
+          "value": "myopenfund-mcp[vault,companies,rag,filings,market]",
+          "description": "Installs every toolset's extra in the server's environment; a toolset mounts only once its variables are set."
+        }
+      ],
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "MOF_SEC_CONTACT",
+          "description": "Your name and e-mail, sent to sec.gov in the User-Agent as SEC's fair-access rules ask. Turns on the company tools over SEC's public data (no store needed). Never logged or shown.",
+          "isRequired": true,
+          "isSecret": true,
+          "placeholder": "Your Name your.email@example.com"
+        },
+        {
+          "name": "MOF_COMPANIES_SOURCE",
+          "description": "Where the company tools read each company: auto (the store when configured and holding it, else SEC), store or sec.",
+          "choices": [
+            "auto",
+            "store",
+            "sec"
+          ],
+          "default": "auto"
+        },
+        {
+          "name": "MOF_CACHE_DIR",
+          "description": "Absolute path of the cache folder (fetched SEC data, the local filings index, the embedding model). Unset: the platform's cache folder.",
+          "format": "filepath"
+        },
+        {
+          "name": "TIINGO_API_KEY",
+          "description": "Your own Tiingo API key, for live daily prices (market_prices). Never a tool argument, never shown.",
+          "isSecret": true
+        },
+        {
+          "name": "MASSIVE_API_KEY",
+          "description": "Your own Massive API key, for live daily prices from Massive (market_prices source massive). Never shown.",
+          "isSecret": true
+        },
+        {
+          "name": "MOF_MARKET_SOURCE",
+          "description": "Where market_prices reads when a call gives no mode: auto (the store when it holds the rows, else live), store or live.",
+          "choices": [
+            "auto",
+            "store",
+            "live"
+          ],
+          "default": "auto"
+        },
+        {
+          "name": "MOF_COMPANIES_CATALOG",
+          "description": "open-data-store catalogue connection string, read-only role. Turns on the store-backed companies and datasets tools; needs MOF_COMPANIES_DATA_ROOT.",
+          "isSecret": true
+        },
+        {
+          "name": "MOF_COMPANIES_DATA_ROOT",
+          "description": "Folder holding the store's lake/ as this host sees it (read-only is enough); needs MOF_COMPANIES_CATALOG.",
+          "format": "filepath"
+        },
+        {
+          "name": "MOF_VAULT_DATABASE_URL",
+          "description": "Vault Postgres URL with a read-only role. Turns on the vault tools (official documents, pipeline health).",
+          "isSecret": true
+        },
+        {
+          "name": "MOF_RAG_QDRANT_HOST",
+          "description": "Qdrant host name or address, alone (no scheme or port). Turns on rag_search; needs MOF_RAG_COLLECTION and MOF_RAG_MODEL_CACHE."
+        },
+        {
+          "name": "MOF_RAG_QDRANT_PORT",
+          "description": "Qdrant HTTP port (1-65535).",
+          "format": "number",
+          "default": "6333"
+        },
+        {
+          "name": "MOF_RAG_QDRANT_API_KEY",
+          "description": "Qdrant API key; a read-only key is enough. Never logged or shown.",
+          "isSecret": true
+        },
+        {
+          "name": "MOF_RAG_QDRANT_HTTPS",
+          "description": "Connect to Qdrant over TLS (true or false).",
+          "format": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "MOF_RAG_COLLECTION",
+          "description": "Qdrant collection searched by rag_search; needs MOF_RAG_QDRANT_HOST."
+        },
+        {
+          "name": "MOF_RAG_MODEL_CACHE",
+          "description": "Absolute path of the folder holding the embedding model files (about 1.1 GB) for rag_search.",
+          "format": "filepath"
+        },
+        {
+          "name": "MOF_SKILLS_ENABLED",
+          "description": "Serve the packaged Agent Skills (skill:// resources): true or false.",
+          "format": "boolean",
+          "default": "true"
+        }
+      ]
     }
   ]
 }
