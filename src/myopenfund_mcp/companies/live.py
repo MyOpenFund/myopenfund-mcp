@@ -558,6 +558,17 @@ class LiveSource:
             listed = list_filings(entry.archive, forms=self.positions_forms, period_from=None, period_to=None)
         return any(r.accepted is not None and r.accepted > facts_at for r in listed)
 
+    def _facts_lag(self, cik: str, entry: _Entry, counting: _Counting, started: datetime) -> bool:
+        """After a build: whether its companyfacts is a disk-cache hit (fetched before the build
+        ``started``) that lacks the newest filing's facts while that filing is recent enough for
+        companyfacts to still be catching up (``_behind``'s lag test, which the hourly recheck runs)."""
+        from company_corpus.sources.edgar_xbrl import COMPANYFACTS_URL
+
+        facts_at = counting.fetched.get(COMPANYFACTS_URL.format(cik=cik))
+        if facts_at is None or entry.tables is None or facts_at >= started:
+            return False  # just fetched from SEC: asking again would not bring the facts sooner
+        return self._behind(entry, entry.archive)
+
     def _positions(self, cik: str, entry: _Entry, accessions: set, counting: _Counting) -> _Entry:
         """Fetch the positions of ``accessions`` and add them to the entry: company-corpus's
         ``filing_positions`` per filing, then the producer's ``statement_rows``, as
@@ -613,8 +624,11 @@ class LiveSource:
             with self._lock:
                 entry = self._entries.get(cik)
             if entry is None or entry.no_facts or not self._fresh(entry.at, self._facts_ttl_s):
+                started = self._now()
                 entry = self._base(cik, counting)
-                if self._facts_predate_a_filing(cik, entry, counting):
+                if self._facts_predate_a_filing(cik, entry, counting) or self._facts_lag(
+                    cik, entry, counting, started
+                ):
                     entry = self._base(cik, counting, refetch_facts=True)
             elif self._recheck_due(cik, entry):
                 # the filing list first (kept by the build: _base reads it again from there)
