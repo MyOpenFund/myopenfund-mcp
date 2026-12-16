@@ -1219,7 +1219,7 @@ unknown token is rejected with HTTP `401` before any tool runs.
 - One token per client, each with its tier, in `MOF_MCP_TOKENS` as `client:sha256hex[:tier]`,
   comma-separated. Client ids are 1-32 characters of `A-Z a-z 0-9 _ . -`. The client id appears in the
   audit log line of every tool call (`tool=... client=... outcome=... ms=...`, on stderr; arguments are
-  never logged).
+  never logged) and of every resource read (`resource=<uri> client=... outcome=... ms=...`).
 - Make a token with `myopenfund-mcp hash-token <client> [--tier read|act]` (in a container:
   `docker compose run --rm mcp myopenfund-mcp hash-token <client>`). It **generates** a random 256-bit
   token, prints it on stderr, and prints the `MOF_MCP_TOKENS` entry alone on stdout. Give the token to that client only; the

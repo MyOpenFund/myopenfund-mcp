@@ -1485,3 +1485,12 @@ async def test_metric_gap_row_kept_when_concept_filter_excludes_its_input(ytd_st
     assert {r["key"] for r in res["rows"] if r["kind"] == "concept"} == {"revenue"}
     (gap,) = [r for r in res["rows"] if r["derived"] == "ambiguous input"]
     assert gap["ambiguous_inputs"][0]["concept"] == "capex"
+
+
+@pytest.mark.parametrize("tool", ["companies_facts", "companies_fundamentals"])
+async def test_a_bare_number_as_of_is_refused_not_read_as_1970(store, tool):
+    """A compact date ("20250607") or a year ("2025") would be read as seconds since 1970."""
+    async with _client(store) as c:
+        for bad in ("20250607", "2025", 1749254400):
+            with pytest.raises(ToolError, match="not a number"):
+                await c.call_tool(tool, {"companies": ["AAPL"], "as_of": bad})

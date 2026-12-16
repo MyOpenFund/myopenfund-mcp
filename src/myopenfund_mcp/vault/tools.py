@@ -262,6 +262,8 @@ def register_vault_resources(root: FastMCP, reader: VaultReader, settings: Setti
     async def document(doc_id: str) -> str:
         """The metadata of the documents with this doc_id, one per corpus holding it, as a JSON list
         (same content as vault_get_document without corpus)."""
+        if len(doc_id) > MAX_ARG_CHARS:  # the tool's schema refuses it too
+            raise ResourceError(f"[{INVALID_ARGUMENT}] doc_id is longer than {MAX_ARG_CHARS} characters")
         rows = await _call(reader.get_document, doc_id=doc_id, corpus=None)
         if not rows:
             raise ResourceError(f"[{NOT_FOUND}] no document {doc_id!r}")
