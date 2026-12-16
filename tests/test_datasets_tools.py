@@ -356,3 +356,12 @@ def test_store_read_has_no_source_filter(market_store, monkeypatch):
     monkeypatch.setattr(Store, "read_asof", spy)
     rows = market_store.read("prices", as_of=dt.datetime.now(dt.UTC), filters=None, columns=None, limit=None)
     assert seen == [("prices", None)] and len(rows) == 10
+
+
+@pytest.mark.parametrize("tool", ["datasets_read_asof", "datasets_export_csv"])
+async def test_a_bare_number_as_of_is_refused_not_read_as_1970(store, tool):
+    """A compact date ("20250607") or a year ("2025") would be read as seconds since 1970."""
+    async with _client(store) as c:
+        for bad in ("20250607", "2025", 1749254400):
+            with pytest.raises(ToolError, match="not a number"):
+                await c.call_tool(tool, {"dataset": "fundamentals", "as_of": bad})

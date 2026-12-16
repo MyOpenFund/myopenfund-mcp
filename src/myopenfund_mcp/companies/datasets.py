@@ -1,7 +1,6 @@
 """The `datasets` toolset: what the store holds and structured as-of reads (no free SQL)."""
 from __future__ import annotations
 
-import datetime as dt
 from typing import Annotated
 
 from fastmcp import FastMCP
@@ -10,7 +9,7 @@ from pydantic import Field
 from ..auth import tier_check
 from ..config import Settings
 from ..paging import MAX_OFFSET, cap_result, clamp_limit, decode_cursor, encode_cursor
-from .common import AS_OF_DESCRIPTION, READ_ONLY, parse_as_of, rows_to_utc, store_call
+from .common import AS_OF_DESCRIPTION, READ_ONLY, AsOf, parse_as_of, rows_to_utc, store_call
 
 FilterScalar = str | int | float | bool
 FilterValue = FilterScalar | list[FilterScalar]
@@ -76,7 +75,7 @@ def build_datasets_toolset(store, settings: Settings, *, auth_enabled: bool) -> 
         dataset: Annotated[str, Field(description="Name from datasets_list", max_length=MAX_NAME_CHARS)],
         filters: Annotated[dict[str, FilterValue] | None, Field(description=FILTERS_DESCRIPTION)] = None,
         columns: Annotated[list[str] | None, Field(description="Columns to return; omitted = all")] = None,
-        as_of: Annotated[dt.datetime | None, Field(description=AS_OF_DESCRIPTION)] = None,
+        as_of: Annotated[AsOf, Field(description=AS_OF_DESCRIPTION)] = None,
         vintages: Annotated[bool, Field(
             description="Every version known at as_of, not only the latest per natural key")] = False,
         limit: Annotated[int | None, Field(
@@ -97,7 +96,7 @@ def build_datasets_toolset(store, settings: Settings, *, auth_enabled: bool) -> 
         dataset: Annotated[str, Field(description="Name from datasets_list", max_length=MAX_NAME_CHARS)],
         filters: Annotated[dict[str, FilterValue] | None, Field(description=FILTERS_DESCRIPTION)] = None,
         columns: Annotated[list[str] | None, Field(description="Columns to return; omitted = all")] = None,
-        as_of: Annotated[dt.datetime | None, Field(description=AS_OF_DESCRIPTION)] = None,
+        as_of: Annotated[AsOf, Field(description=AS_OF_DESCRIPTION)] = None,
         vintages: Annotated[bool, Field(
             description="Every version known at as_of, not only the latest per natural key")] = False,
         limit: Annotated[int | None, Field(

@@ -9,7 +9,7 @@ from functools import partial
 import anyio
 from fastmcp.exceptions import ToolError
 
-from ..asof import AS_OF_DESCRIPTION, parse_as_of  # noqa: F401 -- re-exported to the companies tools
+from ..asof import AS_OF_DESCRIPTION, AsOf, parse_as_of  # noqa: F401 -- re-exported to the companies tools
 from ..errors import (
     BACKEND_UNAVAILABLE,
     INVALID_ARGUMENT,

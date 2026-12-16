@@ -78,9 +78,9 @@ from fastmcp import FastMCP
 from market_data import api
 from market_data.adapters import massive, tiingo
 from open_data_store.contracts.standard.market import INSTRUMENT_IDENTIFIERS
-from pydantic import BeforeValidator, Field
+from pydantic import Field
 
-from ..asof import AS_OF_DESCRIPTION, no_bare_number, parse_as_of
+from ..asof import AS_OF_DESCRIPTION, AsOf, parse_as_of
 from ..auth import tier_check
 from ..config import Settings
 from ..errors import (
@@ -535,7 +535,7 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
             description="raw: closes, volumes, currency; total_return: an index based 1.0 on the first "
                         "session of the range with a price (dividends reinvested, splits applied)")] = "raw",
         mode: Annotated[Literal["auto", "store", "live"] | None, Field(description=MODE_DESCRIPTION)] = None,
-        as_of: Annotated[dt.datetime | None, BeforeValidator(no_bare_number), Field(description=AS_OF_HELP)] = None,
+        as_of: Annotated[AsOf, Field(description=AS_OF_HELP)] = None,
     ) -> dict:
         """Daily prices of a few instruments over a date range, raw or as a total-return index, from the
         store or fetched live (see `mode`). Every row says where it comes from (`source`: store or live,
