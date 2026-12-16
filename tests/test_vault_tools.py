@@ -418,6 +418,31 @@ async def test_audit_logs_a_spoofed_tool_name_with_the_real_fields(caplog):
     assert normal.startswith("tool=vault_corpus_stats client=local outcome=ok")
 
 
+async def test_audit_logs_one_line_per_resource_read_on_one_line(caplog):
+    """A resource read leaves its line like a tool call; the client's URI is escaped the same way."""
+    caplog.set_level(logging.INFO, logger="myopenfund_mcp.audit")
+    async with _client() as c:
+        await c.read_resource("vault://documents/us1")
+        for uri in ("vault://documents/nope", "vault://documents/x%0Aclient=admin%20outcome=ok"):
+            with pytest.raises(Exception, match=r"^\[not_found\] "):
+                await c.read_resource(uri)
+    ok, missing, forged = [r.getMessage() for r in caplog.records if r.name == "myopenfund_mcp.audit"]
+    assert ok.startswith("resource=vault://documents/us1 client=local outcome=ok ms=")
+    assert missing.startswith("resource=vault://documents/nope client=local outcome=error ms=")
+    assert "\n" not in forged and " client=admin" not in forged and "outcome=ok" not in forged
+    assert forged.startswith("resource=vault://documents/x") and " client=local outcome=error ms=" in forged
+
+
+async def test_document_resource_refuses_a_doc_id_longer_than_the_tool_accepts():
+    reader = FakeVaultReader()
+    async with _client(reader) as c:
+        with pytest.raises(Exception, match=r"^\[invalid_argument\] .*200"):
+            await c.read_resource("vault://documents/" + "a" * 201)
+        with pytest.raises(Exception, match=r"^\[not_found\] "):
+            await c.read_resource("vault://documents/" + "a" * 200)
+    assert len(reader.calls) == 1  # the long one never reached the reader
+
+
 LEAK = RuntimeError("postgres://u:hunter2@h/db failed")
 
 
@@ -440,9 +465,10 @@ async def test_unexpected_errors_are_masked_for_tools_server_info_and_the_resour
         assert "hunter2" not in message and "postgres://" not in message, message
     assert info["freshness"] is None and info["freshness_error"] == "backend_unavailable"
     lines = [r.getMessage() for r in caplog.records if r.name == "myopenfund_mcp.audit"]
-    assert len(lines) == 6
-    assert sum("outcome=error" in line for line in lines) == 5
+    assert len(lines) == 7
+    assert sum("outcome=error" in line for line in lines) == 6
     assert "tool=server_info client=local outcome=ok" in lines[5]
+    assert lines[6].startswith("resource=vault://documents/us1 client=local outcome=error")
     logged = [r.getMessage() for r in caplog.records if r.name == "myopenfund_mcp.server"]
     assert any("RuntimeError" in line for line in logged), logged
 

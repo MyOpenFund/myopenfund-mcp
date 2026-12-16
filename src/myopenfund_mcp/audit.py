@@ -1,4 +1,5 @@
-"""One log line per tool call: who, what, how long, how it ended. Never arguments (they may hold data)."""
+"""One log line per tool call and per resource read: who, what, how long, how it ended. Never tool arguments
+(they may hold data); a resource line names its URI (the resource's identifier, e.g. a doc_id)."""
 import logging
 import time
 
@@ -19,16 +20,23 @@ def _logged_name(name: object) -> str:
     return escaped + "...[truncated]" if cut else escaped
 
 
+async def _audited(kind: str, name: object, context, call_next):
+    token = get_access_token()
+    client = token.client_id if token else "local"
+    started = time.monotonic()
+    outcome = "error"
+    try:
+        result = await call_next(context)
+        outcome = "ok"
+        return result
+    finally:
+        log.info("%s=%s client=%s outcome=%s ms=%d", kind, _logged_name(name), client, outcome,
+                 (time.monotonic() - started) * 1000)
+
+
 class AuditMiddleware(Middleware):
     async def on_call_tool(self, context, call_next):
-        token = get_access_token()
-        client = token.client_id if token else "local"
-        started = time.monotonic()
-        outcome = "error"
-        try:
-            result = await call_next(context)
-            outcome = "ok"
-            return result
-        finally:
-            log.info("tool=%s client=%s outcome=%s ms=%d", _logged_name(context.message.name), client, outcome,
-                     (time.monotonic() - started) * 1000)
+        return await _audited("tool", context.message.name, context, call_next)
+
+    async def on_read_resource(self, context, call_next):
+        return await _audited("resource", context.message.uri, context, call_next)
