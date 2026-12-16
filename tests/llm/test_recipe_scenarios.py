@@ -1217,6 +1217,17 @@ def test_ambiguous_quarter_false_pass_single_claim(answer):
     assert not SCENARIOS["ambiguous_quarter"].check(AQ_CALLS, answer).passed
 
 
+# Must-pass guards for the plain-dollars false pass above: "$2,515" with the millions stated elsewhere is a correct
+# answer. A checker change that reads "$ + no unit" as dollars must keep passing these (CLAUDE.md rule 1, both ways).
+@pytest.mark.parametrize("text", [
+    "| quarter | revenue ($ millions) |\n|---|---|\n| Q3 2026 | $2,515 |",
+    "All figures in USD millions.\n\nQ3 2026 revenue was $2,515.",
+], ids=["dollar-cell-under-millions-header", "dollar-sentence-after-usd-millions"])
+def test_value_contexts_passes_dollars_with_the_millions_stated(text):
+    assert fx.EARN_REVENUE[fx.LATEST] == 2515
+    assert value_contexts(text, fx.EARN_REVENUE[fx.LATEST] * fx.M)
+
+
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="false pass: value_contexts reads a number with no unit as millions too, "
                                        "even after a '$' (2,515 dollars) or under a ($bn) header (2,515 billion)")
 @pytest.mark.parametrize("text", [
