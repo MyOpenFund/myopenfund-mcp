@@ -12,8 +12,8 @@ TOOL_NAME_LOG_CHARS = 128
 
 
 def _logged_name(name: object) -> str:
-    """The client's tool name, safe in a `key=value` line: control characters, spaces and `=` escaped (a
-    newline cannot forge a line, `x client=admin` cannot forge a field), cut to TOOL_NAME_LOG_CHARS."""
+    """The client's tool name or resource URI, safe in a `key=value` line: control characters, spaces and `=`
+    escaped (a newline cannot forge a line, `x client=admin` cannot forge a field), cut to TOOL_NAME_LOG_CHARS."""
     name = str(name)
     cut = len(name) > TOOL_NAME_LOG_CHARS
     escaped = repr(name[:TOOL_NAME_LOG_CHARS])[1:-1].replace(" ", "\\x20").replace("=", "\\x3d")
@@ -39,4 +39,6 @@ class AuditMiddleware(Middleware):
         return await _audited("tool", context.message.name, context, call_next)
 
     async def on_read_resource(self, context, call_next):
-        return await _audited("resource", context.message.uri, context, call_next)
+        # the query string and fragment may carry a secret: the line names the resource only
+        uri = str(context.message.uri).split("?", 1)[0].split("#", 1)[0]
+        return await _audited("resource", uri, context, call_next)

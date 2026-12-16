@@ -433,6 +433,17 @@ async def test_audit_logs_one_line_per_resource_read_on_one_line(caplog):
     assert forged.startswith("resource=vault://documents/x") and " client=local outcome=error ms=" in forged
 
 
+async def test_audit_drops_the_query_string_and_fragment_of_a_resource_uri(caplog):
+    """A query string or fragment may carry a secret: the line names the resource only."""
+    caplog.set_level(logging.INFO, logger="myopenfund_mcp.audit")
+    async with _client() as c:
+        with pytest.raises(Exception, match=r"^\[not_found\] "):
+            await c.read_resource("vault://documents/a?token=secret#frag")
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "myopenfund_mcp.audit"]
+    assert line.startswith("resource=vault://documents/a client=local outcome=error ms=")
+    assert "secret" not in line and "frag" not in line and "?" not in line
+
+
 async def test_document_resource_refuses_a_doc_id_longer_than_the_tool_accepts():
     reader = FakeVaultReader()
     async with _client(reader) as c:
