@@ -1274,6 +1274,35 @@ def test_a_first_build_refetches_companyfacts_that_lag_a_recent_filing(tmp_path,
         second.close()
 
 
+def test_a_failed_first_build_refetch_is_retried_after_the_failure_ttl(tmp_path, clock):
+    """The first build stores the tables read from disk, then the companyfacts refetch fails: the next
+    call after MOF_SEC_FAILURE_TTL_S asks SEC again rather than serving the old tables for an hour."""
+    from myopenfund_mcp.live.cache import DiskCache
+    from myopenfund_mcp.live.sec import CachedSec
+
+    cache, sec = DiskCache(tmp_path, max_bytes=10**8), _FailingSec()
+    real_now = datetime.now(UTC)
+    first = LiveSource(CachedSec(sec, cache), _settings(), clock=clock, now=lambda: real_now)
+    first.concept_rows(AAPL, LATER)
+    first.close()
+    _age(cache, AAPL_FACTS, real_now - timedelta(hours=2))  # companyfacts read 2 h ago
+    _list_new_quarter(sec, real_now - timedelta(hours=1))  # a 10-Q since; the list is read again
+    _age(cache, AAPL_SUB, real_now - timedelta(hours=3))  # expired on disk: SEC answers
+    second = LiveSource(CachedSec(sec, cache), _settings(), clock=clock, now=lambda: real_now)
+    try:
+        sec.fail[AAPL_FACTS] = SecUnavailable("down")
+        with pytest.raises(SecUnavailable):
+            second.concept_rows_dated(AAPL, LATER)
+        clock.t += 61  # past MOF_SEC_FAILURE_TTL_S, well before the hourly recheck
+        del sec.fail[AAPL_FACTS]
+        n = len(sec.calls)
+        _, fetched = second.concept_rows_dated(AAPL, LATER)
+        assert [m for u, m in sec.calls[n:] if u == AAPL_FACTS] == [0]  # asked SEC again
+        assert fetched >= real_now - timedelta(seconds=5)  # not the 2 h old tables
+    finally:
+        second.close()
+
+
 def test_a_filing_list_from_the_disk_cache_expires_with_its_age(tmp_path, clock):
     cache, sec, cached = _cached(tmp_path)
     real_now = datetime.now(UTC)

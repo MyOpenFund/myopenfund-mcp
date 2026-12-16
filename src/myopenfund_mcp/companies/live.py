@@ -629,7 +629,15 @@ class LiveSource:
                 if self._facts_predate_a_filing(cik, entry, counting) or self._facts_lag(
                     cik, entry, counting, started
                 ):
-                    entry = self._base(cik, counting, refetch_facts=True)
+                    try:
+                        entry = self._base(cik, counting, refetch_facts=True)
+                    except Exception as exc:
+                        if sec_error_code(exc) is not None or isinstance(exc, LiveDataError):
+                            # the tables just stored are older than a listed filing: recheck them
+                            # after MOF_SEC_FAILURE_TTL_S, not at the next filing-list expiry
+                            retry_at = self._clock() - self._submissions_ttl_s + self._failure_ttl_s
+                            self._store(cik, replace(entry, checked=min(entry.checked, retry_at)))
+                        raise
             elif self._recheck_due(cik, entry):
                 # the filing list first (kept by the build: _base reads it again from there)
                 try:
