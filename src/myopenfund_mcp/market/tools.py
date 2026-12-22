@@ -60,6 +60,11 @@ adapter asks for (Tiingo's hourly budget, Massive's 5 requests a minute, a ``Ret
 after it is ``[limit_exceeded]`` with the wait, at once. A fetch past its time budget all the same (a slow
 answer) is abandoned, not stopped (a worker thread cannot be): it may still finish and spend its quota, and
 it keeps its slot until it ends.
+
+A live Massive fetch that reaches the sessions from 2026-12-07 on is refused with ``[invalid_argument]`` before
+any request while the installed market-data is older than 0.3.0: Massive has stamped the bars of those sessions
+on the evening before since then, and an older market-data dates them by that evening, so each session carries
+the close of the next one (`_massive_misdates`). Stored rows are read as they are.
 """
 from __future__ import annotations
 
@@ -74,6 +79,7 @@ from functools import partial
 from typing import Annotated, Literal
 
 import anyio
+import market_data
 from fastmcp import FastMCP
 from market_data import api
 from market_data.adapters import massive, tiingo
@@ -110,6 +116,10 @@ STORE_UNAVAILABLE = "store_unavailable"
 KEY_ENVS = {tiingo.SOURCE_CODE: tiingo.API_KEY_ENV, massive.SOURCE_CODE: massive.API_KEY_ENV}
 _KEY_ERRORS = (tiingo.TiingoKeyError, massive.MassiveKeyError)
 _QUOTA_ERRORS = (tiingo.TiingoQuotaError,)
+#: the first session whose daily bar Massive stamps on the evening before (21:00 New York time, 23/5 trading),
+#: and the market-data release that dates such a bar right: before it, one session early
+MASSIVE_NEW_STAMPS = dt.date(2026, 12, 7)
+MASSIVE_DATES_FIXED_IN = (0, 3, 0)
 MAX_INSTRUMENT_CHARS = 64
 _SOURCE_CODE = re.compile(r"[a-z][a-z0-9_]{0,62}")  # open-data-store's source-code rule
 _CIK = re.compile(r"[0-9]+")
@@ -418,6 +428,14 @@ class _OutsidePlan(Exception):
         self.days, self.oldest = days, oldest
 
 
+def _massive_misdates(end: dt.date) -> bool:
+    """Whether the installed market-data would date live Massive bars of a range up to ``end`` one session early
+    (a version that cannot be read counts as one that does)."""
+    release = re.match(r"(\d+)\.(\d+)\.(\d+)", market_data.__version__)
+    fixed = release is not None and tuple(map(int, release.groups())) >= MASSIVE_DATES_FIXED_IN
+    return end >= MASSIVE_NEW_STAMPS and not fixed
+
+
 def _fetch_live(labels, start, end, code, adjust, factory: AdapterFactory, budget: _Budget):
     adapter = factory(code, budget)
     try:
@@ -606,6 +624,12 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
                 raise tool_error(MARKET_UNKNOWN_INSTRUMENT,
                                  f"{_listed(only_store)}: an instrument id or a source:symbol names an instrument "
                                  "through the store only; live sources take tickers")
+            if live_code == massive.SOURCE_CODE and _massive_misdates(last):
+                since, fixed_in = MASSIVE_NEW_STAMPS.isoformat(), ".".join(map(str, MASSIVE_DATES_FIXED_IN))
+                raise tool_error(INVALID_ARGUMENT,
+                                 f"live massive prices are refused from the session of {since} on: this server's "
+                                 f"market-data {market_data.__version__} dates them one session early (fixed in "
+                                 f"{fixed_in}). Use source tiingo, or end before {since}")
             budget = _Budget(settings.market_live_timeout_s,
                              default_max_wait_s=(tiingo if live_code == tiingo.SOURCE_CODE
                                                  else massive).DEFAULT_MAX_WAIT_S)

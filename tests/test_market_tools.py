@@ -3,10 +3,12 @@ is readable by every client, whatever its source's licence (described in the sto
 enforced); the user's own file sources are served like any other. Synthetic store and fake live source:
 tests/market_fixture.py.
 """
+import datetime as dt
 import json
 import sys
 import threading
 import time
+from zoneinfo import ZoneInfo
 
 import anyio
 import anyio.lowlevel
@@ -16,7 +18,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from http_server import free_port, serve
 
-pytest.importorskip("market_data", reason="the [market] extra is not installed")
+market_data = pytest.importorskip("market_data", reason="the [market] extra is not installed")
 
 from market_fixture import (
     CIK1,
@@ -681,6 +683,107 @@ async def test_massive_401_is_a_refused_key():
     async with Client(build_server(Settings(), market_adapter=_fake_massive(401, []))) as c:
         with pytest.raises(ToolError, match=r"^\[market_key_missing\].*massive.*MASSIVE_API_KEY"):
             await _call(c, instruments=["AAA"], mode="live", source="massive")
+
+
+# --- live Massive prices of the sessions market-data dates one session early ------------------------
+#: true closes by session around the change: Massive stamps the daily bar of a session at midnight New York time
+#: up to Friday 2026-12-04, and at 21:00 on the evening before from Monday 2026-12-07 (23/5 trading)
+MASSIVE_SESSIONS = {dt.date(2026, 12, 3): 100.0, dt.date(2026, 12, 4): 101.0, dt.date(2026, 12, 7): 110.0,
+                    dt.date(2026, 12, 8): 120.0, dt.date(2026, 12, 9): 130.0, dt.date(2026, 12, 10): 140.0,
+                    dt.date(2026, 12, 11): 150.0}
+NEW_STAMPS = dt.date(2026, 12, 7)
+
+
+def _massive_stamp(session: dt.date) -> int:
+    day, hour = (session, 0) if session < NEW_STAMPS else (session - dt.timedelta(days=1), 21)
+    return int(dt.datetime(day.year, day.month, day.day, hour, tzinfo=ZoneInfo("America/New_York")).timestamp()) * 1000
+
+
+def _massive_bars(requests: list):
+    """market-data's MassiveAdapter over the bars Massive sends for MASSIVE_SESSIONS (no dividend, no split)."""
+    from market_data.adapters.massive import MassiveAdapter
+
+    def answer(request):
+        requests.append(request)
+        bars = ([{"t": _massive_stamp(d), "o": c, "h": c, "l": c, "c": c, "v": 1000} for d, c in MASSIVE_SESSIONS.items()]
+                if "/v2/aggs/ticker/" in request.url.path else [])
+        return httpx.Response(200, json={"status": "OK", "adjusted": False, "results": bars})
+
+    def make(code, budget):
+        assert code == "massive"
+        return MassiveAdapter(KEY, transport=httpx.MockTransport(answer), sleep=lambda s: None, max_history_days=None,
+                              now=lambda: dt.datetime(2026, 12, 12, 12, tzinfo=dt.UTC))
+    return make
+
+
+@pytest.mark.parametrize("start, end, mode, adjust", [
+    ("2026-12-03", "2026-12-11", "live", "raw"),
+    ("2026-12-03", "2026-12-11", "auto", "total_return"),  # auto: the store holds no such session, so live
+    ("2026-12-07", "2026-12-07", "live", "raw"),
+    ("2026-12-14", "2027-01-15", "auto", "raw"),
+])
+async def test_live_massive_prices_from_2026_12_07_are_refused(monkeypatch, market_store, start, end, mode, adjust):
+    """market-data before 0.3.0 gives Monday the close of Tuesday, and so on: a price from the future."""
+    monkeypatch.setattr(market_data, "__version__", "0.1.2")
+    requests: list = []
+    server = build_server(Settings(), companies_store=market_store, market_adapter=_massive_bars(requests))
+    async with Client(server) as c:
+        with pytest.raises(ToolError, match=r"^\[invalid_argument\].*massive.*2026-12-07.*market-data 0\.1\.2.*0\.3\.0"
+                                            r".*tiingo.*end before 2026-12-07"):
+            await _call(c, instruments=["AAA"], source="massive", mode=mode, adjust=adjust, start=start, end=end)
+    assert requests == []  # refused before any request
+
+
+@pytest.mark.parametrize("end", ["2026-12-04", "2026-12-06"])  # the last session with the old stamp; the Sunday
+async def test_live_massive_prices_before_2026_12_07_still_work(monkeypatch, end):
+    monkeypatch.setattr(market_data, "__version__", "0.1.2")
+    async with Client(build_server(Settings(), market_adapter=_massive_bars([]))) as c:
+        out = await _call(c, instruments=["AAA"], source="massive", start="2026-12-03", end=end)
+    assert [(r["session_date"], r["close"]) for r in out["rows"]] == [("2026-12-03", 100.0), ("2026-12-04", 101.0)]
+
+
+async def test_the_massive_refusal_ends_with_a_fixed_market_data(monkeypatch):
+    monkeypatch.setattr(market_data, "__version__", "0.3.0")
+    requests: list = []
+    async with Client(build_server(Settings(), market_adapter=_massive_bars(requests))) as c:
+        out = await _call(c, instruments=["AAA"], source="massive", start="2026-12-03", end="2026-12-11")
+    assert requests and out["returned"] > 2
+
+
+@pytest.mark.parametrize("version, misdates", [("0.1.1", True), ("0.2.0", True), ("0.3.0", False), ("0.10.0", False),
+                                               ("1.0.0", False), ("unknown", True)])
+def test_the_massive_refusal_reads_the_version(monkeypatch, version, misdates):
+    from myopenfund_mcp.market.tools import _massive_misdates
+
+    monkeypatch.setattr(market_data, "__version__", version)
+    assert _massive_misdates(NEW_STAMPS) is misdates
+    assert not _massive_misdates(NEW_STAMPS - dt.timedelta(days=1))
+
+
+def test_the_massive_refusal_follows_what_the_installed_market_data_does():
+    """The version rule against the real adapter: refused exactly while it misdates the new stamps."""
+    from market_data import api
+
+    from myopenfund_mcp.market.tools import _massive_misdates
+
+    days = [d for d in MASSIVE_SESSIONS if d >= NEW_STAMPS]
+    adapter = _massive_bars([])("massive", None)
+    rows = api.prices(["AAA"], days[0], days[-1], source="massive", profile="none", adapter=adapter).to_pylist()
+    right = {r["session_date"]: r["close"] for r in rows} == {d: MASSIVE_SESSIONS[d] for d in days}
+    assert _massive_misdates(days[-1]) is not right
+
+
+async def test_the_massive_refusal_leaves_the_other_live_source_alone(monkeypatch):
+    monkeypatch.setattr(market_data, "__version__", "0.1.2")
+    requests: list = []
+
+    def tiingo(code, budget):
+        return fake_tiingo(requests, now=lambda: dt.datetime(2026, 12, 12, 12, tzinfo=dt.UTC))
+
+    async with Client(build_server(Settings(), market_adapter=tiingo)) as c:
+        with pytest.raises(ToolError, match=r"^\[market_no_data\]"):  # the fake Tiingo has June 2025 only
+            await _call(c, instruments=["AAA"], start="2026-12-07", end="2026-12-11")
+    assert len(requests) == 1
 
 
 # --- start-up checks --------------------------------------------------------------------------------
