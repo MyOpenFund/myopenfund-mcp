@@ -80,6 +80,8 @@ INDEX_LOCKED_MESSAGE = (
 INDEX_CLOSED_MESSAGE = "the local filings index is closed (the server is shutting down)"
 INDEX_FAILED_MESSAGE = "the local filings index failed; try again later"
 IN_FLIGHT = ("queued", "fetching", "indexing")
+#: why a requested company is in a result's ``companies_without_results``
+NO_MATCHING_FILING, NOT_INDEXED, NO_PASSAGE = "no_matching_filing", "not_indexed", "no_passage"  # and NOT_FETCHED
 FORMS_DESCRIPTION = "Forms, e.g. ['10-K', '10-Q']; a base form includes its amendments ('10-K/A')"
 
 
@@ -287,8 +289,10 @@ def build_filings_toolset(
         "the period. `model_download` true = the embedding model (about 1.1 GB) is downloaded once first, "
         "so the first passages take a few minutes. A first call for a company may answer `[timeout]` while "
         "SEC answers slowly: call again (fetching again is harmless: a ready document stays ready, a "
-        "partial or failed one is resumed). Figures come from companies_fundamentals (standard items, "
-        "capex, ratios) or companies_facts (raw XBRL tags); filing text explains them."
+        "partial or failed one is resumed). `companies_without_results` names each requested company with no "
+        "filing of these forms in this period at SEC (`reason` `no_matching_filing`). Figures come from "
+        "companies_fundamentals (standard items, capex, ratios) or companies_facts (raw XBRL tags); filing "
+        "text explains them."
     )
 
     @fs.tool(auth=act, annotations=ACT, description=fetch_description)
@@ -347,6 +351,11 @@ def build_filings_toolset(
             "forms": wanted,
             "total": len(statuses),
             "model_download": download,
+            "companies_without_results": [
+                {"cik": h["cik"], "company": h["current_name"], "reason": NO_MATCHING_FILING}
+                for h, rs in zip(hits, found, strict=True)
+                if not rs
+            ],
             "documents": [_status_row(s, names) for s in statuses],
             "next": (
                 "call companies_search_filings now: passages are searchable as they are indexed"
@@ -411,7 +420,12 @@ def build_filings_toolset(
         chunk_id, text. Before quoting, read it in context with companies_read_filing(doc_id,
         chunk_id); cite `url` and `filed`. `indexed` = documents fully indexed out of those searched
         ("n/m"); a document still indexing is searched as far as it goes and listed in `not_ready`
-        (`not_ready_total` counts them all). `[index_not_ready]` = nothing searchable yet: its message
+        (`not_ready_total` counts them all). `companies_without_results` names each requested company
+        no hit is from, with the `reason`: `not_fetched` or `no_matching_filing` (nothing fetched for it
+        in these forms and period: call companies_fetch_filings), `not_indexed` (none of its filings is
+        fully indexed yet, so nothing can be said of it: search again in a minute, or fetch again the ones
+        partial or failed in `not_ready`), `no_passage` (searched, none of the hits is from its filings: search it alone or rephrase
+        before saying it has nothing). `[index_not_ready]` = nothing searchable yet: its message
         says whether to call again in a minute (indexing in progress) or to call
         companies_fetch_filings again (nothing in progress: partial or failed documents)."""
         text = query.strip()
@@ -434,6 +448,7 @@ def build_filings_toolset(
         with time_budget(settings, budget_s):
             if companies is not None:
                 names = await scope_companies(companies)
+            requested = list(names)
             known = await run("status")
             scope = [s.doc_id for s in known if companies is None or s.cik in names]
             if not scope:
@@ -487,9 +502,24 @@ def build_filings_toolset(
             }
             for h in found.hits
         ]
+        fetched, in_scope = {s.cik for s in known}, {s.cik for s in matched}
+        indexed = {s.cik for s in matched if s.state == "ready"}
+        with_hits = {h.source_code for h in found.hits}
         out = {
             "query": text,
             "indexed": f"{ready}/{len(matched)}",
+            "companies_without_results": [
+                {
+                    "cik": cik,
+                    "company": names.get(cik),
+                    "reason": NOT_FETCHED if cik not in fetched
+                    else NO_MATCHING_FILING if cik not in in_scope
+                    else NOT_INDEXED if cik not in indexed
+                    else NO_PASSAGE,
+                }
+                for cik in requested
+                if cik not in with_hits
+            ],
             "not_ready_total": len(found.not_ready),
             "not_ready": [
                 _status_row(s, names) for s in found.not_ready[: settings.filings_not_ready_listed]

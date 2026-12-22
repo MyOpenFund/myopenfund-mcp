@@ -36,9 +36,9 @@ freshness_unchecked`` (ruling R27). The check asks SEC for the filing lists of a
 companies at once (at most ``MOF_COMPANIES_MAX_CONCURRENCY`` requests running) and waits at most
 ``MOF_SEC_FRESHNESS_BUDGET_S``: the companies not checked by then are unchecked (the requests still
 running end in the background and fill the live source's memo for the next call). An SEC failure
-(unreachable, refused, no contact, closed) stops the check at once: the companies not answered
-yet are not asked, and no check is made for ``MOF_SEC_FAILURE_TTL_S``. A company whose own SEC
-answer cannot be read is unchecked alone. A company that must be read live while no SEC contact
+(unreachable, refused, an HTTP error other than 404 or 410, no contact, closed) stops the check at
+once: the companies not answered yet are not asked, and no check is made for
+``MOF_SEC_FAILURE_TTL_S``. A company whose own SEC answer cannot be read is unchecked alone. A company that must be read live while no SEC contact
 is configured raises :class:`LiveNotConfigured` (``[sec_contact_missing]``).
 
 Memory: nothing is remembered as a route. SEC's filing list per company is the live source's
@@ -61,8 +61,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal
 
-from ..errors import SEC_CONTACT_MISSING, SEC_REFUSED, SEC_UNAVAILABLE
-from .live import LiveClosed, LiveDataError, NoFacts, Warming, sec_error_code
+from .live import LiveClosed, LiveDataError, NoFacts, Warming, sec_down, sec_error_code
 from .store import StoreBadArgument, StoreUnknownDataset
 
 log = logging.getLogger("myopenfund_mcp.companies")
@@ -102,8 +101,6 @@ class LiveNotConfigured(RuntimeError):
         self.cik, self.reason = cik, reason
 
 
-#: Codes that mean SEC itself is out of reach (not one file's answer): the router stops asking for a while.
-_SEC_DOWN = (SEC_CONTACT_MISSING, SEC_REFUSED, SEC_UNAVAILABLE)
 #: Exceptions of a live call that already carry their own code (`companies.common.coded`).
 _CLASSIFIED = (LiveDataError, LiveClosed, Warming, NoFacts, LiveNotConfigured, StoreBadArgument, StoreUnknownDataset)
 
@@ -281,7 +278,7 @@ class SourceRouter:
                 log.warning(
                     "companies: SEC freshness check failed, answering from the store (%s)", type(exc).__name__
                 )
-                if sec_error_code(exc) in _SEC_DOWN or isinstance(exc, LiveClosed):  # SEC itself
+                if sec_down(exc) or isinstance(exc, LiveClosed):  # SEC itself, not one file's answer
                     with self._lock:
                         self._sec_down_until = self._clock() + self._failure_ttl_s
                     break

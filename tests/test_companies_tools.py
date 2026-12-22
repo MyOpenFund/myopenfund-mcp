@@ -261,6 +261,42 @@ async def test_ifrs_only_issuer_gives_empty_rows_not_an_error(store):
     assert res["rows"] == [] and res["dictionary_version"] is None
 
 
+@pytest.mark.parametrize("tool, args", [
+    ("companies_facts", {"tags": ["us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax"]}),
+    ("companies_fundamentals", {"concepts": ["revenue"]}),
+])
+async def test_a_requested_company_without_rows_is_named(store, tool, args):
+    """NatWest files under IFRS: beside Apple, an answer with Apple's rows only did not mention it."""
+    nwg = {"cik": NWG, "name": "NatWest Group plc"}
+    res = await _call(store, tool, {"companies": [AAPL, "NWG"], **args})
+    assert {r["cik"] for r in res["rows"]} == {AAPL} and res["companies_without_rows"] == [nwg]
+    # said on every page, about all of them: Apple's rows are on another page, not missing
+    async with _client(store) as c:
+        first = (await c.call_tool(tool, {"companies": [AAPL, "NWG"], "limit": 1, **args})).data
+        last = (await c.call_tool(tool, {"companies": [AAPL, "NWG"], "cursor": first["next_cursor"], **args})).data
+    assert first["companies_without_rows"] == last["companies_without_rows"] == [nwg]
+    # a company with rows, none in the period asked for
+    res = await _call(store, tool, {"companies": ["NWG", AAPL], "period_from": "2050-01-01", **args})
+    assert res["rows"] == [] and [c["cik"] for c in res["companies_without_rows"]] == [NWG, AAPL]
+    assert (await _call(store, tool, {"companies": [AAPL], **args}))["companies_without_rows"] == []
+
+
+async def test_filings_name_a_requested_company_without_filings():
+    from source_fakes import JPM, FakeLive, FakeStore
+
+    args = {"companies": ["JPM", "MSFT"], "forms": ["10-K"]}
+    res = await _routed_call(FakeStore(), FakeLive(refs=_msft_refs()), "companies_filings", args)
+    assert {r["name"] for r in res["rows"]} == {"MICROSOFT CORP"}
+    assert res["companies_without_rows"] == [{"cik": JPM, "name": "JPMORGAN CHASE & CO"}]
+
+
+async def test_the_data_tools_describe_companies_without_rows(store):
+    async with _client(store) as c:
+        tools = {t.name: t.description for t in await c.list_tools()}
+    for tool in ("companies_facts", "companies_fundamentals", "companies_filings"):
+        assert "`companies_without_rows`" in tools[tool], tool
+
+
 @pytest.mark.parametrize("args, code", [
     ({"companies": ["apple"]}, "ambiguous_company"),
     ({"companies": ["nothing-like-this"]}, "unknown_company"),

@@ -7,7 +7,7 @@ import logging
 import pyarrow as pa
 import pytest
 from companies_fixture import AAPL_10K_2024, AAPL_10K_2025, NOW, fact, position, seed
-from company_corpus.live.sec import SecUnavailable
+from company_corpus.live.sec import SecHttpError, SecUnavailable
 from source_fakes import (
     ACCEPTED_E24,
     ACCEPTED_K24,
@@ -500,6 +500,29 @@ def test_an_sec_failure_stops_the_check_and_is_remembered():
     assert router.route(APPLE) == UNCHECKED and live.calls.count("filings") == 1  # remembered: not asked
     now[0] = 61
     assert router.route(APPLE) == STORE
+
+
+def test_secs_rate_page_403_counts_as_sec_down():
+    """SEC's "Request Rate Threshold Exceeded" page is a 403 company-corpus reports as a SecHttpError: every
+    request is refused, so the check stops and is not made again for MOF_SEC_FAILURE_TTL_S."""
+    now = [0.0]
+    live = FakeLive(refs={c: list(APPLE_REFS) for c in (APPLE, MSFT, JPM)},
+                    fail={"filings": SecHttpError(403, "SEC answered HTTP 403")})
+    router = _router(_three_store_companies(), live, check_workers=1, failure_ttl_s=60, clock=lambda: now[0])
+    assert set(router.plan([APPLE, MSFT, JPM]).values()) == {UNCHECKED}
+    asked = live.calls.count("filings")
+    live.fail.clear()
+    assert router.route(APPLE) == UNCHECKED and live.calls.count("filings") == asked  # remembered: not asked
+    now[0] = 61
+    assert router.route(APPLE) == STORE
+
+
+def test_a_file_gone_410_leaves_that_company_alone_unchecked():
+    live = FakeLive(refs={c: list(APPLE_REFS) for c in (APPLE, MSFT, JPM)},
+                    fail={f"filings:{APPLE}": SecHttpError(410, "SEC answered HTTP 410")})
+    router = _router(_three_store_companies(), live, check_workers=1)
+    assert router.plan([APPLE, MSFT, JPM]) == {APPLE: UNCHECKED, MSFT: STORE, JPM: STORE}
+    assert router.route(MSFT) == STORE  # SEC is not taken for down
 
 
 def test_a_slow_sec_is_bounded_by_the_freshness_budget():
