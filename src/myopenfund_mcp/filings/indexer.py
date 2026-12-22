@@ -808,7 +808,7 @@ class FilingsIndexer:
                     current = self._get(doc_id)
                     url = document_url(filing)
                     if current is not None and (current.state == "ready" or doc_id in self._jobs):
-                        if filing.primary_document and current.url != url:  # a folder of an earlier build
+                        if filing.primary_document and current.url == filing.url:  # a folder of an earlier build
                             self._update(doc_id, url=url)
                             current = self._get(doc_id)
                             assert current is not None

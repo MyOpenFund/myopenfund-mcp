@@ -1390,7 +1390,8 @@ class IndexSec:
         self.asked.append(url)
         if url.endswith("-index.html"):
             return self.INDEX
-        return b"<html><body><h2>Item 7. Management's Discussion</h2><p>Capital expenditures rose.</p></body></html>"
+        words = b" ".join(b"Capital expenditures rose with datacenter investment this fiscal year." for _ in range(20))
+        return b"<html><body><h2>Item 7. Management's Discussion</h2><p>" + words + b"</p></body></html>"
 
 
 def test_the_default_loader_names_the_document_it_read():
@@ -1406,3 +1407,52 @@ def test_the_default_loader_names_the_document_it_read():
 def test_document_url():
     assert indexer_module.document_url(ref()) == f"{FOLDER}/example-10k.htm"
     assert indexer_module.document_url(store_ref()) == FOLDER
+
+
+def test_a_resolved_url_is_not_replaced_by_another_name(tmp_path):
+    """Only a folder is upgraded: the URL of the document indexed stays."""
+    indexer = make(tmp_path, loader=resolving_load)
+    doc_id = "sec-0000789019-24-000001"
+    try:
+        indexer.enqueue([store_ref()], names={CIK: "MICROSOFT CORP"})
+        wait_until(lambda: state_of(indexer, doc_id).state == "ready")
+        again = indexer.enqueue([ref()], names={CIK: "MICROSOFT CORP"})
+        assert again[0].url == f"{FOLDER}/resolved.htm"
+    finally:
+        indexer.close()
+
+
+def test_a_document_in_flight_gets_the_named_url(tmp_path):
+    embedder = GatedEmbedder(allowed=0)
+    indexer = make(tmp_path, embedder)  # `load`: no name resolved, the folder is written at the cut
+    doc_id = "sec-0000789019-24-000001"
+    try:
+        indexer.enqueue([store_ref()], names={CIK: "MICROSOFT CORP"})
+        wait_until(lambda: state_of(indexer, doc_id).state == "indexing")
+        assert state_of(indexer, doc_id).url == FOLDER
+        again = indexer.enqueue([ref()], names={CIK: "MICROSOFT CORP"})
+        assert again[0].state == "indexing" and again[0].url == f"{FOLDER}/example-10k.htm"
+        embedder.gate.set()
+        wait_until(lambda: state_of(indexer, doc_id).state == "ready")
+        assert state_of(indexer, doc_id).url == f"{FOLDER}/example-10k.htm"
+    finally:
+        embedder.gate.set()
+        indexer.close()
+
+
+def test_the_indexer_uses_the_default_loader_and_cites_the_resolved_document(tmp_path):
+    embedder = GatedEmbedder()
+    indexer = FilingsIndexer(
+        settings(tmp_path, index_batch_size=2),
+        sec=IndexSec(),
+        embedder_factory=lambda: embedder,
+        tokenizer_factory=WordTokenizer,
+    )
+    doc_id = "sec-0000789019-24-000001"
+    try:
+        indexer.enqueue([store_ref()], names={CIK: "MICROSOFT CORP"})
+        wait_until(lambda: state_of(indexer, doc_id).state in ("ready", "failed"))
+        status = state_of(indexer, doc_id)
+        assert (status.state, status.error, status.url) == ("ready", None, f"{FOLDER}/msft-10k.htm")
+    finally:
+        indexer.close()
