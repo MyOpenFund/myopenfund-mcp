@@ -227,17 +227,35 @@ async def test_fundamentals_balance_sheet_follows_the_period_range_and_concepts(
     assert [(r["key"], r["period_end"]) for r in res["rows"]] == [("assets", "2024-09-28")]
 
 
-async def test_fundamentals_instant_rows_carry_their_period_publication(store, ytd_store):
-    """A balance-sheet row takes its period's publication from the summaries, as a duration row does:
-    the filing that first published the period, asked alone (frequency 'instant') or with a duration."""
+async def test_fundamentals_instant_rows_carry_their_period_publication(store):
+    """A balance-sheet row takes its period's publication from the summaries, as a duration row does."""
     res = await _call(store, "companies_fundamentals", {"companies": [JPM], "frequency": "instant"})
     assert [(r["key"], r["period_end"], r["period_accession"], r["period_published"]) for r in res["rows"]] == [
         ("assets", "2025-03-31", "0000019617-25-000400", "2025-05-01")]
-    # a quarterly filer's balance sheet at a 6-month end comes with the quarters, published by the Q2 10-Q
+
+
+async def test_fundamentals_instant_period_publication_is_the_first_one(ytd_store):
+    """A balance sheet re-reported by a later filing keeps that later vintage (`filing_ref`), but its
+    period was first published earlier: `period_accession` and `period_published` say so, asked alone
+    or with the quarters. A balance that ends no period has no period provenance (null)."""
+    def instants(res):
+        return {r["period_end"]: (r["filing_ref"], r["period_accession"], r["period_published"])
+                for r in res["rows"] if r["frequency"] == "instant"}
+
+    res = await _call(ytd_store, "companies_fundamentals", {"companies": [GOOGL], "frequency": "instant"})
+    assert instants(res) == {"2024-12-31": (GOOGL_Q2_2025, GOOGL_10K, "2025-02-04"),
+                             "2024-06-30": (GOOGL_Q2_2025, GOOGL_Q2, "2024-07-23"),
+                             "2024-05-15": (GOOGL_Q2, None, None)}
+    res = await _call(ytd_store, "companies_fundamentals", {"companies": [GOOGL], "frequency": "quarterly"})
+    assert instants(res) == {"2024-12-31": (GOOGL_Q2_2025, GOOGL_10K, "2025-02-04"),
+                             "2024-06-30": (GOOGL_Q2_2025, GOOGL_Q2, "2024-07-23")}
+    # before the re-filing, the vintage is the first one
+    res = await _call(ytd_store, "companies_fundamentals", {
+        "companies": [GOOGL], "frequency": "instant", "as_of": "2025-03-01T00:00:00Z"})
+    assert instants(res)["2024-12-31"] == (GOOGL_10K, GOOGL_10K, "2025-02-04")
+    # a quarterly filer's balance sheet at a 6-month end comes with the quarters, published by its Q2 10-Q
     res = await _call(ytd_store, "companies_fundamentals", {"companies": [CAPXO], "frequency": "quarterly"})
-    (assets,) = [r for r in res["rows"] if r["frequency"] == "instant"]
-    assert (assets["period_end"], assets["period_accession"], assets["period_published"]) == (
-        "2024-06-30", CAPXO_Q2, "2024-07-23")
+    assert instants(res) == {"2024-06-30": (CAPXO_Q2, CAPXO_Q2, "2024-07-23")}
 
 
 async def test_fundamentals_instant_returns_instants_only(store):

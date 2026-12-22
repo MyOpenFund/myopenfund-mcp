@@ -192,6 +192,16 @@ def seed_ytd(tmp_path) -> StoreConfig:
         fact(CAPXO, CAPEX, n9, 45 * m, start=jan1, freq="ytd9", accn=CAPXO_Q3, known=k_q3),
         fact(CAPXO, CAPEX, fy, 70 * m, start=jan1, accn=CAPXO_FY, known=k_fy),
         fact(CAPXO, "us-gaap:Assets", h1, 900 * m, freq="instant", accn=CAPXO_Q2, known=k_q2),
+        # Alphabet's balance sheet, re-reported as a comparative by the Q2 2025 10-Q: the selection keeps
+        # that later vintage, while the period was first published by the Q2 2024 10-Q (6-month end)
+        # and by the 10-K (year end). Its balance at 2024-05-15 ends no period: no period provenance.
+        fact(GOOGL, "us-gaap:Assets", h1, 414770 * m, freq="instant", accn=GOOGL_Q2, known=k_q2),
+        fact(GOOGL, "us-gaap:Assets", h1, 414770 * m, freq="instant", accn=GOOGL_Q2_2025,
+             known="2025-07-23T20:00:00"),
+        fact(GOOGL, "us-gaap:Assets", fy, 450256 * m, freq="instant", accn=GOOGL_10K, known=k_fy),
+        fact(GOOGL, "us-gaap:Assets", fy, 450256 * m, freq="instant", accn=GOOGL_Q2_2025,
+             known="2025-07-23T20:00:00"),
+        fact(GOOGL, "us-gaap:Assets", date(2024, 5, 15), 1 * m, freq="instant", accn=GOOGL_Q2, known=k_q2),
     ]
     write_batch(FUNDAMENTALS, pa.Table.from_pylist(rows, schema=FUNDAMENTALS.schema),
                 landing_root=land, run_id="r1", producer="test", now=NOW)
