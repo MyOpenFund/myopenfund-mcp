@@ -1,4 +1,5 @@
 """Tool errors with a stable code first, so agents can branch on it: `[code] message`."""
+import logging
 import re
 
 from fastmcp.exceptions import ToolError
@@ -37,8 +38,14 @@ UNKNOWN_SOURCE = "unknown_source"  # a source code (source=, MOF_MARKET_PRECEDEN
 AMBIGUOUS_SOURCE = "ambiguous_source"  # two file sources on one instrument, none ordered
 
 
+#: Codes that mean "call again later", not a failure: FastMCP logs them at INFO, not ERROR, so a
+#: client polling an index being built does not fill the server log with error lines.
+RETRY_LATER = frozenset({INDEX_NOT_READY, WARMING})
+
+
 def tool_error(code: str, message: str) -> ToolError:
-    return ToolError(f"[{code}] {message}")
+    level = logging.INFO if code in RETRY_LATER else logging.ERROR
+    return ToolError(f"[{code}] {message}", log_level=level)
 
 
 _CODE = re.compile(r"\[([a-z_]+)\] ")

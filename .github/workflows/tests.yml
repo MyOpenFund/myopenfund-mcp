@@ -96,11 +96,14 @@ jobs:
       - name: Smoke install in a fresh venv
         run: |
           python -m venv "$RUNNER_TEMP/smoke"
-          "$RUNNER_TEMP/smoke/bin/pip" install "$(ls "$PWD"/dist/*.whl)[vault,companies,rag]"
+          "$RUNNER_TEMP/smoke/bin/pip" install "$(ls "$PWD"/dist/*.whl)[vault,companies,rag,filings,market]"
           cd "$RUNNER_TEMP"
           export ORT_DISABLE_TELEMETRY=1
           "$RUNNER_TEMP/smoke/bin/python" -c "import myopenfund_mcp; print(myopenfund_mcp.__file__)"
           "$RUNNER_TEMP/smoke/bin/myopenfund-mcp" --help > /dev/null
+          # No-vault mode as the README installs it ([companies,filings]): live SEC with MarkItDown, the
+          # local index; and market_prices ([market]).
+          "$RUNNER_TEMP/smoke/bin/python" -c "from company_corpus.live.documents import filing_document; from markitdown.converters import HtmlConverter; from rag_engine.local import LocalIndex; import market_data"
           expected="$("$RUNNER_TEMP/smoke/bin/python" -c "import importlib.metadata as m; print(m.version('myopenfund-mcp'))")"
           shown="$("$RUNNER_TEMP/smoke/bin/python" -c "import myopenfund_mcp; print(myopenfund_mcp.__version__)")"
           if [ "$shown" != "$expected" ]; then

@@ -5,6 +5,7 @@ runs the whole path on the real indexer with FakeEmbedder; one runs the tiers ov
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import logging
 import socket
@@ -1023,3 +1024,36 @@ async def test_each_tool_call_writes_one_audit_line(caplog):
     for tool in sorted(TOOLS):
         assert sum(f"tool={tool} " in line and "outcome=ok" in line for line in lines) == 1, (tool, lines)
     assert not any("secret-query" in line for line in lines)
+
+
+# --- TASK-8 follow-ups -----------------------------------------------------------------------------
+
+
+async def test_a_hit_cites_the_documents_url_from_its_status():
+    """A passage indexed by an earlier build holds the EDGAR folder; the status has the document."""
+    document = f"{MSFT_K24.url}/msft-10k.htm"
+    ready = dataclasses.replace(status(MSFT_K24, "ready", 3, 3), url=document)
+    found = await _call(
+        FakeIndexer([ready], hits=[hit(MSFT_K24, 1)]),
+        "companies_search_filings",
+        {"query": "capex", "companies": ["MSFT"]},
+    )
+    assert found["hits"][0]["url"] == document
+
+
+async def test_index_not_ready_is_not_logged_as_an_error(caplog):
+    """An expected 'call again' state: FastMCP logs it below WARNING (it logged an ERROR line per call)."""
+    indexer = FakeIndexer([status(MSFT_K24, "indexing", 0, 40)])
+    caplog.set_level(logging.DEBUG)
+    msg = await _error(indexer, "companies_search_filings", {"query": "capex", "companies": ["MSFT"]})
+    assert msg.startswith("[index_not_ready]")
+    calls = [r for r in caplog.records if "Error calling tool" in r.getMessage()]
+    assert calls and all(r.levelno < logging.WARNING for r in calls)
+
+
+async def test_other_tool_errors_are_still_logged_as_errors(caplog):
+    caplog.set_level(logging.DEBUG)
+    msg = await _error(FakeIndexer(), "companies_search_filings", {"query": "capex", "companies": ["MSFT"]})
+    assert msg.startswith("[not_fetched]")
+    calls = [r for r in caplog.records if "Error calling tool" in r.getMessage()]
+    assert calls and all(r.levelno == logging.ERROR for r in calls)

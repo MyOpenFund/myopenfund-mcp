@@ -488,6 +488,7 @@ def build_filings_toolset(
         ready = sum(s.state == "ready" for s in matched)
         if not found.hits and ready == 0:
             raise tool_error(INDEX_NOT_READY, _not_ready_message(matched))
+        urls = {s.doc_id: s.url for s in matched}  # a passage of an earlier build holds the folder
         hits = [
             {
                 "company": names.get(h.source_code),
@@ -495,7 +496,7 @@ def build_filings_toolset(
                 "form": h.doc_type,
                 "filed": h.date,
                 "section": h.payload.get("section"),
-                "url": h.payload.get("url"),
+                "url": urls.get(h.doc_id) or h.payload.get("url"),
                 "doc_id": h.doc_id,
                 "chunk_id": chunk_id(h),
                 "text": h.text,

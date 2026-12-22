@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import logging
 import sqlite3
@@ -196,7 +197,7 @@ def test_priority_section_is_searchable_before_the_document_is_ready(tmp_path, i
         assert payload["title"] == TITLE
         assert payload["source_code"] == CIK
         assert payload["accession"] == "0000789019-24-000001"
-        assert payload["url"].startswith("https://www.sec.gov/Archives/")
+        assert payload["url"].endswith("/example-10k.htm")
         assert payload["chunker_version"] == indexer.chunker_version
 
         embedder.gate.set()
@@ -1290,3 +1291,118 @@ def test_the_chunker_version_names_the_rag_engine_text_fix():
     again and its documents are indexed anew."""
     assert chunker_version(chunk_options(Settings())).endswith(f"-{TEXT_FIX}")
     assert TEXT_FIX == "fm1"
+
+
+# --- the document's URL (TASK-8: a hit's `url` was the EDGAR folder) ---------------------------------
+
+FOLDER = "https://www.sec.gov/Archives/edgar/data/789019/000078901924000001"
+
+
+def store_ref() -> FilingRef:
+    """A filing read from the store: no primary document name (resolved from the filing index)."""
+    return dataclasses.replace(ref(), primary_document=None)
+
+
+def resolving_load(filing: FilingRef, sec) -> FilingDocument:
+    """As the default loader: a ref without a name comes back with the name read from the index."""
+    resolved = filing if filing.primary_document else dataclasses.replace(filing, primary_document="resolved.htm")
+    return load(resolved, sec)
+
+
+def test_status_and_passages_carry_the_primary_documents_url(tmp_path):
+    indexer = make(tmp_path)
+    doc_id = "sec-0000789019-24-000001"
+    try:
+        queued = indexer.enqueue([ref()], names={CIK: "MICROSOFT CORP"})
+        assert queued[0].url == f"{FOLDER}/example-10k.htm"
+        wait_until(lambda: state_of(indexer, doc_id).state == "ready")
+        assert state_of(indexer, doc_id).url == f"{FOLDER}/example-10k.htm"
+        hits, _ = indexer.search("capital expenditures", doc_ids=[doc_id], limit=2)
+        assert hits and {h.payload["url"] for h in hits} == {f"{FOLDER}/example-10k.htm"}
+        assert indexer.read(doc_id)["url"] == f"{FOLDER}/example-10k.htm"
+    finally:
+        indexer.close()
+
+
+def test_a_filing_without_a_name_gets_the_resolved_documents_url(tmp_path):
+    indexer = make(tmp_path, loader=resolving_load)
+    doc_id = "sec-0000789019-24-000001"
+    try:
+        assert indexer.enqueue([store_ref()], names={CIK: "MICROSOFT CORP"})[0].url == FOLDER
+        wait_until(lambda: state_of(indexer, doc_id).state == "ready")
+        assert state_of(indexer, doc_id).url == f"{FOLDER}/resolved.htm"
+        hits, _ = indexer.search("capital expenditures", doc_ids=[doc_id], limit=2)
+        assert {h.payload["url"] for h in hits} == {f"{FOLDER}/resolved.htm"}
+        # fetched again from the store: the resolved URL stays
+        assert indexer.enqueue([store_ref()], names={CIK: "MICROSOFT CORP"})[0].url == f"{FOLDER}/resolved.htm"
+    finally:
+        indexer.close()
+
+
+def test_a_resumed_document_keeps_its_resolved_url(tmp_path, item7):
+    _, n7 = item7
+    doc_id = "sec-0000789019-24-000001"
+    first = GatedEmbedder(allowed=-(-n7 // 2), batch_size=2)
+    a = make(tmp_path, first, loader=resolving_load)
+    a.enqueue([store_ref()], names={CIK: "MICROSOFT CORP"})
+    wait_until(lambda: state_of(a, doc_id).chunks_done == n7)
+    closer = threading.Thread(target=a.close)
+    closer.start()
+    wait_until(a._stop.is_set)
+    first.gate.set()
+    closer.join(30)
+    b = make(tmp_path, GatedEmbedder(batch_size=3), loader=resolving_load)
+    try:
+        assert state_of(b, doc_id).url == f"{FOLDER}/resolved.htm"
+        assert b.enqueue([store_ref()], names={CIK: "MICROSOFT CORP"})[0].url == f"{FOLDER}/resolved.htm"
+    finally:
+        b.close()
+
+
+def test_a_folder_url_of_an_earlier_build_is_upgraded_when_the_name_is_known(tmp_path):
+    """A document indexed before this fix keeps the folder until a fetch names its document."""
+    indexer = make(tmp_path)  # `load` returns the ref as given: no name resolved
+    doc_id = "sec-0000789019-24-000001"
+    try:
+        indexer.enqueue([store_ref()], names={CIK: "MICROSOFT CORP"})
+        wait_until(lambda: state_of(indexer, doc_id).state == "ready")
+        assert state_of(indexer, doc_id).url == FOLDER
+        again = indexer.enqueue([ref()], names={CIK: "MICROSOFT CORP"})
+        assert again[0].state == "ready" and again[0].url == f"{FOLDER}/example-10k.htm"
+        assert state_of(indexer, doc_id).url == f"{FOLDER}/example-10k.htm"
+    finally:
+        indexer.close()
+
+
+class IndexSec:
+    """A SecGet with one filing index and one document; records each URL asked."""
+
+    INDEX = (
+        b'<table class="tableFile"><tr><th>Seq</th><th>Description</th><th>Document</th><th>Type</th></tr>'
+        b'<tr><td>1</td><td>10-K</td><td><a href="/x/msft-10k.htm">msft-10k.htm</a></td><td>10-K</td></tr>'
+        b'<tr><td>2</td><td>EX-21</td><td><a href="/x/ex21.htm">ex21.htm</a></td><td>EX-21</td></tr></table>'
+    )
+
+    def __init__(self):
+        self.asked: list[str] = []
+
+    def get_bytes(self, url, *, max_age_s=None):
+        self.asked.append(url)
+        if url.endswith("-index.html"):
+            return self.INDEX
+        return b"<html><body><h2>Item 7. Management's Discussion</h2><p>Capital expenditures rose.</p></body></html>"
+
+
+def test_the_default_loader_names_the_document_it_read():
+    sec = IndexSec()
+    document = indexer_module.load_document(store_ref(), sec)
+    assert document.ref.primary_document == "msft-10k.htm"
+    assert sec.asked == [f"{FOLDER}/0000789019-24-000001-index.html", f"{FOLDER}/msft-10k.htm"]
+    named = IndexSec()
+    assert indexer_module.load_document(ref(), named).ref.primary_document == "example-10k.htm"
+    assert named.asked == [f"{FOLDER}/example-10k.htm"]
+
+
+def test_document_url():
+    assert indexer_module.document_url(ref()) == f"{FOLDER}/example-10k.htm"
+    assert indexer_module.document_url(store_ref()) == FOLDER
