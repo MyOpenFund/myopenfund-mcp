@@ -807,7 +807,7 @@ async def test_end_to_end_on_the_real_indexer(tmp_path):
                 MSFT,
                 "10-K",
                 "2024-07-30",
-                MSFT_K24.url,
+                f"{MSFT_K24.url}/doc.htm",  # the primary document, not the folder
             )
             assert top["section"] and top["text"]
             read = (
