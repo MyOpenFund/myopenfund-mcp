@@ -17,7 +17,7 @@ from company_corpus.live.filings import FilingRef
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from rag_engine.search import Hit
-from source_fakes import APPLE, MSFT, FakeLive
+from source_fakes import APPLE, JPM, MSFT, FakeLive
 
 from myopenfund_mcp.auth import hash_token
 from myopenfund_mcp.config import Settings
@@ -403,6 +403,17 @@ async def test_fetch_with_nothing_at_sec_says_so():
     assert res["total"] == 0 and res["documents"] == [] and "no filing" in res["next"]
 
 
+async def test_fetch_names_a_requested_company_without_filings():
+    live = FakeLive(refs={MSFT: [MSFT_K24]})
+    res = await _call(FakeIndexer(), "companies_fetch_filings", {"companies": ["JPM", "MSFT"]}, live=live)
+    jpm = {"cik": JPM, "company": "JPMORGAN CHASE & CO", "reason": "no_matching_filing"}
+    assert [d["cik"] for d in res["documents"]] == [MSFT] and res["companies_without_results"] == [jpm]
+    res = await _call(FakeIndexer(), "companies_fetch_filings", {"companies": ["MSFT"]}, live=live)
+    assert res["companies_without_results"] == []
+    res = await _call(FakeIndexer(), "companies_fetch_filings", {"companies": ["JPM"]}, live=live)
+    assert res["companies_without_results"] == [jpm]
+
+
 async def test_a_held_index_is_index_unavailable_saying_another_process():
     locked = IndexUnavailable("the local filings index '/somewhere' is locked")
     for tool, args in (
@@ -498,6 +509,43 @@ async def test_search_hits_carry_the_citation_fields_and_the_progress():
     }
     (search,) = [kw for m, kw in indexer.calls if m == "search"]
     assert sorted(search["doc_ids"]) == sorted([MSFT_K24.doc_id, MSFT_K23.doc_id]) and search["limit"] == 5
+
+
+async def test_search_names_every_requested_company_without_a_passage():
+    """Apple was never fetched: `indexed` "1/1", `not_ready` [] and Microsoft's passages only, so a reader
+    could conclude that Apple says nothing on the subject."""
+    docs = [status(MSFT_K24, "ready", 5, 5), status(APPLE_K24, "ready", 3, 3)]
+    companies = {MSFT: ("MICROSOFT CORP", ["MSFT"]), APPLE: ("Apple Inc.", ["AAPL"])}
+    hits = [hit(MSFT_K24, 4)]
+
+    async def without(docs, hits, **args):
+        indexer = FakeIndexer(docs, hits=hits, companies=companies)
+        res = await _call(indexer, "companies_search_filings", {"query": "capex", **args})
+        assert {h["cik"] for h in res["hits"]} == {MSFT}
+        return res["companies_without_results"]
+
+    apple = {"cik": APPLE, "company": "Apple Inc."}
+    assert await without(docs[:1], hits, companies=["MSFT", "AAPL"]) == [{**apple, "reason": "not_fetched"}]
+    # a CIK never fetched is not looked up at SEC: named by its CIK
+    assert await without(docs[:1], hits, companies=["MSFT", "19617"]) == [
+        {"cik": JPM, "company": None, "reason": "not_fetched"}]
+    # fetched, but none of these forms
+    quarter = [status(MSFT_Q, "ready", 5, 5), docs[1]]
+    assert await without(quarter, [hit(MSFT_Q, 1)], companies=["AAPL", "MSFT"], forms=["10-Q"]) == [
+        {**apple, "reason": "no_matching_filing"}]
+    # searched, but every passage returned is from the other company
+    assert await without(docs, hits, companies=["MSFT", "AAPL"]) == [{**apple, "reason": "no_passage"}]
+    assert await without(docs, [*hits, hit(MSFT_K24, 5)], companies=["MSFT"]) == []
+    assert await without(docs, hits) == []  # no company was asked for by name
+
+
+async def test_the_filing_tools_describe_companies_without_results():
+    async with Client(_server(FakeIndexer())) as c:
+        tools = {t.name: t.description for t in await c.list_tools()}
+    for reason in ("not_fetched", "no_matching_filing", "no_passage"):
+        assert f"`{reason}`" in tools["companies_search_filings"]
+    for tool in ("companies_search_filings", "companies_fetch_filings"):
+        assert "`companies_without_results`" in tools[tool]
 
 
 async def test_search_without_companies_passes_every_fetched_doc_id():

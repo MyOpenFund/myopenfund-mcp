@@ -96,6 +96,12 @@ def _origin(route: Route) -> dict:
     return out
 
 
+def _without_rows(hits: list[dict], rows: list[dict]) -> list[dict]:
+    """The requested companies (``hits``) none of the call's ``rows`` (every page) is about."""
+    present = {r["cik"] for r in rows}
+    return [{"cik": h["cik"], "name": h["current_name"]} for h in hits if h["cik"] not in present]
+
+
 def _with_note(row: dict) -> dict:
     """``row`` plus its ``derived_note``, only when ``derived`` is set (the key is absent otherwise)."""
     note = derived_note(row)
@@ -316,7 +322,8 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         `valid_date` is the period end; datetimes are UTC; `source` says where a company's rows
         come from (store or sec_live), `reason` why SEC answered when the store could have,
         `sec_fetched_at` (sec_live) when SEC's data was fetched. Ready to copy: `display` = the value scaled with its unit (e.g. '$198.3bn'), `filing_url` =
-        the EDGAR folder of `filing_ref`. `[warming]` = still fetching from SEC: call again."""
+        the EDGAR folder of `filing_ref`. `companies_without_rows` names the requested companies with no
+        row for these arguments, on any page. `[warming]` = still fetching from SEC: call again."""
         page, offset = check(companies, period_from, period_to, limit, cursor)
         when = parse_as_of(as_of)
         flt: dict = {"entity_scheme": ["cik"]}
@@ -362,7 +369,8 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         rows.sort(key=lambda r: (r["cik"], _newest_first(r["valid_date"]), r["original_tag"], r["frequency"]))
         chunk, nxt = page_of(rows, page, offset)
         return cap_result({"as_of": when.isoformat(), "returned": len(chunk), "total": len(rows),
-                           "next_cursor": nxt, "rows": rows_to_utc(chunk)}, settings,
+                           "next_cursor": nxt, "companies_without_rows": _without_rows(hits, rows),
+                           "rows": rows_to_utc(chunk)}, settings,
                           hint="filter tags, a frequency or a period range, or ask for a smaller limit")
 
     @co.tool(auth=read, annotations=READ_ONLY)
@@ -393,7 +401,8 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         debt and margin ratios accordingly. Rows: newest period first per company, concepts before
         metrics; datetimes are UTC; `source` says where a company's rows come from (store or
         sec_live), `reason` why SEC answered when the store could have, `sec_fetched_at` (sec_live)
-        when SEC's data was fetched. `[warming]` = still fetching from SEC: call again. Derived quarters: rows with `derived` set are standalone quarters
+        when SEC's data was fetched. `companies_without_rows` names the requested companies with no row for
+        these arguments, on any page. `[warming]` = still fetching from SEC: call again. Derived quarters: rows with `derived` set are standalone quarters
         computed from filed year-to-date values (Q2 = 6M - Q1, Q3 = 9M - 6M, Q4 = FY - 9M); filed
         rows have it null. `derived` on a concept row = that formula (location 'derived',
         original_tag 'derived:<tag>'); on a metric row = 'derived input' when the metric, TTM
@@ -503,6 +512,7 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         chunk, nxt = page_of(rows, page, offset)
         return cap_result({"as_of": when.isoformat(), "dictionary_version": version, "sector": SECTOR,
                            "returned": len(chunk), "total": len(rows), "next_cursor": nxt,
+                           "companies_without_rows": _without_rows(hits, rows),
                            "rows": rows_to_utc(chunk)}, settings,
                           hint="ask for fewer concepts or metrics, a frequency or a period range")
 
@@ -535,7 +545,8 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         when the store could have, `sec_fetched_at` (sec_live) when SEC's list was fetched. When only the store can answer (MOF_COMPANIES_SOURCE=store, or no SEC
         contact), the result adds `covered_forms` (the report forms the store holds), `all_forms_covered`
         (false when `forms` is omitted or names others) and `forms_not_covered` (the requested forms the
-        store cannot answer). `[warming]` = still fetching from SEC: call again."""
+        store cannot answer). `companies_without_rows` names the requested companies with no filing for
+        these arguments, on any page. `[warming]` = still fetching from SEC: call again."""
         page, offset = check(companies, period_from, period_to, limit, cursor)
         wanted = [f.strip().upper() for f in forms] if forms is not None else None
         if wanted is not None and (not wanted or not all(wanted)):
@@ -587,7 +598,8 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         rows.sort(key=lambda r: (r["accepted_utc"] is None, -(r["accepted_utc"].timestamp()
                                  if r["accepted_utc"] else 0), r["cik"], r["accession"]))
         chunk, nxt = page_of(rows, page, offset)
-        out = {"returned": len(chunk), "total": len(rows), "next_cursor": nxt, "rows": rows_to_utc(chunk)}
+        out = {"returned": len(chunk), "total": len(rows), "next_cursor": nxt,
+               "companies_without_rows": _without_rows(hits, rows), "rows": rows_to_utc(chunk)}
         if store_only:
             out.update(covered_forms=list(covered), all_forms_covered=in_store,
                        forms_not_covered=not_covered)
