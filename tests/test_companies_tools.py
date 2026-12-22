@@ -10,6 +10,7 @@ from companies_fixture import (
     AAPL_10K_2025,
     CAPEX,
     CAPXO,
+    CAPXO_Q2,
     GOOGL,
     GOOGL_10K,
     GOOGL_Q1,
@@ -224,6 +225,19 @@ async def test_fundamentals_balance_sheet_follows_the_period_range_and_concepts(
     res = await _call(store, "companies_fundamentals", {
         "companies": [AAPL], "frequency": "annual", "concepts": ["assets"]})
     assert [(r["key"], r["period_end"]) for r in res["rows"]] == [("assets", "2024-09-28")]
+
+
+async def test_fundamentals_instant_rows_carry_their_period_publication(store, ytd_store):
+    """A balance-sheet row takes its period's publication from the summaries, as a duration row does:
+    the filing that first published the period, asked alone (frequency 'instant') or with a duration."""
+    res = await _call(store, "companies_fundamentals", {"companies": [JPM], "frequency": "instant"})
+    assert [(r["key"], r["period_end"], r["period_accession"], r["period_published"]) for r in res["rows"]] == [
+        ("assets", "2025-03-31", "0000019617-25-000400", "2025-05-01")]
+    # a quarterly filer's balance sheet at a 6-month end comes with the quarters, published by the Q2 10-Q
+    res = await _call(ytd_store, "companies_fundamentals", {"companies": [CAPXO], "frequency": "quarterly"})
+    (assets,) = [r for r in res["rows"] if r["frequency"] == "instant"]
+    assert (assets["period_end"], assets["period_accession"], assets["period_published"]) == (
+        "2024-06-30", CAPXO_Q2, "2024-07-23")
 
 
 async def test_fundamentals_instant_returns_instants_only(store):
@@ -1426,6 +1440,12 @@ async def test_fundamentals_summaries_once_per_company(ytd_store, monkeypatch):
         "companies": [GOOGL], "concepts": ["capex"], "frequency": "quarterly"})
     assert len(summaries) == 2
     assert {r["period_accession"] for r in res["rows"] if r["derived"]} == {GOOGL_Q2, GOOGL_Q3, GOOGL_10K}
+    # annual only: the filed fiscal year, no derived quarter, and still one computation for the call
+    res = await _call(ytd_store, "companies_fundamentals", {
+        "companies": [GOOGL], "concepts": ["capex"], "frequency": "annual"})
+    assert len(summaries) == 3
+    assert [(r["period_end"], r["frequency"], r["derived"], r["period_accession"], r["period_published"])
+            for r in res["rows"]] == [("2024-12-31", "annual", None, GOOGL_10K, "2025-02-04")]
 
 
 async def test_fundamentals_derived_quarter_point_in_time(ytd_store):
