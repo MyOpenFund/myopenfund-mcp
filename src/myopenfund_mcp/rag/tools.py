@@ -43,7 +43,8 @@ DATE_ARGUMENTS = ("date_from", "date_to")
 # Corpus-neutral on purpose: what the collection holds and what its codes mean is the deployment's to
 # say, in MOF_RAG_DESCRIPTION_NOTES (appended below) -- the codes themselves are read from the collection.
 SEARCH_DESCRIPTION = """Search the embedded documents by meaning and get the most relevant PASSAGES \
-(text excerpts), best first. It returns source text only; it does not write an answer.
+(text excerpts), best first. It returns source text only; it does not write an answer. Not for listing or \
+counting documents, nor for data series: see server_info for other toolsets, if any.
 
 Arguments:
 - query (required): a question or topic in plain language.
@@ -52,7 +53,6 @@ string is an exact code listed in server_info (rag.source_codes, rag.doc_types, 
 matters. An unknown code is refused with the valid ones listed, never corrected.
 - date_from, date_to: date bounds, "YYYY-MM-DD", both inclusive. With a bound set, {dates}; documents \
 without a date are left out unless include_undated is true.
-- include_undated: true also keeps the documents without a date under a date bound; default false.
 - limit: number of passages, from 1 to {max_limit}; omitted = {default_limit}.
 Values of one array are alternatives (OR); different arguments combine (AND). Omit an argument to leave it \
 unrestricted; never send an empty array.
@@ -80,7 +80,8 @@ DATE_MATCHING = {
     "interval": "a document known only to the month or the year matches any range overlapping its period",
     "legacy": "a document known only to the month or the year is found only on its period's first day",
 }
-# In the arguments, not the tool description, which stays under its 1800 characters (README).
+# In the arguments, not the tool description, which stays under its 1800 characters (README); so does the
+# include_undated rule, which the description states only in its date sentence.
 DATE_BOUND_SUBJECT = ("The bounds filter the document's own date, which may be a meeting or period date (see "
                       "date_kind), not when it was published: they select what a document is about, not what was "
                       "known as of a date.")
