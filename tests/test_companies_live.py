@@ -9,7 +9,8 @@ import time
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
-from company_corpus.live.sec import SecRefused, SecUnavailable
+import requests
+from company_corpus.live.sec import SecClient, SecHttpError, SecRefused, SecUnavailable
 from live_fixture import (
     AAPL,
     AAPL_E24,
@@ -37,6 +38,7 @@ from live_fixture import (
     SUBMISSIONS_URL,
     TICKERS_URL,
     FakeSec,
+    routes,
     submissions_main,
 )
 
@@ -44,6 +46,8 @@ from myopenfund_mcp.companies import resolve
 from myopenfund_mcp.companies.live import LiveClosed, LiveDataError, LiveSource, NoFacts, Warming, _own
 from myopenfund_mcp.companies.store import StoreBadArgument, StoreUnknownDataset
 from myopenfund_mcp.config import Settings
+from myopenfund_mcp.live.cache import DiskCache
+from myopenfund_mcp.live.sec import CachedSec
 
 NOW = datetime(2026, 11, 25, 12, tzinfo=UTC)
 TAG = f"us-gaap:{REV}"  # original_tag as stored
@@ -909,36 +913,126 @@ def test_a_filing_without_positions_files_stays_blind(make):
 
 
 class _PositionsHttpError(FakeSec):
-    """SEC answers a non-2xx status (SecHttpError, e.g. 403 without the undeclared-tool page) for the
-    files of one filing's folder."""
+    """SEC answers ``status`` (a SecHttpError: not a 404, a 429, a 5xx nor the undeclared-tool page) for
+    the files of one filing's folder."""
 
-    def __init__(self, folder: str):
+    def __init__(self, folder: str, status: int):
         super().__init__()
-        self.folder = folder
+        self.folder, self.status = folder, status
 
     def get_bytes(self, url, *, max_age_s=None):
-        from company_corpus.live.sec import SecHttpError
-
         if url.startswith(self.folder):
             with self._lock:
                 self.calls.append((url, max_age_s))
-            raise SecHttpError(403, "403 for this file")
+            raise SecHttpError(self.status, f"{self.status} for this file")
         return super().get_bytes(url, max_age_s=max_age_s)
 
 
-def test_an_http_error_on_one_filings_positions_leaves_it_blind_not_the_build(make, caplog):
-    """Like company-corpus's issuer_tables: SecHttpError concerns that filing only (SecUnavailable
-    still fails the build, above)."""
-    sec = _PositionsHttpError(_folder(MSFT, MSFT_Q25))
+def test_a_filing_whose_positions_are_gone_410_stays_blind_not_the_build(make, caplog):
+    """410 = this file is gone, like a 404: the only HTTP error that concerns that filing alone."""
+    sec = _PositionsHttpError(_folder(MSFT, MSFT_Q25), 410)
     rows, _ = make(sec, sec_ttm_lookback_m=0).concept_rows(MSFT, LATER, **_MSFT_PERIOD)
     q = [r for r in rows if r["concept"] == "revenue" and r["valid_date"] == date(2024, 9, 30)]
     assert q[0]["location"] == "inferred"
     assert "SecHttpError" in caplog.text
 
 
-def test_sec_http_error_is_coded_with_the_live_message():
-    from company_corpus.live.sec import SecHttpError
+@pytest.mark.parametrize("status", [400, 401, 403])
+def test_any_other_http_error_on_a_filings_positions_fails_the_build(make, status):
+    """This test pinned the opposite for a 403 (that filing left blind), on the assumption that a 403
+    without the undeclared-tool text concerns one file. SEC's rate-limit page is such a 403: it refuses
+    every request, and a filing left blind by it can get another tag, so a wrong figure, as an answer."""
+    sec = _PositionsHttpError(_folder(MSFT, MSFT_K24), status)
+    src = make(sec, sec_ttm_lookback_m=0)
+    with pytest.raises(SecHttpError):
+        src.concept_rows(MSFT, LATER, **_MSFT_PERIOD)
+    entry = src._entries[MSFT]  # the tables are kept, the refused filing is not marked fetched
+    assert MSFT_K24 not in entry.fetched and entry.statements is None
 
+
+#: What SEC answers a client above its request rate, with HTTP 403 (extract of the page of 2026-12-21).
+#: The words company-corpus takes for a refusal ("undeclared automated tool") are not in it.
+SEC_RATE_PAGE = b"""<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+<title>SEC.gov | Request Rate Threshold Exceeded</title>
+</head>
+<body>
+<div id="header">U.S. Securities and Exchange Commission</div>
+<div id="content">
+<h1>Automated access to our sites must comply with SEC.gov's Privacy and Security Policy.</h1>
+<p>Please visit <a href="https://www.sec.gov/developer" target="_blank">www.sec.gov/developer</a> for more developer resources and Fair Access guidelines.</p>
+</div>
+</body>
+</html>"""
+
+
+class _BlockingSession(requests.Session):
+    """The HTTP session under the real SecClient: the fixture's files, then SEC_RATE_PAGE for every
+    request after the first ``allowed`` ones (None: never)."""
+
+    def __init__(self, allowed: int | None):
+        super().__init__()
+        self.allowed, self.asked, self.refused = allowed, 0, 0
+        self.served = routes()
+
+    def get(self, url, **kwargs):
+        self.asked += 1
+        answer = requests.Response()
+        answer.url = url
+        if self.allowed is not None and self.asked > self.allowed:
+            self.refused += 1
+            answer.status_code, answer._content = 403, SEC_RATE_PAGE
+        elif url in self.served:
+            answer.status_code, answer._content = 200, self.served[url]
+        else:
+            answer.status_code, answer._content = 404, b"not found"
+        return answer
+
+
+def _client_sec(session, folder) -> CachedSec:
+    """The real client and disk cache over ``session``."""
+    client = SecClient("reviewer@example.invalid", max_rps=10, session=session)
+    return CachedSec(client, DiskCache(folder, max_bytes=10**9))
+
+
+@pytest.mark.parametrize("allowed", [3, 9])  # the first filing's files refused half-way; a later filing's
+def test_secs_rate_page_in_the_middle_of_a_build_never_gives_another_figure(make, clock, tmp_path, allowed):
+    """The filing it hit was left without positions and marked as read: revenue of the quarter to
+    2024-03-31 came from another tag ($61.0bn for $61.9bn), without an error, and stayed so for up to 24
+    hours after the block."""
+    period = {"period_from": date(2024, 3, 1), "period_to": date(2024, 10, 1)}
+    as_of = datetime(2025, 6, 30, tzinfo=UTC)
+    session = _BlockingSession(allowed)
+    src = make(_client_sec(session, tmp_path / "cache"))
+    for _ in range(2):  # the second one at once, from the remembered failure
+        with pytest.raises(SecHttpError):
+            src.concept_rows(MSFT, as_of, **period)
+        assert (session.asked, session.refused) == (allowed + 1, 1)  # SEC is not asked again after a refusal
+    session.allowed = None  # the block ends
+    clock.t += 61
+    rows, vintages = src.concept_rows(MSFT, as_of, **period)
+    healthy = make(FakeSec()).concept_rows(MSFT, as_of, **period)
+    assert _canon((rows, vintages)) == _canon(healthy)
+    quarter = [r for r in rows if r["concept"] == "revenue" and r["valid_date"] == date(2024, 3, 31)
+               and r["frequency"] == "quarterly"]
+    assert [r["value"] for r in quarter] == [MSFT_Q3_REVENUE]
+
+
+@pytest.mark.anyio
+async def test_secs_rate_page_is_a_coded_error_of_the_tool(make, tmp_path):
+    from fastmcp.exceptions import ToolError
+
+    live = make(_client_sec(_BlockingSession(3), tmp_path / "cache"))
+    args = {"companies": [MSFT], "concepts": ["revenue"], "frequency": "quarterly",
+            "period_from": "2024-03-01", "period_to": "2024-10-01", "as_of": "2025-06-30"}
+    with pytest.raises(ToolError, match=r"^\[backend_unavailable\] the SEC data cannot be read right now"):
+        await _fundamentals(_settings(companies_source="sec", sec_contact="test@example.invalid"), args,
+                            companies_live=live)
+
+
+def test_sec_http_error_is_coded_with_the_live_message():
     from myopenfund_mcp.companies.common import LIVE_BACKEND_MESSAGE, coded
 
     err = coded(SecHttpError(401, "401 for https://www.sec.gov/x"))

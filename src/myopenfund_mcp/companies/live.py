@@ -40,10 +40,11 @@ without positions whose donor lies deeper than the depth does not read the store
 ``unknown`` where the store reads ``inferred``, or, when an older filing with positions is among
 those the call reads anyway (it filed a fact of the window, or is another filing's donor), borrows
 that older filing's positions instead of the store's donor's. A filing that has no positions files
-(404, missing FilingSummary, malformed XML: ``filing_positions`` yields none) stays blind. A positions
-fetch that fails on the SEC transport (``SecUnavailable`` after the client's retries, a 429/5xx
-included) fails the build with that error, remembered for ``MOF_SEC_FAILURE_TTL_S`` like any build
-failure; nothing of the failed round is kept, and the next build after the TTL fetches it again.
+(404 or 410, missing FilingSummary, malformed XML: ``filing_positions`` yields none) stays blind. A
+positions fetch that fails in any other way at SEC (``SecUnavailable`` after the client's retries, a
+429/5xx included; ``SecRefused``; another HTTP error, SEC's rate-limit page being a 403) fails the
+build with that error, remembered for ``MOF_SEC_FAILURE_TTL_S`` like any build failure; nothing of the
+failed round is kept, and the next build after the TTL fetches it again.
 
 Errors: a 404 on the companyfacts file, or on the main submissions file (a CIK unknown to SEC) ->
 :class:`NoFacts` (remembered like tables; each caller gets its own instance); a 404 on any other
@@ -124,9 +125,8 @@ class LiveClosed(RuntimeError):
 
 def sec_error_code(exc: BaseException) -> str | None:
     """The tool error code of company-corpus's SEC errors (``SecContactMissing``, ``SecRefused``,
-    ``SecUnavailable``; ``SecHttpError``, another non-2xx answer for one file, is
-    ``backend_unavailable`` with the live message, and does not mean SEC is down); None for any other
-    exception, or without company-corpus."""
+    ``SecUnavailable``; ``SecHttpError``, another non-2xx answer, is ``backend_unavailable`` with the
+    live message); None for any other exception, or without company-corpus."""
     try:
         from company_corpus.live.sec import SecContactMissing, SecHttpError, SecRefused, SecUnavailable
     except ImportError:
@@ -140,6 +140,14 @@ def sec_error_code(exc: BaseException) -> str | None:
         if isinstance(exc, cls):
             return code
     return None
+
+
+def sec_down(exc: BaseException) -> bool:
+    """Whether ``exc`` says SEC itself refuses or cannot be reached, not that one file is gone: every
+    error of :func:`sec_error_code` but an HTTP 410 (a 404 has no code). An HTTP 403 counts: SEC's
+    "Request Rate Threshold Exceeded" page is one, without the words ``SecRefused`` is recognised by,
+    and it answers every request until the block ends."""
+    return sec_error_code(exc) is not None and getattr(exc, "status", None) != 410
 
 
 @dataclass(frozen=True)
@@ -572,10 +580,10 @@ class LiveSource:
     def _positions(self, cik: str, entry: _Entry, accessions: set, counting: _Counting) -> _Entry:
         """Fetch the positions of ``accessions`` and add them to the entry: company-corpus's
         ``filing_positions`` per filing, then the producer's ``statement_rows``, as
-        ``issuer_tables`` does for a window, except that an unreachable SEC (``SecUnavailable``)
-        fails the build instead of leaving the filing blind; a filing whose positions files are
-        gone or malformed has no positions. Nothing else of the issuer is fetched or computed
-        again."""
+        ``issuer_tables`` does for a window, except that an SEC that refuses or cannot be reached
+        (:func:`sec_down`) fails the build instead of leaving the filing blind; a filing whose
+        positions files are gone (404, 410) or malformed has no positions. Nothing else of the
+        issuer is fetched or computed again."""
         import pyarrow as pa
         from company_corpus.live.filings import list_filings
         from company_corpus.live.issuer import POSITIONS_FORMS
@@ -595,8 +603,10 @@ class LiveSource:
                 with _data_faults():
                     found.extend(filing_positions(ref, counting))
             except (SecNotFound, SecHttpError) as exc:
-                # this filing stays blind (as company-corpus's issuer_tables counts it); a 404 is mapped
-                # to [] by filing_positions already (guard); SecUnavailable propagates: the build fails
+                if sec_down(exc):  # as SecUnavailable: a filing left blind here could change a figure
+                    raise
+                # gone (410): this filing stays blind (as company-corpus's issuer_tables counts it); a
+                # 404 is mapped to [] by filing_positions already (guard)
                 log.warning("companies: positions of one filing could not be read (%s)", type(exc).__name__)
                 continue
         if found:
