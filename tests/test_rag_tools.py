@@ -56,9 +56,9 @@ DATES_SENTENCE = ("With a bound set, a document known only to the month or the y
 DATE_SUBJECT_SENTENCE = ("The bounds filter the document's own date, which may be a meeting or period date (see "
                          "date_kind), not when it was published: they select what a document is about, not what was "
                          "known as of a date.")
-# What the tool is not for, without naming tools the deployment may not mount (server_info lists them).
-WHEN_NOT_SENTENCE = ("Not for listing or counting documents, nor for figures: server_info names the toolsets "
-                     "that serve them.")
+# What the tool is not for, without naming tools the deployment may not mount (server_info gives their status).
+WHEN_NOT_SENTENCE = ("Not for listing or counting documents, nor for data series: see server_info for other "
+                     "toolsets, if any.")
 CITATION_SENTENCE = ("cite each passage with its `citation`, a ready-made reference: title, then source and "
                      "document-type codes and date in brackets, then the page, each part the document lacks left out.")
 HIT_KEYS = ["rank", "score", "text", "doc_id", "title", "date", "date_precision", "date_kind", "source_code",
@@ -127,7 +127,8 @@ async def test_the_tool_is_namespaced_read_only_and_described_for_a_model(backen
         assert needle in tool.description, needle
     # The default text is corpus-neutral: no bank, no code and no meaning of a code that could go stale.
     for absent in ("ecb", "ECB", "European", "Federal", "England", "Japan", "A1", "A2", "A3", "B1", "E1", "F1",
-                   "press", "minutes", "About this collection", "bank", "whole-year"):
+                   "press", "minutes", "About this collection", "bank", "whole-year",
+                   "- include_undated:"):  # its rule is in the date sentence and its own schema
         assert absent not in tool.description, absent
     assert len(tool.description) < 1800
     # As a client receives it: no markup, no escaped character, and no placeholder a model would send as it

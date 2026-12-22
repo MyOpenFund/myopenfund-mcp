@@ -692,7 +692,7 @@ The values of one array are alternatives (OR), the arguments combine (AND). An o
 restrict; an empty array is refused.
 
 **What the client's model is told.** The tool description states what the tool is not for (listing or counting
-documents, figures: `server_info` names the toolsets that serve them), how to call the tool, the default and
+documents, data series: it points to `server_info` for other toolsets, if any), how to call the tool, the default and
 the maximum `limit` of this deployment, what a date bound does (with a bound, a document known only to the
 month or the year matches any range overlapping its period, and documents without a date are left out
 unless `include_undated` is true; with `MOF_RAG_DATE_FILTER_MODE=legacy` it says instead that such a

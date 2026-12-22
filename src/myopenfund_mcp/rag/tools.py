@@ -44,7 +44,7 @@ DATE_ARGUMENTS = ("date_from", "date_to")
 # say, in MOF_RAG_DESCRIPTION_NOTES (appended below) -- the codes themselves are read from the collection.
 SEARCH_DESCRIPTION = """Search the embedded documents by meaning and get the most relevant PASSAGES \
 (text excerpts), best first. It returns source text only; it does not write an answer. Not for listing or \
-counting documents, nor for figures: server_info names the toolsets that serve them.
+counting documents, nor for data series: see server_info for other toolsets, if any.
 
 Arguments:
 - query (required): a question or topic in plain language.
