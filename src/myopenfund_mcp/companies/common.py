@@ -44,7 +44,8 @@ class WarmingError(ToolError):
 
     def __init__(self, done: int, total: int):
         super().__init__(f"[{WARMING}] still fetching from SEC: {done}/{total} requests done; the fetch "
-                         "goes on in the background: call again in a few seconds")
+                         "goes on in the background: call again in a few seconds",
+                         log_level=logging.INFO)  # a "call again" state, as errors.RETRY_LATER
         self.done, self.total = done, total
 
 

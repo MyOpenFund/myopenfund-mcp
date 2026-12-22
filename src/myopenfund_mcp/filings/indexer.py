@@ -29,7 +29,8 @@ run in document order; they are the `first_index` positions given to `LocalIndex
 ids do not depend on the order chunks are embedded in. Payload of each chunk: `doc_id`, `doc_type`
 (the form), `date` (filed, `YYYY-MM-DD`), `title` (`filing_title`: `<company> <form> for the period
 ended <report_date>, filed <filed>`; also the chunk context), `source_code` (the
-CIK), `section`, `chunker_version`, `accession`, `url`. A document without any chunk is `failed`.
+CIK), `section`, `chunker_version`, `accession`, `url` (`document_url`: the primary document on EDGAR;
+the filing's folder only when its name is unknown). A document without any chunk is `failed`.
 
 **Order (ruling R41).** One fetcher thread downloads, converts and cuts the queued documents ahead
 of the embedding workers (`MOF_INDEX_WORKERS`), at most `MOF_INDEX_FETCH_AHEAD` documents cut and
@@ -99,7 +100,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Self
 
-from company_corpus.live.documents import FilingDocument, filing_document, priority_sections
+from company_corpus.live.documents import (
+    FilingDocument,
+    filing_document,
+    primary_document_name,
+    priority_sections,
+)
 from company_corpus.live.filings import FilingRef
 from company_corpus.live.sec import SecGet
 from rag_engine.chunking import Chunk, ChunkingOptions, chunk_markdown, load_tokenizer
@@ -422,6 +428,21 @@ def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
+def document_url(filing: FilingRef) -> str:
+    """The primary document of `filing` on EDGAR; its folder (`FilingRef.url`) when the name is unknown."""
+    return f"{filing.url}/{filing.primary_document}" if filing.primary_document else filing.url
+
+
+def load_document(filing: FilingRef, sec: SecGet) -> FilingDocument:
+    """company-corpus's `filing_document`, with the primary document's name on the returned `ref`: a
+    filing without one (read from the store) gets it from the filing index first, the request
+    `filing_document` would make itself, so the document's URL can be cited."""
+    if not filing.primary_document:
+        index = sec.get_bytes(f"{filing.url}/{filing.accession}-index.html", max_age_s=None)
+        filing = dataclasses.replace(filing, primary_document=primary_document_name(index, filing.form))
+    return filing_document(filing, sec)
+
+
 def filing_doc_id(filing: FilingRef) -> str:
     """The doc_id a filing is indexed under: its own, else `sec-<cik>-<accession>`."""
     return filing.doc_id or f"sec-{filing.cik}-{filing.accession}"
@@ -505,7 +526,7 @@ class FilingsIndexer:
         )
         self._embedder_factory = embedder_factory
         self._tokenizer_factory = tokenizer_factory
-        self._loader = document_loader or filing_document
+        self._loader = document_loader or load_document
         self._root: Path | None = None
         self._lock = threading.RLock()  # index opening, the status DB, the in-flight set
         self._model_lock = threading.Lock()
@@ -785,7 +806,12 @@ class FilingsIndexer:
                 title = filing_title(company, filing.form, filing.report_date, filing.filed)
                 with self._lock:
                     current = self._get(doc_id)
+                    url = document_url(filing)
                     if current is not None and (current.state == "ready" or doc_id in self._jobs):
+                        if filing.primary_document and current.url == filing.url:  # a folder of an earlier build
+                            self._update(doc_id, url=url)
+                            current = self._get(doc_id)
+                            assert current is not None
                         result.append(current)
                         continue
                     self._conn().execute(
@@ -794,7 +820,10 @@ class FilingsIndexer:
                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, NULL, NULL, ?)"
                         " ON CONFLICT (collection, doc_id) DO UPDATE SET cik = excluded.cik, form = excluded.form,"
                         " accession = excluded.accession, filed = excluded.filed,"
-                        " report_date = excluded.report_date, url = excluded.url,"
+                        " report_date = excluded.report_date,"
+                        # the document's URL resolved by an earlier run stays over the folder
+                        " url = CASE WHEN substr(documents.url, 1, length(excluded.url) + 1) = excluded.url || '/'"
+                        " THEN documents.url ELSE excluded.url END,"
                         " title = CASE WHEN documents.chunks_done > 0 THEN documents.title ELSE excluded.title END,"
                         " state = 'queued', error = NULL, updated_at = excluded.updated_at",
                         (
@@ -805,7 +834,7 @@ class FilingsIndexer:
                             filing.accession,
                             filed,
                             filing.report_date.isoformat() if filing.report_date else None,
-                            filing.url,
+                            url,
                             title,
                             _now(),
                         ),
@@ -1247,6 +1276,7 @@ class FilingsIndexer:
         _, tokenizer = self._model()
         self._check_stop()
         document = self._loader(filing, self._sec)
+        url = document_url(document.ref)
         self._check_stop()
         stored = self._query(
             "SELECT title, fingerprint FROM documents WHERE collection = ? AND doc_id = ?",
@@ -1270,7 +1300,7 @@ class FilingsIndexer:
             self._query("DELETE FROM chunks WHERE collection = ? AND doc_id = ?", (self.collection, doc_id))
             done = set()
         self._update(
-            doc_id, state="indexing", chunks_total=len(pieces), chunks_done=len(done), fingerprint=cut
+            doc_id, state="indexing", chunks_total=len(pieces), chunks_done=len(done), fingerprint=cut, url=url
         )
         job.pieces = pieces
         job.sections = [name for name, _ in pieces]
@@ -1282,7 +1312,7 @@ class FilingsIndexer:
             "source_code": filing.cik,
             "chunker_version": self.chunker_version,
             "accession": filing.accession,
-            "url": filing.url,
+            "url": url,
         }
         job.batches = _batches(job.sections, done, job.priority, self._settings.index_batch_size)
 
