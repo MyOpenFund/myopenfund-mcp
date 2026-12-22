@@ -81,7 +81,7 @@ INDEX_CLOSED_MESSAGE = "the local filings index is closed (the server is shuttin
 INDEX_FAILED_MESSAGE = "the local filings index failed; try again later"
 IN_FLIGHT = ("queued", "fetching", "indexing")
 #: why a requested company is in a result's ``companies_without_results``
-NO_MATCHING_FILING, NO_PASSAGE = "no_matching_filing", "no_passage"  # and errors.NOT_FETCHED
+NO_MATCHING_FILING, NOT_INDEXED, NO_PASSAGE = "no_matching_filing", "not_indexed", "no_passage"  # and NOT_FETCHED
 FORMS_DESCRIPTION = "Forms, e.g. ['10-K', '10-Q']; a base form includes its amendments ('10-K/A')"
 
 
@@ -422,9 +422,10 @@ def build_filings_toolset(
         ("n/m"); a document still indexing is searched as far as it goes and listed in `not_ready`
         (`not_ready_total` counts them all). `companies_without_results` names each requested company
         no hit is from, with the `reason`: `not_fetched` or `no_matching_filing` (nothing fetched for it
-        in these forms and period: call companies_fetch_filings), `no_passage` (its filings were
-        searched as far as indexed, none of the hits is theirs: search it alone or rephrase before
-        saying it has nothing). `[index_not_ready]` = nothing searchable yet: its message
+        in these forms and period: call companies_fetch_filings), `not_indexed` (none of its filings is
+        fully indexed yet, so nothing can be said of it: search again in a minute, or fetch again the ones
+        partial or failed in `not_ready`), `no_passage` (searched, none of the hits is from its filings: search it alone or rephrase
+        before saying it has nothing). `[index_not_ready]` = nothing searchable yet: its message
         says whether to call again in a minute (indexing in progress) or to call
         companies_fetch_filings again (nothing in progress: partial or failed documents)."""
         text = query.strip()
@@ -501,7 +502,8 @@ def build_filings_toolset(
             }
             for h in found.hits
         ]
-        fetched, searched = {s.cik for s in known}, {s.cik for s in matched}
+        fetched, in_scope = {s.cik for s in known}, {s.cik for s in matched}
+        indexed = {s.cik for s in matched if s.state == "ready"}
         with_hits = {h.source_code for h in found.hits}
         out = {
             "query": text,
@@ -511,7 +513,8 @@ def build_filings_toolset(
                     "cik": cik,
                     "company": names.get(cik),
                     "reason": NOT_FETCHED if cik not in fetched
-                    else NO_MATCHING_FILING if cik not in searched
+                    else NO_MATCHING_FILING if cik not in in_scope
+                    else NOT_INDEXED if cik not in indexed
                     else NO_PASSAGE,
                 }
                 for cik in requested

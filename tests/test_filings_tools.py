@@ -535,6 +535,14 @@ async def test_search_names_every_requested_company_without_a_passage():
         {**apple, "reason": "no_matching_filing"}]
     # searched, but every passage returned is from the other company
     assert await without(docs, hits, companies=["MSFT", "AAPL"]) == [{**apple, "reason": "no_passage"}]
+    # fetched, none of its documents ready yet: that is not "says nothing on the subject"
+    for state in ("queued", "fetching", "indexing", "partial", "failed"):
+        waiting = [docs[0], status(APPLE_K24, state)]
+        assert await without(waiting, hits, companies=["MSFT", "AAPL"]) == [{**apple, "reason": "not_indexed"}]
+    # one ready document is enough to have been searched
+    older = filing(APPLE, "0000320193-23-000106", filed=dt.date(2023, 11, 3), report=dt.date(2023, 9, 30))
+    assert await without([*docs, status(older)], hits, companies=["MSFT", "AAPL"]) == [
+        {**apple, "reason": "no_passage"}]
     assert await without(docs, [*hits, hit(MSFT_K24, 5)], companies=["MSFT"]) == []
     assert await without(docs, hits) == []  # no company was asked for by name
 
@@ -542,7 +550,7 @@ async def test_search_names_every_requested_company_without_a_passage():
 async def test_the_filing_tools_describe_companies_without_results():
     async with Client(_server(FakeIndexer())) as c:
         tools = {t.name: t.description for t in await c.list_tools()}
-    for reason in ("not_fetched", "no_matching_filing", "no_passage"):
+    for reason in ("not_fetched", "no_matching_filing", "not_indexed", "no_passage"):
         assert f"`{reason}`" in tools["companies_search_filings"]
     for tool in ("companies_search_filings", "companies_fetch_filings"):
         assert "`companies_without_results`" in tools[tool]

@@ -938,7 +938,7 @@ def test_a_filing_whose_positions_are_gone_410_stays_blind_not_the_build(make, c
 
 
 @pytest.mark.parametrize("status", [400, 401, 403])
-def test_any_other_http_error_on_a_filings_positions_fails_the_build(make, status):
+def test_any_other_http_error_on_a_filings_positions_fails_the_build(make, caplog, status):
     """This test pinned the opposite for a 403 (that filing left blind), on the assumption that a 403
     without the undeclared-tool text concerns one file. SEC's rate-limit page is such a 403: it refuses
     every request, and a filing left blind by it can get another tag, so a wrong figure, as an answer."""
@@ -948,6 +948,9 @@ def test_any_other_http_error_on_a_filings_positions_fails_the_build(make, statu
         src.concept_rows(MSFT, LATER, **_MSFT_PERIOD)
     entry = src._entries[MSFT]  # the tables are kept, the refused filing is not marked fetched
     assert MSFT_K24 not in entry.fetched and entry.statements is None
+    # the log says which filing and which status: one that always answers 403 can be found
+    (line,) = [r.getMessage() for r in caplog.records if "positions" in r.getMessage()]
+    assert MSFT_K24 in line and f"HTTP {status}" in line and "://" not in line and "sec.gov" not in line
 
 
 #: What SEC answers a client above its request rate, with HTTP 403 (extract of the page of 2026-12-21).

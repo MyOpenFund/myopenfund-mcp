@@ -603,11 +603,13 @@ class LiveSource:
                 with _data_faults():
                     found.extend(filing_positions(ref, counting))
             except (SecNotFound, SecHttpError) as exc:
+                # the accession and the status, never the exception's text (it holds the URL)
+                log.warning("companies: positions of filing %s could not be read (%s, HTTP %s)", ref.accession,
+                            type(exc).__name__, getattr(exc, "status", 404))
                 if sec_down(exc):  # as SecUnavailable: a filing left blind here could change a figure
                     raise
                 # gone (410): this filing stays blind (as company-corpus's issuer_tables counts it); a
                 # 404 is mapped to [] by filing_positions already (guard)
-                log.warning("companies: positions of one filing could not be read (%s)", type(exc).__name__)
                 continue
         if found:
             found.sort(key=lambda r: (r["accn"], r["statement"], r["tag"]))  # issuer_tables' order
