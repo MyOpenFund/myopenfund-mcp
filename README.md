@@ -206,6 +206,8 @@ python -m venv .venv
 .venv/bin/pip install "myopenfund-mcp[vault]"
 ```
 
+`myopenfund-mcp --version` prints the installed version and exits, without reading any configuration.
+
 The extras pick the toolsets: `[vault]` (documents and pipeline health), `[companies]` (company data:
 `pip install "myopenfund-mcp[companies]"`), `[rag]` (passage search: `pip install "myopenfund-mcp[rag]"`)
 `[filings]` (the filing-text tools over a local index, with `[companies]`:

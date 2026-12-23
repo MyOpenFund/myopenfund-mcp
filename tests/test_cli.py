@@ -202,3 +202,17 @@ def test_serve_stdio_audit_lines_go_to_stderr_never_stdout(tmp_path):
     assert "result" in responses[1] and not responses[1]["result"].get("isError")
     assert rest.strip() == ""  # nothing but protocol messages on stdout
     assert "tool=server_info client=local outcome=ok" in stderr
+
+
+def test_version_prints_the_package_version_and_reads_no_configuration(clean_env, no_server, capsys):
+    """`--version` answers before any configuration is read: even a configuration `serve` refuses
+    (HTTP without tokens) prints the version, exits 0 and starts nothing."""
+    from myopenfund_mcp import __version__
+
+    clean_env.setenv("MOF_MCP_TRANSPORT", "http")
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+    out = capsys.readouterr()
+    assert out.out == f"myopenfund-mcp {__version__}\n" and out.err == ""
+    assert no_server == []

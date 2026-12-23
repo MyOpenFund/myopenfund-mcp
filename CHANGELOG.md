@@ -9,6 +9,7 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 ### Added
 
+- `myopenfund-mcp --version` prints the installed version and exits, without reading any configuration (#60).
 - `market_prices`: each `inputs` entry carries `instrument_id`, the id its rows carry, so a series can be tied to
   the input that asked for it (`null` when a stored input cannot be resolved; `live:<source>:<symbol>` for a live
   one) (#52).
