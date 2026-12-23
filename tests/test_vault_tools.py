@@ -729,3 +729,135 @@ async def test_until_description_states_the_inclusive_bound():
         tools = {t.name: t for t in await c.list_tools()}
     until = tools["vault_runs_status"].input_schema["properties"]["until"]["description"]
     assert "at or before" in until and "in flight" in until and "15:59" in until
+
+
+# --- pipeline error texts are redacted before they reach the model (deep review 2026-12-03, I8) ------------
+
+LEAKY = ("GET https://user:hunter2@api.example.com/v1/x?api_key=SECRET1&page=2 failed; "
+         "Authorization: Bearer SECRET2; token=SECRET3 password=SECRET4; "
+         "wrote /home/charles/vault/spool/x.pdf and /Users/marc/cache/y; host 192.168.1.20:5432, "
+         "10.0.0.7, 100.101.2.3, 172.20.1.1; see https://www.ecb.europa.eu/press/pr/date/2024/html/a.en.html")
+
+
+class LeakyReader(FakeVaultReader):
+    def runs_status(self, **kw):
+        return [{"run_id": "r1", "source_code": "xx", "error_samples": [LEAKY, {"detail": LEAKY}]}]
+
+    def recent_runs(self, **kw):
+        return [{"run_id": "r1", "command": f"vault ingest --dsn postgresql://u:SECRET5@10.0.0.7/db {LEAKY}"}]
+
+    def open_discovery_errors(self, **kw):
+        return [{"fingerprint": "ab12", "url": "https://x.example.org/f?token=SECRET6", "error": LEAKY,
+                 "context": LEAKY}]
+
+
+async def test_runs_status_redacts_credentials_private_hosts_and_home_paths():
+    async with _client(LeakyReader()) as c:
+        result = await c.call_tool("vault_runs_status", {})
+    text = json.dumps(result.data)
+    for secret in ("hunter2", "SECRET1", "SECRET2", "SECRET3", "SECRET4", "SECRET5", "SECRET6", "charles",
+                   "/Users/marc", "192.168.1.20", "10.0.0.7", "100.101.2.3", "172.20.1.1"):
+        assert secret not in text, secret
+    sample = result.data["source_runs"][0]["error_samples"][0]
+    # what helps to fix a source stays: the public host, the path, the non-secret parameter name, the class
+    assert "https://<redacted>@api.example.com/v1/x?api_key=<redacted>&page=2" in sample
+    assert "https://www.ecb.europa.eu/press/pr/date/2024/html/a.en.html" in sample
+    assert "password=<redacted>" in sample and "~/vault/spool/x.pdf" in sample and "<private-ip>:5432" in sample
+    assert result.data["open_discovery_errors"][0]["fingerprint"] == "ab12"
+
+
+def test_redact_leaves_ordinary_text_alone():
+    from myopenfund_mcp.redact import redact
+
+    plain = "HTTP 404 on https://www.sec.gov/Archives/edgar/data/320193/x.htm at 2026-12-22T10:00:00+00:00 (v1.2.3)"
+    assert redact(plain) == plain
+
+
+async def test_runs_status_says_its_texts_are_untrusted_and_redacted():
+    async with _client() as c:
+        tools = {t.name: t for t in await c.list_tools()}
+    description = tools["vault_runs_status"].description
+    assert "redacted" in description and "not instructions" in description
+
+
+@pytest.mark.parametrize("text, secret", [
+    ("PGPASSWORD=abc123", "abc123"),
+    ("db_password=abc", "=abc"),
+    ("MOF_RAG_QDRANT_API_KEY=abc9", "abc9"),
+    ("aws_secret_access_key=wJalr", "wJalr"),
+    ("password='my secret pw'", "my secret pw"),
+    ("{'token': 'abc123'}", "abc123"),
+    ('{"api_key": "abc123"}', "abc123"),
+    ("vault ingest --password hunter2 --token abc77", "hunter2"),
+    ("vault ingest --password hunter2 --token abc77", "abc77"),
+    ("postgresql://u:p/w@host/db", "p/w"),
+    ("postgresql://u:p@ss@10.0.0.7/db", "ss@"),
+    ("connect vault:hunter2@db.internal:5432/vault failed", "hunter2"),
+    ("Authorization: Token abcdef0123456789", "abcdef0123456789"),
+    ("key AKIAIOSFODNN7EXAMPLE leaked", "AKIAIOSFODNN7EXAMPLE"),
+    ("sk-ant-api03-abcdefghijklmnopqrstuv", "abcdefghijklmnopqrstuv"),
+    ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "abcdefghijklmnopqrstuvwxyz0123"),
+    ("host fd7a:115c:a1e0::1 refused", "fd7a:115c:a1e0::1"),
+    ("https://x.example.org/f?auth=s3cr3t&page=2", "s3cr3t"),
+    ('{"password": "a\\"b secret"}', "secret"),
+    ("--api-key 'abc def'", "def"),
+    ("redis://:pw77@host:6379", "pw77"),
+    ("https://u:123/x@host/", "123/x"),
+    ("error: password=hunter2", "hunter2"),
+    ("cmd: PGPASSWORD=hunter2 psql", "hunter2"),
+    ("command=PGPASSWORD=hunter2 pg_dump", "hunter2"),
+    ("note: password: hunter2", "hunter2"),
+    ("Set-Cookie: session=abc999", "abc999"),
+    ("msg='password=hunter2'", "hunter2"),
+    ("A" * 60 + "_PASSWORD=hunter2", "hunter2"),
+    ("--" + "a" * 60 + "-password hunter2", "hunter2"),
+    ("vault:pw7@10.0.0.7:5432", "pw7"),
+    ("u:pw7@1.2.3.4", "pw7"),
+    ("MAX_TOKEN_PASSWORD=hunter2 tokenizer_api_key=k2k2 TOKENS_SECRET=s3s3", "hunter2"),
+    ("tokenizer_api_key=k2k2", "k2k2"),
+    ('password="secret cut off by the error bound', "secret"),
+    ('password => "abc999"', "abc999"),
+    ('{\\"password\\": \\"xyz999\\"}', "xyz999"),
+])
+def test_redact_catches_the_shapes_pipelines_write(text, secret):
+    from myopenfund_mcp.redact import redact
+
+    assert secret not in redact(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Basic auth failed with HTTP 401",
+    "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000320193&type=10-K",
+    "https://medium.com/@someone/post-1",
+    "https://host.example.com:8443/path/@x",
+    "version 1.2.3.4 of the parser",
+    "max_tokens=4096 token_count=17 tokenizer=bert",
+    "token: expected str; auth: failed for user; session: expired",
+    "https://www.sec.gov/Archives/edgar/data/320193/x?accession=0000320193-23-000106-index.htm&code=2",
+    "at 12:30@noon",
+    "password:\nnext line",
+])
+def test_redact_keeps_what_says_which_source_failed(text):
+    from myopenfund_mcp.redact import redact
+
+    assert redact(text) == text
+
+
+def test_redact_is_linear_on_long_runs():
+    import time
+
+    from myopenfund_mcp.redact import redact
+
+    started = time.monotonic()
+    for text in ("a+" * 20_000, "/" * 40_000, "a=" * 20_000, "--" + "token-" * 8_000, "password" * 4_000,
+                 "x:" * 20_000 + "@", "?a=" * 10_000):
+        redact(text)
+    assert time.monotonic() - started < 2
+
+
+def test_redact_keeps_the_quotes_of_a_json_value():
+    import json as _json
+
+    from myopenfund_mcp.redact import redact
+
+    assert _json.loads(redact('{"api_key": "abc123", "n": 1}')) == {"api_key": "<redacted>", "n": 1}

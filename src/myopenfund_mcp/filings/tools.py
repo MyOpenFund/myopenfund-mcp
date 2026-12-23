@@ -50,6 +50,7 @@ from ..errors import (
     error_code,
     tool_error,
 )
+from ..inputs import MAX_COMPANIES, MAX_FORMS, Form
 from ..paging import cap_result
 from . import GRAPH_NOT_AVAILABLE
 from .indexer import (
@@ -297,10 +298,13 @@ def build_filings_toolset(
 
     @fs.tool(auth=act, annotations=ACT, description=fetch_description)
     async def fetch_filings(
-        companies: Annotated[list[CompanyId], Field(description=COMPANIES_DESCRIPTION)],
+        companies: Annotated[list[CompanyId], Field(description=COMPANIES_DESCRIPTION, max_length=MAX_COMPANIES)],
         forms: Annotated[
-            list[str] | None,
-            Field(description=f"{FORMS_DESCRIPTION}; omitted = {defaults} (MOF_FILINGS_DEFAULT_FORMS)"),
+            list[Form] | None,
+            Field(
+                description=f"{FORMS_DESCRIPTION}; omitted = {defaults} (MOF_FILINGS_DEFAULT_FORMS)",
+                max_length=MAX_FORMS,
+            ),
         ] = None,
         period_from: Annotated[
             dt.date | None, Field(description="Report period end on or after, YYYY-MM-DD")
@@ -390,11 +394,14 @@ def build_filings_toolset(
         companies: Annotated[
             list[CompanyId] | None,
             Field(
+                max_length=MAX_COMPANIES,
                 description="CIKs, tickers or names of fetched companies; omitted = every fetched filing "
                 "(refused when more are fetched than the server's maximum: then name the companies)"
             ),
         ] = None,
-        forms: Annotated[list[str] | None, Field(description=f"{FORMS_DESCRIPTION}; omitted = all")] = None,
+        forms: Annotated[
+            list[Form] | None, Field(description=f"{FORMS_DESCRIPTION}; omitted = all", max_length=MAX_FORMS)
+        ] = None,
         period_from: Annotated[
             dt.date | None, Field(description="Report period end on or after, YYYY-MM-DD")
         ] = None,

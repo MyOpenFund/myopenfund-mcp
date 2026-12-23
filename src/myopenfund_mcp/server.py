@@ -1,6 +1,7 @@
 """Assemble the server: core + every toolset whose stack is installed and configured."""
 from __future__ import annotations
 
+import importlib.metadata
 import logging
 from contextlib import asynccontextmanager
 from functools import partial
@@ -20,6 +21,27 @@ from .filings import GRAPH_NOT_AVAILABLE
 from .paging import jsonable
 
 log = logging.getLogger("myopenfund_mcp.server")
+
+#: The distributions whose code builds the answers, reported by server_info (deep review 2026-12-03): an
+#: answer is reproduced with the same versions. Null for one not installed (its extra is absent).
+LIBRARIES = (
+    "myopenfund-vault-query",
+    "myopenfund-company-corpus",
+    "myopenfund-open-data-store",
+    "myopenfund-market-data",
+    "myopenfund-rag-engine",
+    "fastmcp",
+)
+
+
+def library_versions() -> dict[str, str | None]:
+    versions: dict[str, str | None] = {}
+    for name in LIBRARIES:
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            versions[name] = None
+    return versions
 
 MISSING_VAULT_EXTRA = ("MOF_VAULT_DATABASE_URL is set but the [vault] extra is not installed: "
                        "pip install 'myopenfund-mcp[vault]'")
@@ -320,6 +342,8 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
     async def server_info() -> dict:
         """What this deployment offers: enabled toolsets, your tier, version, data freshness.
 
+        `libraries`: the version of each library that builds the answers (null: not installed).
+
         If the vault cannot be read, `freshness` is null and `freshness_error` holds the error code (e.g.
         backend_unavailable, timeout, schema_outdated); the rest still answers.
         With the rag toolset: `rag` (collection, embedding model, engine version, default and maximum
@@ -340,6 +364,7 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
         """
         info = {
             "version": __version__,
+            "libraries": library_versions(),
             "tier": caller_tier(get_access_token(), auth_enabled=auth_enabled),
             "toolsets": {"vault": "enabled" if vault_reader is not None else "not configured",
                          "rag": "enabled" if rag_backend is not None else "not configured",

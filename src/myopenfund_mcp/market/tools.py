@@ -105,6 +105,7 @@ from ..errors import (
     UNKNOWN_SOURCE,
     tool_error,
 )
+from ..inputs import MAX_INSTRUMENTS
 from ..paging import cap_result
 
 log = logging.getLogger("myopenfund_mcp.market")
@@ -545,7 +546,7 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
     @mk.tool(name="prices", auth=read, annotations=ANNOTATIONS)
     async def market_prices(
         instruments: Annotated[list[Annotated[str, Field(max_length=MAX_INSTRUMENT_CHARS)]],
-                               Field(description=INSTRUMENTS_DESCRIPTION)],
+                               Field(description=INSTRUMENTS_DESCRIPTION, max_length=MAX_INSTRUMENTS)],
         start: Annotated[str, Field(description="First session, ISO date YYYY-MM-DD", max_length=10)],
         end: Annotated[str, Field(description="Last session (inclusive), ISO date YYYY-MM-DD", max_length=10)],
         source: Annotated[str | None, Field(description=SOURCE_DESCRIPTION, max_length=63)] = None,
