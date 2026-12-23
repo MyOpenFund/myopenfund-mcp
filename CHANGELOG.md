@@ -12,9 +12,10 @@ to its version and date. The upgrade notes of each release, with the commands to
 - `market_prices`: each `inputs` entry carries `instrument_id`, the id its rows carry, so a series can be tied to
   the input that asked for it (`null` when a stored input cannot be resolved; `live:<source>:<symbol>` for a live
   one) (#52).
-- The company tools name the requested companies they found nothing for: `companies_without_rows` on the
-  `companies_*` row tools, `companies_without_results` with a `reason` (`not_fetched`, `no_matching_filing`,
-  `not_indexed`, `no_passage`) on the filing tools; always present, empty when every company answered (#55).
+- The company tools name the requested companies they found nothing for: `companies_without_rows` on
+  `companies_facts`, `companies_fundamentals` and `companies_filings`; `companies_without_results` with a
+  `reason` (`not_fetched`, `no_matching_filing`, `not_indexed`, `no_passage`) on `companies_fetch_filings` and
+  `companies_search_filings`. Always present, empty when every company answered (#55).
 - `server_info.libraries`: the installed versions of vault-query, company-corpus, open-data-store, market-data,
   rag-engine and fastmcp (`null` when not installed), to reproduce an answer on the same versions (#59).
 
@@ -26,31 +27,44 @@ to its version and date. The upgrade notes of each release, with the commands to
   documents indexed earlier keep the folder until fetched again (#58).
 - `[index_not_ready]` and `[warming]` are logged at INFO, not ERROR: they mean "call again later" (#58).
 - Every list input has a size bound in the schema (companies and instruments 1,000; tags, concepts, metrics and
-  columns 200; forms 50; `datasets_*` filters 50 columns of 1,000 values); the settings still apply below them
-  (#59).
+  columns 200 names of up to 200 characters; forms 50 of up to 20; `datasets_*` filters 50 columns of 1,000
+  values of up to 200 characters). The settings still apply below them: a list over a setting gets the coded
+  `[too_many_*]` error, a list over the outer bound a schema validation error (#59).
 - `vault_runs_status` redacts credentials, secret-named values, tokens, private addresses and home folders in
-  the pipeline texts it relays (#59).
+  the pipeline texts it relays, and its description says these texts are data, not instructions (#59).
 
 ### Fixed
 
 - A compact `as_of` (`"20250607"`, `"2025"`) was read as seconds since 1970 by `companies_facts`,
-  `companies_fundamentals` and `datasets_*`; it is now refused, as `market_prices` did (#54).
+  `companies_fundamentals`, `datasets_read_asof` and `datasets_export_csv`; it is now refused, as
+  `market_prices` did (#54).
 - Live SEC: a first build refetches companyfacts that lag a recent filing (#53); a failed refetch is retried
-  after `MOF_SEC_FAILURE_TTL_S` instead of serving stale tables for an hour (#54); SEC's rate-limit page fails
-  the build instead of leaving a filing without statement positions, which could change a figure (#55).
-- Live Massive prices with an `end` on or after 2026-12-07 are refused while the installed market-data
+  after `MOF_SEC_FAILURE_TTL_S` instead of serving stale tables for an hour (#54); SEC's rate-limit page, and
+  any SEC error other than 404 or 410, fails the build (`[backend_unavailable]`) instead of leaving a filing
+  without statement positions, which could change a figure (#55).
+- Live Massive prices with an `end` on or after 2026-12-07 are refused (`[invalid_argument]`) while the installed market-data
   (before 0.3.0) dates them a session early; Tiingo, stored prices and earlier ranges are unchanged (#55).
-- Resource reads are audited like tool calls, and the document resource refuses a `doc_id` over 200 characters
-  (#54).
+- Resource reads are audited like tool calls (`resource=<uri> client=... outcome=... ms=...`), and the document
+  resource refuses a `doc_id` over 200 characters (#54).
+
+### Compatibility
+
+- New keys: `instrument_id` in `market_prices` inputs, `companies_without_rows` / `companies_without_results`
+  (always present) and `server_info.libraries`. A client that compares a whole result or an `inputs` entry must
+  allow them.
+- The `url` of filing hits and reads now names the primary document, while `companies_filings`' `url` and
+  `filing_url` stay the EDGAR folder: a client joining them on that value must compare folders.
 
 ## 0.5.0 — 2026-12-09
 
 ### Added
 
 - `market_prices` takes `as_of`: the store is read as known then; every result gives the `as_of` used and each
-  input `as_known` (#51).
+  input `as_known`. With an `as_of`, `auto` no longer falls back to a live fetch when a store is configured, an
+  `end` after its date is `[invalid_argument]`, and a `note` says when data read as of now is mixed in (#51).
 - Company rows carry `display` (the value with its unit), `filing_url` and, on derived rows, `derived_note` (#47).
-- Live SEC answers give `sec_fetched_at` and follow the filing list (#50).
+- Live SEC answers give `sec_fetched_at` and follow the filing list: `MOF_CACHE_TTL_SUBMISSIONS_H` defaults
+  to 1 hour (was 24) (#50).
 
 ### Changed
 
@@ -58,6 +72,8 @@ to its version and date. The upgrade notes of each release, with the commands to
   `server_info` alone (#51).
 - The server's instructions and tool texts name only the tools this deployment mounts (#44); README roadmap,
   skill scope and `rag_search` date note made accurate (#43).
+- `server_info.cache.dir` is replaced by `cache.configured` (true or false), so the cache path is no longer
+  exposed; a client that read `cache.dir` must read `cache.configured` (#43).
 - Skills: answer-format fixes; their `metadata.version` is 0.5.0, so clients may ask once to approve them
   again (#45–#47).
 
@@ -75,7 +91,8 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 - Needs `myopenfund-company-corpus` 0.4.0, whose fundamentals view `companies_fundamentals` now calls: every
   concept row carries `period_published` and `period_accession`, and a metric row resting on a derived quarter,
-  TTM included, says `derived input` (#40).
+  TTM included, says `derived input` (was `from derived quarter values`, and null on TTM rows). company-corpus
+  0.4.0 also hides more 6-month rows: see the README upgrade note (#40).
 
 ## 0.4.2 — 2026-12-01
 
@@ -129,6 +146,12 @@ to its version and date. The upgrade notes of each release, with the commands to
   indexes and searches filing text locally (`companies_fetch_filings`, `companies_search_filings`,
   `companies_read_filing`, the `warm` command) (#27).
 - The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp` (#25).
+
+### Changed
+
+- `[rag]` and `[filings]` need `myopenfund-rag-engine` 0.2, and `[companies]` installs
+  `myopenfund-company-corpus[live]`. Reading SEC writes a cache folder, `MOF_CACHE_DIR` (HTTP answers, the
+  filings index and the 1.1 GB embedding model) (#27).
 
 ## 0.1.0 — 2026-11-25
 
