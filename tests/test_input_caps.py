@@ -27,9 +27,14 @@ def _arrays(schema: dict, path: str):
     """(path, array schema) of every array in a property schema, through anyOf/oneOf."""
     if schema.get("type") == "array":
         yield path, schema
+    if schema.get("type") == "object" or "additionalProperties" in schema:
+        yield path + "{}", schema  # a dict input: bounded in keys, its values walked
     for key in ("anyOf", "oneOf", "allOf"):
         for i, sub in enumerate(schema.get(key, [])):
             yield from _arrays(sub, f"{path}/{key}{i}")
+    for key in ("items", "additionalProperties"):
+        if isinstance(schema.get(key), dict):
+            yield from _arrays(schema[key], f"{path}/{key}")
 
 
 async def _array_inputs():
@@ -49,10 +54,13 @@ async def test_every_list_input_has_a_maximum_size_and_bounded_strings():
     assert {"companies_facts.companies", "companies_facts.tags", "companies_fundamentals.concepts",
             "companies_fundamentals.metrics", "companies_filings.forms", "datasets_read_asof.columns",
             "companies_fetch_filings.forms", "companies_search_filings.companies", "market_prices.instruments",
+            "datasets_read_asof.filters", "datasets_export_csv.filters",
             } <= names, names
-    unbounded = [p for p, a in arrays if "maxItems" not in a]
+    unbounded = [p for p, a in arrays if not p.endswith("{}") and "maxItems" not in a]
+    unbounded += [p for p, a in arrays if p.endswith("{}") and "maxProperties" not in a]
     assert not unbounded, unbounded
     loose = [p for p, a in arrays if a.get("items", {}).get("type") == "string" and "maxLength" not in a["items"]]
+    loose += [p for p, a in arrays if p.endswith("{}") and "maxLength" not in a.get("propertyNames", {})]
     assert not loose, loose
 
 

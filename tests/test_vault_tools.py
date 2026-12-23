@@ -760,7 +760,7 @@ async def test_runs_status_redacts_credentials_private_hosts_and_home_paths():
         assert secret not in text, secret
     sample = result.data["source_runs"][0]["error_samples"][0]
     # what helps to fix a source stays: the public host, the path, the non-secret parameter name, the class
-    assert "https://<redacted>@api.example.com/v1/x?api_key=<redacted>&page=<redacted>" in sample
+    assert "https://<redacted>@api.example.com/v1/x?api_key=<redacted>&page=2" in sample
     assert "https://www.ecb.europa.eu/press/pr/date/2024/html/a.en.html" in sample
     assert "~/vault/spool/x.pdf" in sample and "<private-ip>:5432" in sample
     assert result.data["open_discovery_errors"][0]["fingerprint"] == "ab12"
@@ -778,3 +778,52 @@ async def test_runs_status_says_its_texts_are_untrusted_and_redacted():
         tools = {t.name: t for t in await c.list_tools()}
     description = tools["vault_runs_status"].description
     assert "redacted" in description and "not instructions" in description
+
+
+@pytest.mark.parametrize("text, secret", [
+    ("PGPASSWORD=abc123", "abc123"),
+    ("db_password=abc", "=abc"),
+    ("MOF_RAG_QDRANT_API_KEY=abc9", "abc9"),
+    ("aws_secret_access_key=wJalr", "wJalr"),
+    ("password='my secret pw'", "my secret pw"),
+    ("{'token': 'abc123'}", "abc123"),
+    ('{"api_key": "abc123"}', "abc123"),
+    ("vault ingest --password hunter2 --token abc77", "hunter2"),
+    ("vault ingest --password hunter2 --token abc77", "abc77"),
+    ("postgresql://u:p/w@host/db", "p/w"),
+    ("postgresql://u:p@ss@10.0.0.7/db", "ss@"),
+    ("connect vault:hunter2@db.internal:5432/vault failed", "hunter2"),
+    ("Authorization: Token abcdef0123456789", "abcdef0123456789"),
+    ("key AKIAIOSFODNN7EXAMPLE leaked", "AKIAIOSFODNN7EXAMPLE"),
+    ("sk-ant-api03-abcdefghijklmnopqrstuv", "abcdefghijklmnopqrstuv"),
+    ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "abcdefghijklmnopqrstuvwxyz0123"),
+    ("host fd7a:115c:a1e0::1 refused", "fd7a:115c:a1e0::1"),
+    ("https://x.example.org/f?auth=s3cr3t&page=2", "s3cr3t"),
+])
+def test_redact_catches_the_shapes_pipelines_write(text, secret):
+    from myopenfund_mcp.redact import redact
+
+    assert secret not in redact(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Basic auth failed with HTTP 401",
+    "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000320193&type=10-K",
+    "https://medium.com/@someone/post-1",
+    "https://host.example.com:8443/path/@x",
+    "version 1.2.3.4 of the parser",
+])
+def test_redact_keeps_what_says_which_source_failed(text):
+    from myopenfund_mcp.redact import redact
+
+    assert redact(text) == text
+
+
+def test_redact_is_linear_on_long_runs():
+    import time
+
+    from myopenfund_mcp.redact import redact
+
+    started = time.monotonic()
+    redact("a+" * 20_000 + " " + "/" * 40_000 + " " + "a=" * 20_000)
+    assert time.monotonic() - started < 2

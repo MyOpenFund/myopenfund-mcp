@@ -8,12 +8,13 @@ from pydantic import Field
 
 from ..auth import tier_check
 from ..config import Settings
-from ..inputs import MAX_NAMES, Name
+from ..inputs import MAX_FILTER_VALUES, MAX_FILTERS, MAX_NAMES, Name
+from ..inputs import MAX_NAME_CHARS as MAX_NAME_CHARS_INPUT
 from ..paging import MAX_OFFSET, cap_result, clamp_limit, decode_cursor, encode_cursor
 from .common import AS_OF_DESCRIPTION, READ_ONLY, AsOf, parse_as_of, rows_to_utc, store_call
 
-FilterScalar = str | int | float | bool
-FilterValue = FilterScalar | list[FilterScalar]
+FilterScalar = Annotated[str, Field(max_length=MAX_NAME_CHARS_INPUT)] | int | float | bool
+FilterValue = FilterScalar | Annotated[list[FilterScalar], Field(max_length=MAX_FILTER_VALUES)]
 FILTERS_DESCRIPTION = ('{column: value or list of values}, exact match (IN); columns from datasets_describe, '
                        'e.g. {"entity_value": "0000320193", "frequency": ["annual"]}. Filter on '
                        'entity_value for speed: an unfiltered read of a large dataset runs out of time')
@@ -74,7 +75,8 @@ def build_datasets_toolset(store, settings: Settings, *, auth_enabled: bool) -> 
     @ds.tool(auth=read, annotations=READ_ONLY)
     async def read_asof(
         dataset: Annotated[str, Field(description="Name from datasets_list", max_length=MAX_NAME_CHARS)],
-        filters: Annotated[dict[str, FilterValue] | None, Field(description=FILTERS_DESCRIPTION)] = None,
+        filters: Annotated[dict[Name, FilterValue] | None, Field(description=FILTERS_DESCRIPTION,
+                                                                  max_length=MAX_FILTERS)] = None,
         columns: Annotated[list[Name] | None, Field(description="Columns to return; omitted = all",
                                                        max_length=MAX_NAMES)] = None,
         as_of: Annotated[AsOf, Field(description=AS_OF_DESCRIPTION)] = None,
@@ -96,7 +98,8 @@ def build_datasets_toolset(store, settings: Settings, *, auth_enabled: bool) -> 
     @ds.tool(auth=read, annotations=READ_ONLY)
     async def export_csv(
         dataset: Annotated[str, Field(description="Name from datasets_list", max_length=MAX_NAME_CHARS)],
-        filters: Annotated[dict[str, FilterValue] | None, Field(description=FILTERS_DESCRIPTION)] = None,
+        filters: Annotated[dict[Name, FilterValue] | None, Field(description=FILTERS_DESCRIPTION,
+                                                                  max_length=MAX_FILTERS)] = None,
         columns: Annotated[list[Name] | None, Field(description="Columns to return; omitted = all",
                                                        max_length=MAX_NAMES)] = None,
         as_of: Annotated[AsOf, Field(description=AS_OF_DESCRIPTION)] = None,
