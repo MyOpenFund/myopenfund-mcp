@@ -34,8 +34,15 @@ _NOT_SECRET = re.compile(r"(?i)tokens|token_?count|tokeni[sz]er|max_?token")
 #: in a URL query, these keys too name a secret when their value is 8 characters or more
 _QUERY_SHORT = frozenset({"key", "sig", "code"})
 
-#: a quoted value (escapes allowed, never past a line end) or a bare one
-_VALUE = r"\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|[^\s&;,\"'}\]]+"
+#: an escaped-JSON value (\"...\"), a quoted one (escapes allowed, never past a line end), a quote left
+#: open by a cut text (to the line end), or a bare one
+_VALUE = (
+    r'\\"[^"\n]*\\"'
+    r'|"(?:[^"\\\n]|\\.)*"'
+    r"|'(?:[^'\\\n]|\\.)*'"
+    r"""|["'][^\n]*"""
+    r"""|[^\s&;,"'}\]\\]+"""
+)
 _KNOWN_KEYS = re.compile(
     r"\bAKIA[0-9A-Z]{16}\b|\bsk-[A-Za-z0-9_-]{16,}|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
     r"|\bgithub_pat_\w{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}")
@@ -46,10 +53,13 @@ _URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]{0,30}://[^\s\"'<>]+")
 _USERINFO = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*://)(?![\w-]*\.[\w.-]*:\d+(?:[/?#]|$))[^/@\s:]*:\S*@(?=[^@]*$)")
 _QUERY_PAIR = re.compile(r"([?&;])([^=&;#\s]{0,64})=([^&;#\s]*)")
 _TOKEN_LIKE = re.compile(r"[A-Za-z0-9_~+/%=-]{32,}")
-#: a key is one bounded word, checked in Python (`_secret_key`): no backtracking over long runs
-_PAIR = re.compile(rf"(?<![\w-])([\w-]{{1,64}})(?![\w-])([\"']?)([ \t]*[=:][ \t]*)(?!<redacted>)({_VALUE})")
-_FLAG = re.compile(rf"(?<![\w-])--([\w-]{{1,64}})(?![\w-])([ \t]+)(?![-<])({_VALUE})")
-_SCHEMELESS_USERINFO = re.compile(r"(?<![\w/.:@<-])([A-Za-z_][\w.-]{0,63}):(?!<redacted>)([^\s@/:<]{1,256})@(?=[A-Za-z])")
+#: a key (the last 64 characters of a word) and its separator; the key is checked in Python
+#: (`_secret_key`) and only a secret key's value is consumed, so a pair inside a value is still seen
+_KEY_SEP = re.compile(r"([\w-]{1,64})(?![\w-])(\\?[\"']?)([ \t]*(?:=>|[=:])[ \t]*)")
+#: a flag word is read whole from its start (one pass per word, linear); a longer one is left alone
+_FLAG_SEP = re.compile(r"(?<![\w-])--([\w-]{1,4096})(?![\w-])([ \t]+)(?![-<])")
+_VALUE_AT = re.compile(_VALUE)
+_SCHEMELESS_USERINFO = re.compile(r"(?<![\w/.:@<-])([A-Za-z_][\w.-]{0,63}):(?!<redacted>)([^\s@/:<]{1,256})@(?=[A-Za-z\d\[])")
 _HOME = re.compile(r"(?<![\w.])/(?:home|Users)/(?!Shared\b)[^/\s\"']+")
 _IPV4 = re.compile(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])")
 _IPV6_PRIVATE = re.compile(r"(?i)(?<![\w:])(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):[0-9a-f:]*[0-9a-f]")
@@ -57,33 +67,50 @@ _IPV6_PRIVATE = re.compile(r"(?i)(?<![\w:])(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f])
 
 def _secret_key(key: str, *, equals: bool) -> bool:
     lowered = key.lower()
-    if _NOT_SECRET.search(lowered):
-        return False
-    if lowered in _SECRET_EQ_ONLY:
-        return equals
     if any(part in lowered for part in _SECRET_PARTS):
         return True
+    if lowered in _SECRET_EQ_ONLY:
+        return equals
+    if _NOT_SECRET.search(lowered):
+        return False
     # a word ending in token (ACCESS_TOKEN, refresh-token, authToken), or a token segment
     return lowered.endswith("token") or "token_" in lowered or "_auth" in lowered
 
 
 def _masked(value: str) -> str:
-    """The mark, inside the value's quotes when it had some (embedded JSON keeps parsing)."""
-    return f"{value[0]}{MARK}{value[0]}" if value[:1] in ("'", '"') else MARK
+    """The mark, inside the value's quotes when it had closed ones (embedded JSON keeps parsing)."""
+    for quote in ('\\"', '"', "'"):
+        if len(value) >= 2 * len(quote) and value.startswith(quote) and value.endswith(quote):
+            return f"{quote}{MARK}{quote}"
+    return MARK
 
 
-def _pair(match: re.Match) -> str:
-    key, quote, sep, value = match.groups()
-    if not _secret_key(key, equals="=" in sep or bool(quote)):  # a quoted key is data, not prose
-        return match.group(0)
-    return f"{key}{quote}{sep}{_masked(value)}"
+def _scan(text: str, finder: re.Pattern, prefix: str, *, equals_of) -> str:
+    """Each `finder` match (a key and its separator) whose key names a secret has its value replaced.
+    The value of any other key is not consumed, so a pair inside it is matched next. Linear: every
+    step moves past a key."""
+    out, pos = [], 0
+    while (m := finder.search(text, pos)) is not None:
+        key, end = m.group(1), m.end()
+        if _secret_key(key, equals=equals_of(m)) and text.startswith(MARK, end) is False:
+            value = _VALUE_AT.match(text, end)
+            if value is not None and value.end() > end:
+                out += [text[pos:end], _masked(value.group(0))]
+                pos = value.end()
+                continue
+        out.append(text[pos:end])
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
-def _flag(match: re.Match) -> str:
-    key, space, value = match.groups()
-    if not _secret_key(key, equals=True):
-        return match.group(0)
-    return f"--{key}{space}{_masked(value)}"
+def _pairs(text: str) -> str:
+    # a quoted key is data, not prose: it counts as `=`
+    return _scan(text, _KEY_SEP, "", equals_of=lambda m: "=" in m.group(3) or bool(m.group(2)))
+
+
+def _flags(text: str) -> str:
+    return _scan(text, _FLAG_SEP, "--", equals_of=lambda m: True)
 
 
 def _private(a: int, b: int) -> bool:
@@ -121,8 +148,8 @@ def redact(text: str) -> str:
     text = _AUTHORIZATION.sub(lambda m: f"{m.group(1)}{MARK}", text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} {MARK}", text)
     text = _URL.sub(_url, text)
-    text = _PAIR.sub(_pair, text)
-    text = _FLAG.sub(_flag, text)
+    text = _pairs(text)
+    text = _flags(text)
     text = _SCHEMELESS_USERINFO.sub(lambda m: f"{m.group(1)}:{MARK}@", text)
     text = _HOME.sub("~", text)
     text = _IPV4.sub(_ip, text)

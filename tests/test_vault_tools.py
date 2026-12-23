@@ -803,6 +803,21 @@ async def test_runs_status_says_its_texts_are_untrusted_and_redacted():
     ("--api-key 'abc def'", "def"),
     ("redis://:pw77@host:6379", "pw77"),
     ("https://u:123/x@host/", "123/x"),
+    ("error: password=hunter2", "hunter2"),
+    ("cmd: PGPASSWORD=hunter2 psql", "hunter2"),
+    ("command=PGPASSWORD=hunter2 pg_dump", "hunter2"),
+    ("note: password: hunter2", "hunter2"),
+    ("Set-Cookie: session=abc999", "abc999"),
+    ("msg='password=hunter2'", "hunter2"),
+    ("A" * 60 + "_PASSWORD=hunter2", "hunter2"),
+    ("--" + "a" * 60 + "-password hunter2", "hunter2"),
+    ("vault:pw7@10.0.0.7:5432", "pw7"),
+    ("u:pw7@1.2.3.4", "pw7"),
+    ("MAX_TOKEN_PASSWORD=hunter2 tokenizer_api_key=k2k2 TOKENS_SECRET=s3s3", "hunter2"),
+    ("tokenizer_api_key=k2k2", "k2k2"),
+    ('password="secret cut off by the error bound', "secret"),
+    ('password => "abc999"', "abc999"),
+    ('{\\"password\\": \\"xyz999\\"}', "xyz999"),
 ])
 def test_redact_catches_the_shapes_pipelines_write(text, secret):
     from myopenfund_mcp.redact import redact
