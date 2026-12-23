@@ -1,4 +1,4 @@
-"""`myopenfund-mcp serve` (default), `myopenfund-mcp hash-token` and `myopenfund-mcp warm`."""
+"""`myopenfund-mcp serve` (default), `myopenfund-mcp hash-token`, `myopenfund-mcp warm` and `--version`."""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +7,7 @@ import logging
 import secrets
 import sys
 
+from . import __version__
 from .auth import hash_token, is_valid_client_id
 from .config import ConfigError, Settings
 from .server import build_server
@@ -22,6 +23,8 @@ def _parser() -> argparse.ArgumentParser:
         prog="myopenfund-mcp",
         description="One MCP server over the MyOpenFund bricks. Configured by MOF_* environment "
                     "variables (see .env.example).")
+    # argparse prints it and exits before any command runs, so no configuration is read
+    parser.add_argument("--version", action="version", version=f"myopenfund-mcp {__version__}")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("serve", help="run the server (default; transport from MOF_MCP_TRANSPORT)")
     hash_cmd = sub.add_parser(
