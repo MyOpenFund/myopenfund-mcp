@@ -40,10 +40,11 @@ to its version and date. The upgrade notes of each release, with the commands to
   `market_prices` did (#54).
 - Live SEC: a first build refetches companyfacts that lag a recent filing (#53); a failed refetch is retried
   after `MOF_SEC_FAILURE_TTL_S` instead of serving stale tables for an hour (#54); SEC's rate-limit page, and
-  any SEC error other than 404 or 410, fails the build (`[backend_unavailable]`) instead of leaving a filing
-  without statement positions, which could change a figure (#55).
-- Live Massive prices with an `end` on or after 2026-12-07 are refused (`[invalid_argument]`) while the installed market-data
-  (before 0.3.0) dates them a session early; Tiingo, stored prices and earlier ranges are unchanged (#55).
+  any SEC error other than 404 or 410, fails the build (`[backend_unavailable]` for that page) instead of
+  leaving a filing without statement positions, which could change a figure (#55).
+- Live Massive prices with an `end` on or after 2026-12-07 are refused (`[invalid_argument]`) while the
+  installed market-data (before 0.3.0) dates them a session early; Tiingo, stored prices and earlier ranges are
+  unchanged (#55).
 - Resource reads are audited like tool calls (`resource=<uri> client=... outcome=... ms=...`), and the document
   resource refuses a `doc_id` over 200 characters (#54).
 
