@@ -762,7 +762,7 @@ async def test_runs_status_redacts_credentials_private_hosts_and_home_paths():
     # what helps to fix a source stays: the public host, the path, the non-secret parameter name, the class
     assert "https://<redacted>@api.example.com/v1/x?api_key=<redacted>&page=2" in sample
     assert "https://www.ecb.europa.eu/press/pr/date/2024/html/a.en.html" in sample
-    assert "~/vault/spool/x.pdf" in sample and "<private-ip>:5432" in sample
+    assert "password=<redacted>" in sample and "~/vault/spool/x.pdf" in sample and "<private-ip>:5432" in sample
     assert result.data["open_discovery_errors"][0]["fingerprint"] == "ab12"
 
 
@@ -799,6 +799,10 @@ async def test_runs_status_says_its_texts_are_untrusted_and_redacted():
     ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "abcdefghijklmnopqrstuvwxyz0123"),
     ("host fd7a:115c:a1e0::1 refused", "fd7a:115c:a1e0::1"),
     ("https://x.example.org/f?auth=s3cr3t&page=2", "s3cr3t"),
+    ('{"password": "a\\"b secret"}', "secret"),
+    ("--api-key 'abc def'", "def"),
+    ("redis://:pw77@host:6379", "pw77"),
+    ("https://u:123/x@host/", "123/x"),
 ])
 def test_redact_catches_the_shapes_pipelines_write(text, secret):
     from myopenfund_mcp.redact import redact
@@ -812,6 +816,11 @@ def test_redact_catches_the_shapes_pipelines_write(text, secret):
     "https://medium.com/@someone/post-1",
     "https://host.example.com:8443/path/@x",
     "version 1.2.3.4 of the parser",
+    "max_tokens=4096 token_count=17 tokenizer=bert",
+    "token: expected str; auth: failed for user; session: expired",
+    "https://www.sec.gov/Archives/edgar/data/320193/x?accession=0000320193-23-000106-index.htm&code=2",
+    "at 12:30@noon",
+    "password:\nnext line",
 ])
 def test_redact_keeps_what_says_which_source_failed(text):
     from myopenfund_mcp.redact import redact
@@ -825,5 +834,15 @@ def test_redact_is_linear_on_long_runs():
     from myopenfund_mcp.redact import redact
 
     started = time.monotonic()
-    redact("a+" * 20_000 + " " + "/" * 40_000 + " " + "a=" * 20_000)
+    for text in ("a+" * 20_000, "/" * 40_000, "a=" * 20_000, "--" + "token-" * 8_000, "password" * 4_000,
+                 "x:" * 20_000 + "@", "?a=" * 10_000):
+        redact(text)
     assert time.monotonic() - started < 2
+
+
+def test_redact_keeps_the_quotes_of_a_json_value():
+    import json as _json
+
+    from myopenfund_mcp.redact import redact
+
+    assert _json.loads(redact('{"api_key": "abc123", "n": 1}')) == {"api_key": "<redacted>", "n": 1}
