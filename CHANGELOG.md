@@ -1,0 +1,138 @@
+# Changelog
+
+All notable changes to myopenfund-mcp are recorded here. Versions follow [semantic versioning](https://semver.org).
+Every pull request adds its user-visible change under `Unreleased`; the release pull request renames that section
+to its version and date. The upgrade notes of each release, with the commands to run, are in the README
+([Quick start](README.md#quick-start-stdio)).
+
+## Unreleased
+
+### Added
+
+- `market_prices`: each `inputs` entry carries `instrument_id`, the id its rows carry, so a series can be tied to
+  the input that asked for it (`null` when a stored input cannot be resolved; `live:<source>:<symbol>` for a live
+  one) (#52).
+- The company tools name the requested companies they found nothing for: `companies_without_rows` on the
+  `companies_*` row tools, `companies_without_results` with a `reason` (`not_fetched`, `no_matching_filing`,
+  `not_indexed`, `no_passage`) on the filing tools; always present, empty when every company answered (#55).
+- `server_info.libraries`: the installed versions of vault-query, company-corpus, open-data-store, market-data,
+  rag-engine and fastmcp (`null` when not installed), to reproduce an answer on the same versions (#59).
+
+### Changed
+
+- `rag_search` says what it is not for (listing or counting documents, data series); the `include_undated` rule
+  stays in its date sentence and its argument (#56).
+- Filing hits and reads cite the filing's primary document (`<folder>/<document>`) instead of its EDGAR folder;
+  documents indexed earlier keep the folder until fetched again (#58).
+- `[index_not_ready]` and `[warming]` are logged at INFO, not ERROR: they mean "call again later" (#58).
+- Every list input has a size bound in the schema (companies and instruments 1,000; tags, concepts, metrics and
+  columns 200; forms 50; `datasets_*` filters 50 columns of 1,000 values); the settings still apply below them
+  (#59).
+- `vault_runs_status` redacts credentials, secret-named values, tokens, private addresses and home folders in
+  the pipeline texts it relays (#59).
+
+### Fixed
+
+- A compact `as_of` (`"20250607"`, `"2025"`) was read as seconds since 1970 by `companies_facts`,
+  `companies_fundamentals` and `datasets_*`; it is now refused, as `market_prices` did (#54).
+- Live SEC: a first build refetches companyfacts that lag a recent filing (#53); a failed refetch is retried
+  after `MOF_SEC_FAILURE_TTL_S` instead of serving stale tables for an hour (#54); SEC's rate-limit page fails
+  the build instead of leaving a filing without statement positions, which could change a figure (#55).
+- Live Massive prices with an `end` on or after 2026-12-07 are refused while the installed market-data
+  (before 0.3.0) dates them a session early; Tiingo, stored prices and earlier ranges are unchanged (#55).
+- Resource reads are audited like tool calls, and the document resource refuses a `doc_id` over 200 characters
+  (#54).
+
+## 0.5.0 — 2026-12-09
+
+### Added
+
+- `market_prices` takes `as_of`: the store is read as known then; every result gives the `as_of` used and each
+  input `as_known` (#51).
+- Company rows carry `display` (the value with its unit), `filing_url` and, on derived rows, `derived_note` (#47).
+- Live SEC answers give `sec_fetched_at` and follow the filing list (#50).
+
+### Changed
+
+- The MCP Registry entry installs every extra and declares its variables; a registry install used to serve
+  `server_info` alone (#51).
+- The server's instructions and tool texts name only the tools this deployment mounts (#44); README roadmap,
+  skill scope and `rag_search` date note made accurate (#43).
+- Skills: answer-format fixes; their `metadata.version` is 0.5.0, so clients may ask once to approve them
+  again (#45–#47).
+
+## 0.4.4 — 2026-12-02
+
+### Changed
+
+- Needs `myopenfund-company-corpus` 0.5.0. Quarters whose competing derivations disagree come as explained gap
+  rows: `derived` `ambiguous` (concept, with `candidates`) or `ambiguous input` (metric, with
+  `ambiguous_inputs`), and a null `value` (#42).
+
+## 0.4.3 — 2026-12-02
+
+### Changed
+
+- Needs `myopenfund-company-corpus` 0.4.0, whose fundamentals view `companies_fundamentals` now calls: every
+  concept row carries `period_published` and `period_accession`, and a metric row resting on a derived quarter,
+  TTM included, says `derived input` (#40).
+
+## 0.4.2 — 2026-12-01
+
+### Changed
+
+- Needs `myopenfund-market-data` 0.1.1: `market_prices` accepts ISINs and exchange-qualified tickers, resolves
+  a ticker on the requested range, and lists the candidates of an ambiguous input (#37).
+
+## 0.4.1 — 2026-12-01
+
+### Changed
+
+- The packaged Agent Skills are served by default after their bench passed on Claude Haiku and Sonnet
+  (`MOF_SKILLS_ENABLED=false` keeps them off) (#36).
+
+## 0.4.0 — 2026-12-01
+
+### Added
+
+- The `[market]` extra and its `market_prices` tool, over the user's own price sources (#26).
+- Packaged Agent Skills served over MCP, off by default until their bench passes (#33, #34).
+
+### Changed
+
+- Needs `myopenfund-open-data-store` 0.4 and `myopenfund-company-corpus` 0.3.2 (#35).
+
+## 0.3.0 — 2026-11-27
+
+### Added
+
+- `companies_fundamentals` lists the standalone quarters a company did not file, derived from its year-to-date
+  values and marked: rows gain `derived`, `period_published` and `period_accession` (#29).
+
+### Changed
+
+- Needs `myopenfund-company-corpus` 0.3. A quarterly filer's 6-month year-to-date rows leave
+  `companies_fundamentals` (they stay in `companies_facts`) (#29).
+
+## 0.2.1 — 2026-11-27
+
+### Fixed
+
+- Needs `myopenfund-rag-engine` 0.2.1, whose chunker no longer loses the first page of a section starting on a
+  page break (about 2 % of a 10-K's text); filings indexed by 0.2.0 are indexed again at the next fetch (#28).
+
+## 0.2.0 — 2026-11-26
+
+### Added
+
+- No-vault mode: the company tools read SEC on demand (`MOF_SEC_CONTACT`), and the `[filings]` extra fetches,
+  indexes and searches filing text locally (`companies_fetch_filings`, `companies_search_filings`,
+  `companies_read_filing`, the `warm` command) (#27).
+- The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp` (#25).
+
+## 0.1.0 — 2026-11-25
+
+First release on PyPI: one MCP server over the MyOpenFund bricks, with the `vault_*` toolset (documents and
+pipeline health), the `companies_*` and `datasets_*` toolsets over the company store, the `rag` toolset
+(`rag_search`), read and act tiers with hashed client tokens, a Docker image and a pinned deployed stack
+(#1–#20).
