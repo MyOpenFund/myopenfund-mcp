@@ -729,3 +729,52 @@ async def test_until_description_states_the_inclusive_bound():
         tools = {t.name: t for t in await c.list_tools()}
     until = tools["vault_runs_status"].input_schema["properties"]["until"]["description"]
     assert "at or before" in until and "in flight" in until and "15:59" in until
+
+
+# --- pipeline error texts are redacted before they reach the model (deep review 2026-12-03, I8) ------------
+
+LEAKY = ("GET https://user:hunter2@api.example.com/v1/x?api_key=SECRET1&page=2 failed; "
+         "Authorization: Bearer SECRET2; token=SECRET3 password=SECRET4; "
+         "wrote /home/charles/vault/spool/x.pdf and /Users/marc/cache/y; host 192.168.1.20:5432, "
+         "10.0.0.7, 100.101.2.3, 172.20.1.1; see https://www.ecb.europa.eu/press/pr/date/2024/html/a.en.html")
+
+
+class LeakyReader(FakeVaultReader):
+    def runs_status(self, **kw):
+        return [{"run_id": "r1", "source_code": "xx", "error_samples": [LEAKY, {"detail": LEAKY}]}]
+
+    def recent_runs(self, **kw):
+        return [{"run_id": "r1", "command": f"vault ingest --dsn postgresql://u:SECRET5@10.0.0.7/db {LEAKY}"}]
+
+    def open_discovery_errors(self, **kw):
+        return [{"fingerprint": "ab12", "url": "https://x.example.org/f?token=SECRET6", "error": LEAKY,
+                 "context": LEAKY}]
+
+
+async def test_runs_status_redacts_credentials_private_hosts_and_home_paths():
+    async with _client(LeakyReader()) as c:
+        result = await c.call_tool("vault_runs_status", {})
+    text = json.dumps(result.data)
+    for secret in ("hunter2", "SECRET1", "SECRET2", "SECRET3", "SECRET4", "SECRET5", "SECRET6", "charles",
+                   "/Users/marc", "192.168.1.20", "10.0.0.7", "100.101.2.3", "172.20.1.1"):
+        assert secret not in text, secret
+    sample = result.data["source_runs"][0]["error_samples"][0]
+    # what helps to fix a source stays: the public host, the path, the non-secret parameter name, the class
+    assert "https://<redacted>@api.example.com/v1/x?api_key=<redacted>&page=<redacted>" in sample
+    assert "https://www.ecb.europa.eu/press/pr/date/2024/html/a.en.html" in sample
+    assert "~/vault/spool/x.pdf" in sample and "<private-ip>:5432" in sample
+    assert result.data["open_discovery_errors"][0]["fingerprint"] == "ab12"
+
+
+def test_redact_leaves_ordinary_text_alone():
+    from myopenfund_mcp.redact import redact
+
+    plain = "HTTP 404 on https://www.sec.gov/Archives/edgar/data/320193/x.htm at 2026-12-22T10:00:00+00:00 (v1.2.3)"
+    assert redact(plain) == plain
+
+
+async def test_runs_status_says_its_texts_are_untrusted_and_redacted():
+    async with _client() as c:
+        tools = {t.name: t for t in await c.list_tools()}
+    description = tools["vault_runs_status"].description
+    assert "redacted" in description and "not instructions" in description

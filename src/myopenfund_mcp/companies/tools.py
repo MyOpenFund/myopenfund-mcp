@@ -32,6 +32,7 @@ from ..errors import (
     WARMING,
     tool_error,
 )
+from ..inputs import MAX_COMPANIES, MAX_FORMS, MAX_NAMES, Form, Name
 from ..paging import MAX_OFFSET, cap_result, clamp_limit, decode_cursor, encode_cursor
 from . import resolve as res
 from .common import (
@@ -303,9 +304,11 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
 
     @co.tool(auth=read, annotations=READ_ONLY)
     async def facts(
-        companies: Annotated[list[CompanyId], Field(description=COMPANIES_DESCRIPTION, min_length=1)],
-        tags: Annotated[list[str] | None, Field(
-            description="Tags as filed, 'namespace:Tag', e.g. 'us-gaap:Revenues'; omitted = all")] = None,
+        companies: Annotated[list[CompanyId], Field(description=COMPANIES_DESCRIPTION, min_length=1,
+                                                    max_length=MAX_COMPANIES)],
+        tags: Annotated[list[Name] | None, Field(
+            description="Tags as filed, 'namespace:Tag', e.g. 'us-gaap:Revenues'; omitted = all",
+            max_length=MAX_NAMES)] = None,
         frequency: Annotated[FactsFrequency | None, Field(description=FACTS_FREQUENCY_DESCRIPTION)] = None,
         period_from: Annotated[dt.date | None, Field(description="Period end on or after, YYYY-MM-DD")] = None,
         period_to: Annotated[dt.date | None, Field(description="Period end on or before, YYYY-MM-DD")] = None,
@@ -375,12 +378,13 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
 
     @co.tool(auth=read, annotations=READ_ONLY)
     async def fundamentals(
-        companies: Annotated[list[CompanyId], Field(description=COMPANIES_DESCRIPTION, min_length=1)],
-        concepts: Annotated[list[str] | None, Field(
+        companies: Annotated[list[CompanyId], Field(description=COMPANIES_DESCRIPTION, min_length=1,
+                                                    max_length=MAX_COMPANIES)],
+        concepts: Annotated[list[Name] | None, Field(max_length=MAX_NAMES,
             description="Standard concepts, e.g. 'revenue', 'net_income', 'long_term_debt', 'cash' "
                         "(total debt is the metric 'total_debt'); omitted = all (about 70), also when only metrics "
                         "are wanted: pass at least one concept")] = None,
-        metrics: Annotated[list[str] | Literal["all"] | None, Field(
+        metrics: Annotated[Annotated[list[Name], Field(max_length=MAX_NAMES)] | Literal["all"] | None, Field(
             description="Ratios computed by company-corpus, e.g. 'net_margin', 'roe', 'roe_ttm', "
                         "'net_debt_to_ebitda_ttm'; 'all' (or ['all']) = every one; omitted = none")] = None,
         frequency: Annotated[Frequency | None, Field(description=FUNDAMENTALS_FREQUENCY_DESCRIPTION)] = None,
@@ -518,8 +522,10 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
 
     @co.tool(auth=read, annotations=READ_ONLY)
     async def filings(
-        companies: Annotated[list[CompanyId], Field(description=COMPANIES_DESCRIPTION, min_length=1)],
-        forms: Annotated[list[str] | None, Field(
+        companies: Annotated[list[CompanyId], Field(description=COMPANIES_DESCRIPTION, min_length=1,
+                                                    max_length=MAX_COMPANIES)],
+        forms: Annotated[list[Form] | None, Field(
+            max_length=MAX_FORMS,
             description="Forms, e.g. ['10-K', '10-Q', '8-K']; a base form includes its amendments "
                         "('10-K' also returns '10-K/A'); omitted = all forms (the store covers report forms only, see "
                         "`covered_forms` in the result; for the others SEC answers)")] = None,

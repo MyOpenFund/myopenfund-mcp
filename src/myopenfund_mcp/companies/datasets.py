@@ -8,6 +8,7 @@ from pydantic import Field
 
 from ..auth import tier_check
 from ..config import Settings
+from ..inputs import MAX_NAMES, Name
 from ..paging import MAX_OFFSET, cap_result, clamp_limit, decode_cursor, encode_cursor
 from .common import AS_OF_DESCRIPTION, READ_ONLY, AsOf, parse_as_of, rows_to_utc, store_call
 
@@ -74,7 +75,8 @@ def build_datasets_toolset(store, settings: Settings, *, auth_enabled: bool) -> 
     async def read_asof(
         dataset: Annotated[str, Field(description="Name from datasets_list", max_length=MAX_NAME_CHARS)],
         filters: Annotated[dict[str, FilterValue] | None, Field(description=FILTERS_DESCRIPTION)] = None,
-        columns: Annotated[list[str] | None, Field(description="Columns to return; omitted = all")] = None,
+        columns: Annotated[list[Name] | None, Field(description="Columns to return; omitted = all",
+                                                       max_length=MAX_NAMES)] = None,
         as_of: Annotated[AsOf, Field(description=AS_OF_DESCRIPTION)] = None,
         vintages: Annotated[bool, Field(
             description="Every version known at as_of, not only the latest per natural key")] = False,
@@ -95,7 +97,8 @@ def build_datasets_toolset(store, settings: Settings, *, auth_enabled: bool) -> 
     async def export_csv(
         dataset: Annotated[str, Field(description="Name from datasets_list", max_length=MAX_NAME_CHARS)],
         filters: Annotated[dict[str, FilterValue] | None, Field(description=FILTERS_DESCRIPTION)] = None,
-        columns: Annotated[list[str] | None, Field(description="Columns to return; omitted = all")] = None,
+        columns: Annotated[list[Name] | None, Field(description="Columns to return; omitted = all",
+                                                       max_length=MAX_NAMES)] = None,
         as_of: Annotated[AsOf, Field(description=AS_OF_DESCRIPTION)] = None,
         vintages: Annotated[bool, Field(
             description="Every version known at as_of, not only the latest per natural key")] = False,
