@@ -59,7 +59,11 @@ DEFAULT_KEEP_QUERY: frozenset[tuple[str, str, str]] = frozenset({
 #: a kept value: identifier characters only (percent-escapes allowed), never a mark or a separator
 _KEPT_VALUE = re.compile(r"[A-Za-z0-9%_.~+/=-]{1,512}")
 #: parameter names that may carry a secret beyond `_secret_key`'s: never kept, even on an official host
-_SECRET_PARAM = re.compile(r"(?i)key|.*[_-]?key|.*auth.*|.*token.*|jwt|sid|pass|ticket|sign|sig|hmac|cookie|otp")
+_SECRET_PARAM = re.compile(
+    r"(?i).*key|.*auth.*|.*token.*|.*sess.*|.*pass.*|.*otp.*|.*sign.*|.*cred.*|.*nonce.*|.*csrf.*|.*saml.*"
+    r"|.*assert.*|.*verifier.*|.*bearer.*|.*cookie.*|.*hmac.*|.*jwt.*|.*ticket.*|.*sid|sig|pin|pw|access_code")
+#: a path that may get an exception: plain characters only (no escape, backslash, `;` or glued text)
+_PLAIN_PATH = re.compile(r"[A-Za-z0-9/_.~+-]*")
 
 #: an escaped-JSON value (\"...\"), a quoted one (escapes allowed, never past a line end), a quote left
 #: open by a cut text (to the line end), or a bare one
@@ -174,7 +178,7 @@ def _kept_params(url: str, keep_query: AbstractSet[tuple[str, str, str]]) -> fro
     if parts.scheme.lower() not in ("http", "https") or ":" in parts.netloc or "@" in parts.netloc:
         return frozenset()
     path = parts.path
-    if "%" in path or "/./" in path + "/" or "/../" in path + "/" or ";" in path:
+    if _PLAIN_PATH.fullmatch(path) is None or "/./" in path + "/" or "/../" in path + "/":
         return frozenset()
     host = (parts.hostname or "").removesuffix(".")
     return frozenset(p for h, prefix, p in keep_query if h == host and (path + "/").startswith(prefix))
@@ -197,9 +201,10 @@ def _url(match: re.Match, keep_query: AbstractSet[tuple[str, str, str]]) -> str:
     kept = _kept_params(url, keep_query)
     url = _USERINFO.sub(lambda m: f"{m.group(1)}{MARK}@", url)
     # only pairs of the query itself: not of the path (`;e=`) nor of the fragment (`#e=`)
-    start = url.find("?")
-    fragment = url.find("#", start) if start >= 0 else -1
-    query = (start, len(url) if fragment < 0 else fragment) if start >= 0 else (0, 0)
+    fragment = url.find("#")
+    head = url if fragment < 0 else url[:fragment]
+    start = head.find("?")
+    query = (start, len(head)) if start >= 0 else (0, 0)
     return _QUERY_PAIR.sub(lambda m: _query_pair(m, kept, query), url)
 
 

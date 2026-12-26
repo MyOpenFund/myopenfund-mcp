@@ -875,6 +875,7 @@ BOE_HASH = "7DA912E694DA535BFBA74110E02F9FE29BD9AC16"
     f"https://www.bankofengland.co.uk/-/media/boe/files/working-paper/2014/x.pdf?la=en&hash={BOE_HASH}",
     f"https://www.bankofengland.co.uk/-/media/x.pdf?la=en&amp;hash={BOE_HASH}",
     "https://ec.europa.eu/eurostat/product?code=02-02062015-bp",
+    "https://ec.europa.eu/eurostat/documents/272892/1/HICP+improvements-2026-EN.pdf/dff14a89?code=02-02062015-bp",
     "https://ec.europa.eu/eurostat/news/euro-indicators?p_p_id=estatsearchportlet_WAR_estatsearchportlet_INSTANCE_x",
     f"HTTP 503 on HTTPS://WWW.CNMV.ES/webservices/verdocumento/ver?e={CNMV_ID}",
     f"https://www.cnmv.es./webservices/verdocumento/ver?e={CNMV_ID}",
@@ -930,6 +931,11 @@ def test_two_official_documents_stay_apart():
     (f"https://www.cnmv.es../webservices/verdocumento/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),
     (f"https://www.cnmv.es/webservices/verdocumento/ver#x&e={CNMV_ID}", "BThe6mgBjw3Gx"),
     (f"https://www.cnmv.es/webservices/verdocumento/ver;e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    # second review: schemeless glue, backslash dot segments, a fragment before the query
+    ("https://www.cnmv.es/webservices/verdocumento/a,evil.example/cb?e=A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0",
+     "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"),
+    (f"https://www.cnmv.es/webservices/verdocumento/..\\..\\app?e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://www.cnmv.es/webservices/verdocumento/ver#x?e={CNMV_ID}", "BThe6mgBjw3Gx"),
 ])
 def test_official_hosts_keep_only_their_listed_identifiers(text, secret):
     from myopenfund_mcp.redact import redact
@@ -947,6 +953,15 @@ def test_the_official_list_is_explicit_and_replaceable():
     kept = f"https://docs.example.org/d?id={CNMV_ID}"
     assert redact(kept, keep_query=frozenset({("docs.example.org", "/", "id")})) == kept
     assert "<redacted>" in redact(url, keep_query=frozenset({("docs.example.org", "/", "id")}))
+
+
+def test_a_configured_prefix_is_a_whole_path_segment():
+    from myopenfund_mcp.redact import redact
+
+    keep = Settings.from_env({"MOF_MCP_REDACT_KEEP_QUERY": "ec.europa.eu/eurostat?code"}).redact_keep_query
+    assert keep == frozenset({("ec.europa.eu", "/eurostat/", "code")})
+    assert "SecretOAuthCode" not in redact("https://ec.europa.eu/eurostatx/cb?code=4/0AX4XfWhSecretOAuthCode",
+                                           keep_query=keep)
 
 
 class OfficialUrlReader(FakeVaultReader):

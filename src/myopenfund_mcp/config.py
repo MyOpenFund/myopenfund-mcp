@@ -240,7 +240,8 @@ def _keep_query(env: Mapping[str, str]) -> frozenset[tuple[str, str, str]]:
                               "and one query parameter name (or `none` alone)")
         if secret_param(param):
             raise ConfigError(f"{name} entry {position}: a parameter that may carry a secret is never kept")
-        triples.add((host, prefix, param))
+        # a prefix is whole path segments: /eurostat covers /eurostat/..., never /eurostatx/
+        triples.add((host, prefix if prefix.endswith("/") else prefix + "/", param))
     return frozenset(triples)
 
 

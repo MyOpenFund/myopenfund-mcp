@@ -554,6 +554,12 @@ def test_redact_keep_query_defaults_to_the_documented_list():
     assert Settings.from_env({"MOF_MCP_REDACT_KEEP_QUERY": " "}).redact_keep_query == DEFAULT_KEEP_QUERY
 
 
+def test_the_default_parameters_are_not_secret_names():
+    from myopenfund_mcp.redact import DEFAULT_KEEP_QUERY, secret_param
+
+    assert not any(secret_param(param) for _, _, param in DEFAULT_KEEP_QUERY)
+
+
 def test_redact_keep_query_replaces_the_list():
     raw = "WWW.CNMV.ES/webservices/verdocumento/?e, docs.example.org?doc_id,docs.example.org/?doc_id"
     s = Settings.from_env({"MOF_MCP_REDACT_KEEP_QUERY": raw})
@@ -592,6 +598,10 @@ def test_redact_keep_query_replaces_the_list():
     "www.cnmv.es?hmac",
     "www.cnmv.es?cookie",
     "www.cnmv.es?access_tokens",
+    "www.cnmv.es?PHPSESSID", "www.cnmv.es?JSESSIONID", "www.cnmv.es?sess", "www.cnmv.es?passcode",
+    "www.cnmv.es?totp", "www.cnmv.es?otp_code", "www.cnmv.es?pin", "www.cnmv.es?nonce", "www.cnmv.es?csrf",
+    "www.cnmv.es?signed", "www.cnmv.es?bearer", "www.cnmv.es?cred", "www.cnmv.es?pw", "www.cnmv.es?assertion",
+    "www.cnmv.es?SAMLResponse", "www.cnmv.es?code_verifier", "www.cnmv.es?access_code",
     "none,www.cnmv.es?e",
 ])
 def test_redact_keep_query_refuses_a_bad_entry(raw):
