@@ -582,6 +582,14 @@ async def test_search_filed_to_is_passed_on_and_repeated():
     assert res["filed_to"] is None and res["indexed"] == "3/3"
 
 
+async def test_a_hits_filed_is_the_day_the_filter_used():
+    """The passage keeps the day of its indexing; a later fetch can correct the document's record."""
+    corrected = status(dataclasses.replace(MSFT_K24, filed=dt.date(2024, 7, 31)), "ready", 5, 5)
+    indexer = FakeIndexer([corrected], hits=[hit(MSFT_K24, 4)])
+    res = await _call(indexer, "companies_search_filings", {"query": "capex", "filed_to": "2024-07-31"})
+    assert [h["filed"] for h in res["hits"]] == ["2024-07-31"]
+
+
 async def test_search_with_every_filing_filed_later_says_so():
     """Not `[not_fetched]`: fetching the same filings again would never help."""
     indexer = FakeIndexer([status(MSFT_K24, "ready", 5, 5), status(MSFT_K23, "ready", 5, 5)])
@@ -589,7 +597,7 @@ async def test_search_with_every_filing_filed_later_says_so():
     msg = await _error(indexer, "companies_search_filings", args)
     assert msg.startswith("[not_found]") and "2 fetched filings" in msg
     assert "filed after 2023-07-26" in msg and "2023-07-27" in msg  # the first day one of them was public
-    assert "without a filing day" not in msg
+    assert "without a filing day" not in msg and "will not help" in msg
     # not indexed yet either: waiting would not help
     indexer = FakeIndexer([status(MSFT_K24)])
     assert (await _error(indexer, "companies_search_filings", args)).startswith("[not_found]")
@@ -597,6 +605,7 @@ async def test_search_with_every_filing_filed_later_says_so():
     undated = status(dataclasses.replace(MSFT_K23, filed=None), "ready", 5, 5)
     msg = await _error(FakeIndexer([undated]), "companies_search_filings", args)
     assert msg.startswith("[not_found]") and "1 without a filing day" in msg and "filed after" not in msg
+    assert "will not help" not in msg  # a new fetch records the filing day again
     msg = await _error(
         FakeIndexer([undated, status(MSFT_K24, "ready", 5, 5)]), "companies_search_filings", args
     )

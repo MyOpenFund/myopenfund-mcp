@@ -217,9 +217,10 @@ def _left_out_message(left_out: list[DocStatus], filed_to: dt.date) -> str:
         parts.append(f"{len(later)} filed after {filed_to} (the first on {min(later)})")
     if len(later) < len(left_out):
         parts.append(f"{len(left_out) - len(later)} without a filing day")
+    again = "" if len(later) < len(left_out) else "Fetching them again will not help; "
     return (
         f"none of the {len(left_out)} fetched filings of these forms and period was filed on or before "
-        f"{filed_to}: {', '.join(parts)}. Fetching them again will not help; an earlier report may have been "
+        f"{filed_to}: {', '.join(parts)}. {again}an earlier report may have been "
         f"public then: call {FETCH_TOOL} for an earlier period, then search again with the same filed_to"
     )
 
@@ -455,7 +456,7 @@ def build_filings_toolset(
         (`not_ready_total` counts them all). `companies_without_results` names each requested company
         no hit is from, with the `reason`: `not_fetched` or `no_matching_filing` (nothing fetched for it
         in these forms and period: call companies_fetch_filings; or, with `filed_to`, nothing filed by that
-        day), `not_indexed` (none of its filings is
+        day: fetch an earlier period), `not_indexed` (none of its filings is
         fully indexed yet, so nothing can be said of it: search again in a minute, or fetch again the ones
         partial or failed in `not_ready`), `no_passage` (searched, none of the hits is from its filings: search it alone or rephrase
         before saying it has nothing). `[index_not_ready]` = nothing searchable yet: its message
@@ -525,12 +526,13 @@ def build_filings_toolset(
         if not found.hits and ready == 0:
             raise tool_error(INDEX_NOT_READY, _not_ready_message(matched))
         urls = {s.doc_id: s.url for s in matched}  # a passage of an earlier build holds the folder
+        filed = {s.doc_id: s.filed.isoformat() for s in matched if s.filed}  # the day `filed_to` compared
         hits = [
             {
                 "company": names.get(h.source_code),
                 "cik": h.source_code,
                 "form": h.doc_type,
-                "filed": h.date,
+                "filed": filed.get(h.doc_id) or h.date,
                 "section": h.payload.get("section"),
                 "url": urls.get(h.doc_id) or h.payload.get("url"),
                 "doc_id": h.doc_id,
