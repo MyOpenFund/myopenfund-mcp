@@ -179,7 +179,7 @@ class FakeIndexer:
             for d in self.docs.values()
             if d.doc_id in doc_ids and (wanted is None or d.form.upper().removesuffix("/A") in wanted)
         ]
-        left_out = [d for d in matched if filed_to and (d.filed is None or d.filed > filed_to)]
+        left_out = [d for d in matched if filed_to and (d.public_day is None or d.public_day > filed_to)]
         matched = [d for d in matched if d not in left_out]
         ids = {d.doc_id for d in matched}
         hits = [h for h in self.hits if h.doc_id in ids][:limit]
@@ -582,7 +582,30 @@ async def test_search_filed_to_is_passed_on_and_repeated():
     assert res["filed_to"] is None and res["indexed"] == "3/3"
 
 
-async def test_a_hits_filed_is_the_day_the_filter_used():
+async def test_search_counts_the_filings_checked_on_their_filing_day_only():
+    """Fetched by an earlier version, a filing has no acceptance time: `filed_to` could let it through early."""
+    timed = dataclasses.replace(
+        status(MSFT_K24, "ready", 5, 5), accepted=dt.datetime(2024, 7, 30, 20, 0, tzinfo=dt.UTC)
+    )
+    later = status(APPLE_K24, "ready", 3, 3)  # left out: not part of the answer, not counted
+    indexer = FakeIndexer([timed, status(MSFT_K23, "ready", 5, 5), later], hits=[hit(MSFT_K23, 1)])
+    args = {"query": "capex", "filed_to": "2024-07-30"}
+    res = await _call(indexer, "companies_search_filings", args)
+    assert res["indexed"] == "2/2" and res["filing_day_only"] == 1
+    assert (await _call(FakeIndexer([timed]), "companies_search_filings", args))["filing_day_only"] == 0
+    res = await _call(indexer, "companies_search_filings", {"query": "capex"})
+    assert res["filing_day_only"] is None  # no date to check
+
+
+async def test_statuses_do_not_show_the_acceptance_time():
+    """Only `companies_filings` gives acceptance times (with their fallback flag)."""
+    waiting = dataclasses.replace(status(MSFT_K23), accepted=dt.datetime(2023, 7, 27, 20, 0, tzinfo=dt.UTC))
+    indexer = FakeIndexer([status(MSFT_K24, "ready", 5, 5), waiting], hits=[hit(MSFT_K24, 4)])
+    res = await _call(indexer, "companies_search_filings", {"query": "capex"})
+    assert res["not_ready"] and "accepted" not in res["not_ready"][0]
+
+
+async def test_a_hits_filed_is_the_documents_recorded_filing_day():
     """The passage keeps the day of its indexing; a later fetch can correct the document's record."""
     corrected = status(dataclasses.replace(MSFT_K24, filed=dt.date(2024, 7, 31)), "ready", 5, 5)
     indexer = FakeIndexer([corrected], hits=[hit(MSFT_K24, 4)])
@@ -596,20 +619,28 @@ async def test_search_with_every_filing_filed_later_says_so():
     args = {"query": "capex", "filed_to": "2023-07-26"}
     msg = await _error(indexer, "companies_search_filings", args)
     assert msg.startswith("[not_found]") and "2 fetched filings" in msg
-    assert "filed after 2023-07-26" in msg and "2023-07-27" in msg  # the first day one of them was public
+    assert "public after 2023-07-26" in msg and "2023-07-27" in msg  # the first day one of them was public
     assert "without a filing day" not in msg and "will not help" in msg
+    # filed by that day but accepted later: the day given is the one it became public
+    backdated = dataclasses.replace(
+        status(MSFT_K23, "ready", 5, 5), accepted=dt.datetime(2023, 8, 30, 15, 0, tzinfo=dt.UTC)
+    )
+    late = await _error(
+        FakeIndexer([backdated]), "companies_search_filings", {**args, "filed_to": "2023-08-01"}
+    )
+    assert late.startswith("[not_found]") and "1 public after 2023-08-01 (the first on 2023-08-30)" in late
     # not indexed yet either: waiting would not help
     indexer = FakeIndexer([status(MSFT_K24)])
     assert (await _error(indexer, "companies_search_filings", args)).startswith("[not_found]")
     # a filing whose day is unknown is not said to be filed later
     undated = status(dataclasses.replace(MSFT_K23, filed=None), "ready", 5, 5)
     msg = await _error(FakeIndexer([undated]), "companies_search_filings", args)
-    assert msg.startswith("[not_found]") and "1 without a filing day" in msg and "filed after" not in msg
+    assert msg.startswith("[not_found]") and "1 without a filing day" in msg and "public after" not in msg
     assert "will not help" not in msg  # a new fetch records the filing day again
     msg = await _error(
         FakeIndexer([undated, status(MSFT_K24, "ready", 5, 5)]), "companies_search_filings", args
     )
-    assert "1 filed after 2023-07-26" in msg and "1 without a filing day" in msg
+    assert "1 public after 2023-07-26" in msg and "1 without a filing day" in msg
     # nothing of these forms at all: still [not_fetched]
     msg = await _error(indexer, "companies_search_filings", {**args, "forms": ["10-Q"]})
     assert msg.startswith("[not_fetched]")
