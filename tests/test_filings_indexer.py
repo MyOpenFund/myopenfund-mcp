@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import logging
@@ -78,6 +79,7 @@ def ref(
     form: str = "10-K",
     filed=dt.date(2024, 7, 30),
     report=dt.date(2024, 6, 30),
+    accepted: dt.datetime | None = None,
 ):
     return FilingRef(
         cik=CIK,
@@ -85,7 +87,7 @@ def ref(
         form=form,
         report_date=report,
         filed=filed,
-        accepted=None,
+        accepted=accepted,
         primary_document="example-10k.htm",
         url=f"https://www.sec.gov/Archives/edgar/data/789019/{accession.replace('-', '')}",
         doc_id=f"sec-{accession}",
@@ -658,6 +660,60 @@ def test_search_filed_to_keeps_only_filings_public_by_that_day(tmp_path):
         assert found(filed_to=january, period_from=december) == (set(), {annual.doc_id, amendment.doc_id})
     finally:
         indexer.close()
+
+
+def _utc(*args) -> dt.datetime:
+    return dt.datetime(*args, tzinfo=dt.UTC)
+
+
+def test_search_filed_to_waits_for_the_acceptance_day(tmp_path):
+    """EDGAR dates some filings before it accepted them: a real 10-Q filed 2010-05-04 was accepted 2010-06-09."""
+    indexer = make(tmp_path, GatedEmbedder(batch_size=8))
+    day = dt.date(2024, 2, 20)
+    backdated = ref("0000789019-24-000001", filed=day, accepted=_utc(2024, 3, 27, 15, 9, 34))
+    evening = ref("0000789019-24-000002", filed=day, accepted=_utc(2024, 2, 21, 3, 30))  # 22:30 in New York
+    rolled = ref("0000789019-24-000003", filed=dt.date(2024, 2, 21), accepted=_utc(2024, 2, 20, 23, 0))
+    unknown = ref("0000789019-24-000004", filed=day)
+
+    def found(filed_to):
+        result = indexer.search("revenue", doc_ids=None, filed_to=filed_to, limit=50)
+        assert {h.doc_id for h in result.hits} == {s.doc_id for s in result.matched}
+        return {s.doc_id for s in result.matched}
+
+    try:
+        indexer.enqueue([backdated, evening, rolled, unknown])
+        wait_until(lambda: all(s.state == "ready" for s in indexer.status()))
+        assert found(day) == {evening.doc_id, unknown.doc_id}  # no acceptance time: the filing day alone
+        later = {evening.doc_id, unknown.doc_id, rolled.doc_id}  # accepted the day before: the filing day rules
+        assert found(day + dt.timedelta(days=1)) == found(dt.date(2024, 3, 26)) == later
+        assert found(dt.date(2024, 3, 27)) == {*later, backdated.doc_id}
+        assert found(None) == {*later, backdated.doc_id}
+    finally:
+        indexer.close()
+
+
+def test_a_status_file_without_acceptance_times_gets_them_at_the_next_fetch(tmp_path):
+    day = dt.date(2024, 2, 20)
+    backdated = ref(filed=day, accepted=_utc(2024, 3, 27, 15, 9, 34))
+    first = make(tmp_path, GatedEmbedder(batch_size=8))
+    try:
+        first.enqueue([backdated])
+        wait_until(lambda: state_of(first, backdated.doc_id).state == "ready")
+        path = first.root / "index" / "status.sqlite3"
+    finally:
+        first.close()
+    with contextlib.closing(sqlite3.connect(path)) as db, db:  # the file of an earlier build
+        db.execute("ALTER TABLE documents DROP COLUMN accepted")
+    second = make(tmp_path, GatedEmbedder(batch_size=8))
+    try:
+        assert second.search("revenue", doc_ids=None, filed_to=day).hits  # only the filing day is known
+        (status,) = second.enqueue([backdated])  # a ready document is not indexed again, its time is recorded
+        assert status.state == "ready" and status.public_day == dt.date(2024, 3, 27)
+        assert second.search("revenue", doc_ids=None, filed_to=day).matched == []
+        # a listing without the time does not erase it
+        assert second.enqueue([ref(filed=day)])[0].public_day == dt.date(2024, 3, 27)
+    finally:
+        second.close()
 
 
 def test_failed_document_is_marked_and_the_worker_continues(tmp_path):

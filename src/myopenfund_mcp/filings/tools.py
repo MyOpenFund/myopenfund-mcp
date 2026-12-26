@@ -211,15 +211,15 @@ def _not_ready_message(matched: list[DocStatus]) -> str:
 
 def _left_out_message(left_out: list[DocStatus], filed_to: dt.date) -> str:
     """`[not_found]`: filings were fetched for this scope, but none is known to be public by `filed_to`."""
-    later = [s.filed for s in left_out if s.filed is not None]
+    later = [s.public_day for s in left_out if s.public_day is not None]
     parts = []
     if later:
-        parts.append(f"{len(later)} filed after {filed_to} (the first on {min(later)})")
+        parts.append(f"{len(later)} public after {filed_to} (the first on {min(later)})")
     if len(later) < len(left_out):
         parts.append(f"{len(left_out) - len(later)} without a filing day")
     again = "" if len(later) < len(left_out) else "Fetching them again will not help; "
     return (
-        f"none of the {len(left_out)} fetched filings of these forms and period was filed on or before "
+        f"none of the {len(left_out)} fetched filings of these forms and period was public by "
         f"{filed_to}: {', '.join(parts)}. {again}an earlier report may have been "
         f"public then: call {FETCH_TOOL} for an earlier period, then search again with the same filed_to"
     )
@@ -428,7 +428,8 @@ def build_filings_toolset(
             dt.date | None,
             Field(
                 description="Filed on or before this day, YYYY-MM-DD: only what was public by the end of that "
-                "day in New York; for a decision before the close, give the day before. Omitted = whenever filed"
+                "day in New York (filed and accepted by EDGAR); for a decision before the close, give the day before. "
+                "Omitted = whenever filed"
             ),
         ] = None,
         limit: Annotated[

@@ -22,7 +22,9 @@ to its version and date. The upgrade notes of each release, with the commands to
 - `companies_search_filings`: `filed_to` keeps only the filings filed on or before a day (included), so a report
   published later no longer answers a question about a past date (`period_to` filters the report period). A filing
   without a filing day is left out; when every fetched filing was filed later the answer is `[not_found]`, saying
-  so. The result repeats `filed_to`.
+  so. The result repeats `filed_to`. A filing EDGAR accepted after its filing day (6 of 26,785 reports of 68 large
+  companies, by up to 36 days) counts from its acceptance day in New York; one fetched by an earlier version counts
+  from its filing day until `companies_fetch_filings` is called for it again.
 
 ### Changed
 
