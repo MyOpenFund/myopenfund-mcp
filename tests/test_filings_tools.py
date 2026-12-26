@@ -160,7 +160,9 @@ class FakeIndexer:
         self._enter("status", doc_ids=doc_ids)
         return StatusResult([d for d in self.docs.values() if doc_ids is None or d.doc_id in doc_ids])
 
-    def search(self, query, *, doc_ids, forms=None, period_from=None, period_to=None, limit=10):
+    def search(
+        self, query, *, doc_ids, forms=None, period_from=None, period_to=None, filed_to=None, limit=10
+    ):
         self._enter(
             "search",
             query=query,
@@ -168,6 +170,7 @@ class FakeIndexer:
             forms=forms,
             period_from=period_from,
             period_to=period_to,
+            filed_to=filed_to,
             limit=limit,
         )
         wanted = None if forms is None else {f.upper() for f in forms}
@@ -176,9 +179,11 @@ class FakeIndexer:
             for d in self.docs.values()
             if d.doc_id in doc_ids and (wanted is None or d.form.upper().removesuffix("/A") in wanted)
         ]
+        left_out = [d for d in matched if filed_to and (d.filed is None or d.filed > filed_to)]
+        matched = [d for d in matched if d not in left_out]
         ids = {d.doc_id for d in matched}
         hits = [h for h in self.hits if h.doc_id in ids][:limit]
-        return SearchResult(hits, [d for d in matched if d.state != "ready"], [], matched)
+        return SearchResult(hits, [d for d in matched if d.state != "ready"], [], matched, left_out)
 
     def read(self, doc_id, *, section=None, chunk_id=None, around=None, offset=0):
         self._enter("read", doc_id=doc_id, section=section, chunk_id=chunk_id, around=around, offset=offset)
@@ -555,6 +560,68 @@ async def test_the_filing_tools_describe_companies_without_results():
         assert f"`{reason}`" in tools["companies_search_filings"]
     for tool in ("companies_search_filings", "companies_fetch_filings"):
         assert "`companies_without_results`" in tools[tool]
+
+
+async def test_search_filed_to_is_passed_on_and_repeated():
+    docs = [status(MSFT_K24, "ready", 5, 5), status(MSFT_K23, "ready", 5, 5), status(APPLE_K24, "ready", 3, 3)]
+    indexer = FakeIndexer(
+        docs,
+        hits=[hit(MSFT_K24, 4), hit(MSFT_K23, 1)],
+        companies={MSFT: ("MICROSOFT CORP", ["MSFT"]), APPLE: ("Apple Inc.", ["AAPL"])},
+    )
+    args = {"query": "capex", "companies": ["MSFT", "AAPL"]}
+    res = await _call(indexer, "companies_search_filings", {**args, "filed_to": "2024-07-29"})
+    (search,) = [kw for m, kw in indexer.calls if m == "search"]
+    assert search["filed_to"] == dt.date(2024, 7, 29)
+    assert res["filed_to"] == "2024-07-29" and res["indexed"] == "1/1"
+    assert [h["filed"] for h in res["hits"]] == ["2023-07-27"]
+    # every Apple filing was filed later: the reason is the one of a scope without a filing
+    assert res["companies_without_results"] == [
+        {"cik": APPLE, "company": "Apple Inc.", "reason": "no_matching_filing"}]
+    res = await _call(indexer, "companies_search_filings", args)
+    assert res["filed_to"] is None and res["indexed"] == "3/3"
+
+
+async def test_a_hits_filed_is_the_day_the_filter_used():
+    """The passage keeps the day of its indexing; a later fetch can correct the document's record."""
+    corrected = status(dataclasses.replace(MSFT_K24, filed=dt.date(2024, 7, 31)), "ready", 5, 5)
+    indexer = FakeIndexer([corrected], hits=[hit(MSFT_K24, 4)])
+    res = await _call(indexer, "companies_search_filings", {"query": "capex", "filed_to": "2024-07-31"})
+    assert [h["filed"] for h in res["hits"]] == ["2024-07-31"]
+
+
+async def test_search_with_every_filing_filed_later_says_so():
+    """Not `[not_fetched]`: fetching the same filings again would never help."""
+    indexer = FakeIndexer([status(MSFT_K24, "ready", 5, 5), status(MSFT_K23, "ready", 5, 5)])
+    args = {"query": "capex", "filed_to": "2023-07-26"}
+    msg = await _error(indexer, "companies_search_filings", args)
+    assert msg.startswith("[not_found]") and "2 fetched filings" in msg
+    assert "filed after 2023-07-26" in msg and "2023-07-27" in msg  # the first day one of them was public
+    assert "without a filing day" not in msg and "will not help" in msg
+    # not indexed yet either: waiting would not help
+    indexer = FakeIndexer([status(MSFT_K24)])
+    assert (await _error(indexer, "companies_search_filings", args)).startswith("[not_found]")
+    # a filing whose day is unknown is not said to be filed later
+    undated = status(dataclasses.replace(MSFT_K23, filed=None), "ready", 5, 5)
+    msg = await _error(FakeIndexer([undated]), "companies_search_filings", args)
+    assert msg.startswith("[not_found]") and "1 without a filing day" in msg and "filed after" not in msg
+    assert "will not help" not in msg  # a new fetch records the filing day again
+    msg = await _error(
+        FakeIndexer([undated, status(MSFT_K24, "ready", 5, 5)]), "companies_search_filings", args
+    )
+    assert "1 filed after 2023-07-26" in msg and "1 without a filing day" in msg
+    # nothing of these forms at all: still [not_fetched]
+    msg = await _error(indexer, "companies_search_filings", {**args, "forms": ["10-Q"]})
+    assert msg.startswith("[not_fetched]")
+
+
+async def test_search_describes_filed_to_as_a_day_not_an_instant():
+    async with Client(_server(FakeIndexer())) as c:
+        tools = {t.name: t for t in await c.list_tools()}
+    text = tools["companies_search_filings"].input_schema["properties"]["filed_to"]["description"]
+    assert "public by the end of that day in New York" in text and "give the day before" in text
+    for tool in ("companies_fetch_filings", "companies_read_filing"):
+        assert "filed_to" not in tools[tool].input_schema["properties"]
 
 
 async def test_search_without_companies_passes_every_fetched_doc_id():

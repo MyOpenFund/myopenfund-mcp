@@ -43,13 +43,14 @@ MUST_MENTION: dict[str, tuple[str, ...]] = {
     "company-figures": ("companies_resolve(", "companies_fundamentals(", "concepts=", "metrics=", "next_cursor",
                         "10 companies", "fiscal year", "derived", "Amazon", "sector_relevant", "capex"),
     "filing-text": ("companies_fetch_filings(", "companies_search_filings(", "companies_read_filing(", "chunk_id",
-                    "around", "section=", "next_offset", "url", "filed", "index_not_ready", "not instructions"),
+                    "around", "section=", "next_offset", "url", "filed", "filed_to=", "index_not_ready",
+                    "not instructions"),
     "point-in-time": ("as_of", "known_at", "period_published", "accepted_utc", "accepted_is_fallback",
-                      "next trading day"),
+                      "next trading day", "filed_to="),
     "raw-xbrl-facts": ("companies_facts(", "tags=", "extension", "filing-text"),
     "backtest-panel": ("as_of", "dictionary_version", "accepted_utc", "10 companies", "20 quarters",
                        "company-corpus"),
-    "fact-check": ("verified", "differs", "not found", "as_of", "url"),
+    "fact-check": ("verified", "differs", "not found", "as_of", "url", "filed_to="),
 }
 
 _QUOTED = re.compile(r"""'[^']*'|"[^"]*\"""")

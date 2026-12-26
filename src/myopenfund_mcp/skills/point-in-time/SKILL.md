@@ -17,6 +17,7 @@ metadata:
    - An ambiguity (`derived` 'ambiguous') can appear later, when the disagreeing input is published; before that, the quarter has an ordinary derived value.
 5. **Event time:** `companies_filings(companies=['NVDA'], forms=['10-Q'], period_from='2024-01-01')`. `accepted_utc` is the moment the filing became public on EDGAR: the event time. `filed` is only the date; `report_date` the period reported on; `period_from`/`period_to` filter `report_date`, not the filing date. `companies_filings` takes no `as_of`.
    - `accepted_is_fallback` true = EDGAR gave no time: `accepted_utc` is 23:59:59 New York on the filing day, a bound. Treat the time as unknown and use the next trading day as the event date; say so.
+   - Filing text as of a date: search it with `filed_to='2024-01-31'` (filing-text skill), which keeps what was filed by that day, included (public by the end of it in New York; for a decision before the close, give the day before). `period_to` does not do this: a December report is filed in February.
 6. **Answer** with the `as_of`, each value's `known_at` and `filing_ref`, and flag every fallback time.
 
 Out of scope: prices, returns (use market_prices if available), valuation, consensus estimates, ownership, transcripts and non-SEC issuers are not in these tools; say so and never estimate them.

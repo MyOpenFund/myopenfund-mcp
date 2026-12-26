@@ -628,6 +628,38 @@ def test_search_filters_on_forms_and_period_and_skips_unindexed_documents(tmp_pa
         indexer.close()
 
 
+def test_search_filed_to_keeps_only_filings_public_by_that_day(tmp_path):
+    """`period_to` filters the report period: a December report filed in February answered a January question."""
+    indexer = make(tmp_path, GatedEmbedder(batch_size=8))
+    december = dt.date(2023, 12, 31)
+    january, filing_day, amended = dt.date(2024, 1, 31), dt.date(2024, 2, 20), dt.date(2024, 5, 3)
+    prior = ref("0000789019-23-000001", filed=dt.date(2023, 2, 21), report=dt.date(2022, 12, 31))
+    annual = ref("0000789019-24-000001", filed=filing_day, report=december)
+    amendment = ref("0000789019-24-000002", form="10-K/A", filed=amended, report=december)
+    undated = ref("0000789019-24-000003", filed=None, report=dt.date(2022, 12, 31))
+    every = {prior.doc_id, annual.doc_id, amendment.doc_id, undated.doc_id}
+
+    def found(**filters):
+        result = indexer.search("revenue", doc_ids=None, forms=["10-K"], limit=50, **filters)
+        matched, left_out = ({s.doc_id for s in docs} for docs in (result.matched, result.left_out))
+        assert {hit.doc_id for hit in result.hits} == matched
+        return matched, left_out
+
+    try:
+        indexer.enqueue([prior, annual, amendment, undated])
+        wait_until(lambda: all(s.state == "ready" for s in indexer.status()))
+        assert found() == (every, set())  # not given: nothing is left out, dated or not
+        assert found(period_to=january) == (every, set())  # the report period, not the filing day
+        assert found(filed_to=january) == ({prior.doc_id}, every - {prior.doc_id})
+        assert found(filed_to=filing_day - dt.timedelta(days=1))[0] == {prior.doc_id}
+        assert found(filed_to=filing_day)[0] == {prior.doc_id, annual.doc_id}  # the day itself is included
+        assert found(filed_to=amended)[0] == {prior.doc_id, annual.doc_id, amendment.doc_id}
+        # `left_out` counts only what the other filters keep, and nothing kept means no hit
+        assert found(filed_to=january, period_from=december) == (set(), {annual.doc_id, amendment.doc_id})
+    finally:
+        indexer.close()
+
+
 def test_failed_document_is_marked_and_the_worker_continues(tmp_path):
     def loader(filing, sec):
         if filing.accession.endswith("000002"):

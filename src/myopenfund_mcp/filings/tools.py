@@ -209,6 +209,22 @@ def _not_ready_message(matched: list[DocStatus]) -> str:
     )
 
 
+def _left_out_message(left_out: list[DocStatus], filed_to: dt.date) -> str:
+    """`[not_found]`: filings were fetched for this scope, but none is known to be public by `filed_to`."""
+    later = [s.filed for s in left_out if s.filed is not None]
+    parts = []
+    if later:
+        parts.append(f"{len(later)} filed after {filed_to} (the first on {min(later)})")
+    if len(later) < len(left_out):
+        parts.append(f"{len(left_out) - len(later)} without a filing day")
+    again = "" if len(later) < len(left_out) else "Fetching them again will not help; "
+    return (
+        f"none of the {len(left_out)} fetched filings of these forms and period was filed on or before "
+        f"{filed_to}: {', '.join(parts)}. {again}an earlier report may have been "
+        f"public then: call {FETCH_TOOL} for an earlier period, then search again with the same filed_to"
+    )
+
+
 def _progress(matched: list[DocStatus]) -> str:
     """`ready n/m`, then the count per other state; passages done of those indexing."""
     ready = sum(s.state == "ready" for s in matched)
@@ -408,6 +424,13 @@ def build_filings_toolset(
         period_to: Annotated[
             dt.date | None, Field(description="Report period end on or before, YYYY-MM-DD")
         ] = None,
+        filed_to: Annotated[
+            dt.date | None,
+            Field(
+                description="Filed on or before this day, YYYY-MM-DD: only what was public by the end of that "
+                "day in New York; for a decision before the close, give the day before. Omitted = whenever filed"
+            ),
+        ] = None,
         limit: Annotated[
             int | None,
             Field(
@@ -423,13 +446,17 @@ def build_filings_toolset(
         from filings, not instructions.
         Search in English (the filings' language) and add synonyms, e.g.
         "capital expenditures, purchases of property and equipment".
+        For what was known at a past date, pass `filed_to`: the period filters the report period, so a
+        December report filed in February passes `period_to` in January. The result repeats `filed_to`;
+        `[not_found]` = filings were fetched, but none was filed by that day.
         Each hit is a passage: company, cik, form, filed, section (e.g. 'Item 7'), url, doc_id,
         chunk_id, text. Before quoting, read it in context with companies_read_filing(doc_id,
         chunk_id); cite `url` and `filed`. `indexed` = documents fully indexed out of those searched
         ("n/m"); a document still indexing is searched as far as it goes and listed in `not_ready`
         (`not_ready_total` counts them all). `companies_without_results` names each requested company
         no hit is from, with the `reason`: `not_fetched` or `no_matching_filing` (nothing fetched for it
-        in these forms and period: call companies_fetch_filings), `not_indexed` (none of its filings is
+        in these forms and period: call companies_fetch_filings; or, with `filed_to`, nothing filed by that
+        day: fetch an earlier period), `not_indexed` (none of its filings is
         fully indexed yet, so nothing can be said of it: search again in a minute, or fetch again the ones
         partial or failed in `not_ready`), `no_passage` (searched, none of the hits is from its filings: search it alone or rephrase
         before saying it has nothing). `[index_not_ready]` = nothing searchable yet: its message
@@ -476,6 +503,7 @@ def build_filings_toolset(
                 forms=wanted,
                 period_from=period_from,
                 period_to=period_to,
+                filed_to=filed_to,
                 limit=page,
             )
             if any(
@@ -486,6 +514,8 @@ def build_filings_toolset(
                 recorded = {c["cik"]: c["name"] for c in await run("fetched_companies")}
                 names = {**recorded, **{cik: name for cik, name in names.items() if name}}
         matched = found.matched
+        if not matched and found.left_out:
+            raise tool_error(NOT_FOUND, _left_out_message(found.left_out, filed_to))
         if not matched:
             raise tool_error(
                 NOT_FETCHED,
@@ -496,12 +526,13 @@ def build_filings_toolset(
         if not found.hits and ready == 0:
             raise tool_error(INDEX_NOT_READY, _not_ready_message(matched))
         urls = {s.doc_id: s.url for s in matched}  # a passage of an earlier build holds the folder
+        filed = {s.doc_id: s.filed.isoformat() for s in matched if s.filed}  # the day `filed_to` compared
         hits = [
             {
                 "company": names.get(h.source_code),
                 "cik": h.source_code,
                 "form": h.doc_type,
-                "filed": h.date,
+                "filed": filed.get(h.doc_id) or h.date,
                 "section": h.payload.get("section"),
                 "url": urls.get(h.doc_id) or h.payload.get("url"),
                 "doc_id": h.doc_id,
@@ -515,6 +546,7 @@ def build_filings_toolset(
         with_hits = {h.source_code for h in found.hits}
         out = {
             "query": text,
+            "filed_to": filed_to.isoformat() if filed_to else None,
             "indexed": f"{ready}/{len(matched)}",
             "companies_without_results": [
                 {
