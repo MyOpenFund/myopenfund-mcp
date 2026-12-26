@@ -251,7 +251,8 @@ def build_vault_toolset(reader: VaultReader, settings: Settings, *, auth_enabled
         # Pipeline texts (errors, commands) are redacted: they may hold credentials and private hosts.
         return cap_result(redact_all({"runs": runs, "source_runs": source_runs, "open_discovery_errors": errors,
                                       "source_health": _least_healthy_first(health)[:page],
-                                      "source_health_total": len(health)}),
+                                      "source_health_total": len(health)},
+                                     keep_query=settings.redact_keep_query),
                           settings, hint="ask for a smaller limit, or filter by source_code")
 
     return vault

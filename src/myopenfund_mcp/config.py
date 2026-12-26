@@ -15,6 +15,8 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from .redact import DEFAULT_KEEP_QUERY, secret_param
+
 
 class ConfigError(ValueError):
     pass
@@ -208,6 +210,41 @@ def _source_codes(env: Mapping[str, str], name: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(codes))
 
 
+_KEEP_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_KEEP_PREFIX = re.compile(r"(?:/[A-Za-z0-9_.~-]+)*/?")
+_KEEP_PARAM = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
+def _keep_query(env: Mapping[str, str]) -> frozenset[tuple[str, str, str]]:
+    """MOF_MCP_REDACT_KEEP_QUERY: comma-separated `host[/path/prefix/]?parameter` entries, the official URLs
+    whose identifying query value stays in error texts. Unset = DEFAULT_KEEP_QUERY; `none` = no exception; a
+    list replaces the default. A parameter that may carry a secret (`redact.secret_param`) is refused: it
+    would let a secret through on that host. Errors name the entry by position."""
+    name = "MOF_MCP_REDACT_KEEP_QUERY"
+    raw = _get(env, name)
+    if raw is None:
+        return DEFAULT_KEEP_QUERY
+    if raw.lower() == "none":
+        return frozenset()
+    triples = set()
+    for position, entry in enumerate((item.strip() for item in raw.split(",")), start=1):
+        location, mark, param = entry.partition("?")
+        slash = location.find("/")
+        host, prefix = (location, "/") if slash < 0 else (location[:slash], location[slash:])
+        host = host.lower()
+        segments = prefix.split("/")
+        if (not mark or _KEEP_HOST.fullmatch(host) is None or _KEEP_PREFIX.fullmatch(prefix) is None
+                or "." in segments or ".." in segments or _KEEP_PARAM.fullmatch(param) is None):
+            raise ConfigError(f"{name} entry {position}: give host?parameter or host/path/prefix/?parameter, "
+                              "a dotted public host name without scheme, port or trailing dot, a plain path "
+                              "and one query parameter name (or `none` alone)")
+        if secret_param(param):
+            raise ConfigError(f"{name} entry {position}: a parameter that may carry a secret is never kept")
+        # a prefix is whole path segments: /eurostat covers /eurostat/..., never /eurostatx/
+        triples.add((host, prefix if prefix.endswith("/") else prefix + "/", param))
+    return frozenset(triples)
+
+
 @dataclass(frozen=True)
 class Settings:
     transport: str = "stdio"  # MOF_MCP_TRANSPORT: stdio | http
@@ -225,6 +262,8 @@ class Settings:
     max_result_chars: int = 200_000  # MOF_MCP_MAX_RESULT_CHARS: larger results are refused, not cut
     max_error_samples: int = 5  # MOF_MCP_MAX_ERROR_SAMPLES: error samples kept per runs_status row
     max_text_chars: int = 2000  # MOF_MCP_MAX_TEXT_CHARS: each error text cut to this length
+    # MOF_MCP_REDACT_KEEP_QUERY: (host, path prefix, parameter) of official URLs whose document id stays
+    redact_keep_query: frozenset[tuple[str, str, str]] = DEFAULT_KEEP_QUERY
     # MOF_COMPANIES_CATALOG: open-data-store catalogue as lake_reader; unset = no companies/datasets toolsets
     companies_catalog: str | None = field(default=None, repr=False)
     companies_data_root: str | None = None  # MOF_COMPANIES_DATA_ROOT: where this host sees the store files
@@ -409,6 +448,7 @@ class Settings:
             max_result_chars=_int(env, "MOF_MCP_MAX_RESULT_CHARS", 200_000, minimum=1_000),
             max_error_samples=_int(env, "MOF_MCP_MAX_ERROR_SAMPLES", 5),
             max_text_chars=_int(env, "MOF_MCP_MAX_TEXT_CHARS", 2000),
+            redact_keep_query=_keep_query(env),
             companies_catalog=_get(env, "MOF_COMPANIES_CATALOG"),
             companies_data_root=_get(env, "MOF_COMPANIES_DATA_ROOT"),
             companies_query_timeout_s=_int(env, "MOF_COMPANIES_QUERY_TIMEOUT_S", 20, maximum=3600),

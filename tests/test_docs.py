@@ -100,6 +100,7 @@ FIELDS = {
     "MOF_MARKET_MAX_INSTRUMENTS": "market_max_instruments", "MOF_MARKET_MAX_ROWS": "market_max_rows",
     "MOF_MARKET_LIVE_TIMEOUT_S": "market_live_timeout_s", "MOF_MARKET_LIVE_CONCURRENCY": "market_live_concurrency",
     "MOF_MARKET_PRECEDENCE": "market_precedence",
+    "MOF_MCP_REDACT_KEEP_QUERY": "redact_keep_query",
 }
 
 COMMENTED = re.findall(r"^# (MOF_[A-Z0-9_]+)=(\S+(?: \w+=\S+)*)$", ENV_EXAMPLE, re.MULTILINE)
@@ -128,7 +129,9 @@ def test_env_example_defaults_match_settings(name, value):
     from myopenfund_mcp.config import Settings
 
     default = getattr(Settings(), FIELDS[name])
-    if isinstance(default, tuple) and default:
+    if isinstance(default, frozenset):  # a set: the example, read by the server, gives it back
+        assert Settings.from_env({name: value}).redact_keep_query == default
+    elif isinstance(default, tuple) and default:
         assert value == ",".join(default)
     elif default is None or default in ("", ()):  # no default: the example shows a placeholder value
         assert "<" in value, f"{name} has no default; its example must be a <placeholder>"

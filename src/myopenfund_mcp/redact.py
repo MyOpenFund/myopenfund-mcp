@@ -16,10 +16,19 @@ What goes:
 - private addresses: IPv4 RFC 1918, loopback, link-local and 100.64.0.0/10 (tailnets), IPv6 ULA
   (fc00::/7) and link-local (fe80::/10);
 - the user folder of `/home/<user>` and `/Users/<user>` (becomes `~`).
+One exception, for official documents whose identity is a long query value (daily review 2026-12-23,
+finding 10): on one http(s) URL whose host is exactly one of `keep_query` and whose path starts with the
+prefix listed with it (no port, no userinfo, no dot segment or escape in the path), the query parameters
+listed for them keep their value when it is made of identifier characters only
+(`DEFAULT_KEEP_QUERY`: a CNMV document, a Bank of England file hash, a Eurostat code; replaced by
+MOF_MCP_REDACT_KEEP_QUERY). Every other parameter of that host, a secret-named one, a known key shape and
+the userinfo are still redacted; the same value on any other host is too.
 Public hosts, URL paths, HTTP statuses and error classes stay: they say which source failed and why.
 It is a pattern list: a bare secret in a shape it does not know passes through."""
 import re
+from collections.abc import Set as AbstractSet
 from typing import Any
+from urllib.parse import urlsplit
 
 MARK = "<redacted>"
 PRIVATE_IP = "<private-ip>"
@@ -33,6 +42,28 @@ _SECRET_EQ_ONLY = frozenset({"token", "auth", "session", "sessionid", "session_i
 _NOT_SECRET = re.compile(r"(?i)tokens|token_?count|tokeni[sz]er|max_?token")
 #: in a URL query, these keys too name a secret when their value is 8 characters or more
 _QUERY_SHORT = frozenset({"key", "sig", "code"})
+
+#: (host, path prefix, query parameter) triples whose value identifies an official document, measured on
+#: the corpus repos (2026-12-23: 254 of 121,805 URLs lost such a value); hosts match exactly, the path by
+#: prefix (no dot segment, no escape in it), parameters by case
+DEFAULT_KEEP_QUERY: frozenset[tuple[str, str, str]] = frozenset({
+    # CNMV verdocumento: the encrypted document id is the whole identity of the filing
+    ("www.cnmv.es", "/webservices/verdocumento/", "e"),
+    ("www.cnmv.es", "/webservices/verdocumento/", "t"),
+    # Bank of England media files: the link opens only with its hash
+    ("www.bankofengland.co.uk", "/-/media/", "hash"),
+    # Eurostat product and release codes (02-02062015-bp) and the portlet ids of its news pages
+    ("ec.europa.eu", "/eurostat/", "code"),
+    ("ec.europa.eu", "/eurostat/", "p_p_id"),
+})
+#: a kept value: identifier characters only (percent-escapes allowed), never a mark or a separator
+_KEPT_VALUE = re.compile(r"[A-Za-z0-9%_.~+/=-]{1,512}")
+#: parameter names that may carry a secret beyond `_secret_key`'s: never kept, even on an official host
+_SECRET_PARAM = re.compile(
+    r"(?i).*key|.*auth.*|.*token.*|.*sess.*|.*pass.*|.*otp.*|.*sign.*|.*cred.*|.*nonce.*|.*csrf.*|.*saml.*"
+    r"|.*assert.*|.*verifier.*|.*bearer.*|.*cookie.*|.*hmac.*|.*jwt.*|.*ticket.*|.*sid|sig|pin|pw|access_code")
+#: a path that may get an exception: plain characters only (no escape, backslash, `;` or glued text)
+_PLAIN_PATH = re.compile(r"[A-Za-z0-9/_.~+-]*")
 
 #: an escaped-JSON value (\"...\"), a quoted one (escapes allowed, never past a line end), a quote left
 #: open by a cut text (to the line end), or a bare one
@@ -75,6 +106,12 @@ def _secret_key(key: str, *, equals: bool) -> bool:
         return False
     # a word ending in token (ACCESS_TOKEN, refresh-token, authToken), or a token segment
     return lowered.endswith("token") or "token_" in lowered or "_auth" in lowered
+
+
+def secret_param(name: str) -> bool:
+    """True when a URL query parameter of this name may carry a secret: such a parameter is never kept,
+    even on an official host (`key`, `*_key`, `auth*`, `sig`, `sid`, `jwt`, `ticket`... whatever their length)."""
+    return _secret_key(name, equals=True) or _SECRET_PARAM.fullmatch(name) is not None
 
 
 def _masked(value: str) -> str:
@@ -128,26 +165,56 @@ def _ip(match: re.Match) -> str:
     return match.group(0)
 
 
-def _query_pair(match: re.Match) -> str:
+def _kept_params(url: str, keep_query: AbstractSet[tuple[str, str, str]]) -> frozenset[str]:
+    """The parameters whose value stays in `url`: those listed for its host and path, when the URL is one
+    http(s) URL (not two glued together) with no port, no userinfo and no dot segment or escape in its
+    path; else none."""
+    if not keep_query or url.count("://") != 1:
+        return frozenset()
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return frozenset()
+    if parts.scheme.lower() not in ("http", "https") or ":" in parts.netloc or "@" in parts.netloc:
+        return frozenset()
+    path = parts.path
+    if _PLAIN_PATH.fullmatch(path) is None or "/./" in path + "/" or "/../" in path + "/":
+        return frozenset()
+    host = (parts.hostname or "").removesuffix(".")
+    return frozenset(p for h, prefix, p in keep_query if h == host and (path + "/").startswith(prefix))
+
+
+def _query_pair(match: re.Match, kept: AbstractSet[str] = frozenset(), query: tuple[int, int] = (0, 0)) -> str:
     sep, key, value = match.groups()
     lowered = key.lower()
+    if (key in kept and query[0] <= match.start() < query[1] and not secret_param(key)
+            and _KEPT_VALUE.fullmatch(value)):
+        return f"{sep}{key}={value}"
     if value and (_secret_key(key, equals=True) or (lowered in _QUERY_SHORT and len(value) >= 8)
                   or _TOKEN_LIKE.fullmatch(value)):
         value = MARK
     return f"{sep}{key}={value}"
 
 
-def _url(match: re.Match) -> str:
-    url = _USERINFO.sub(lambda m: f"{m.group(1)}{MARK}@", match.group(0))
-    return _QUERY_PAIR.sub(_query_pair, url)
+def _url(match: re.Match, keep_query: AbstractSet[tuple[str, str, str]]) -> str:
+    url = match.group(0)
+    kept = _kept_params(url, keep_query)
+    url = _USERINFO.sub(lambda m: f"{m.group(1)}{MARK}@", url)
+    # only pairs of the query itself: not of the path (`;e=`) nor of the fragment (`#e=`)
+    fragment = url.find("#")
+    head = url if fragment < 0 else url[:fragment]
+    start = head.find("?")
+    query = (start, len(head)) if start >= 0 else (0, 0)
+    return _QUERY_PAIR.sub(lambda m: _query_pair(m, kept, query), url)
 
 
-def redact(text: str) -> str:
-    """`text` with credentials, secret values, private addresses and home folders replaced."""
+def redact(text: str, *, keep_query: AbstractSet[tuple[str, str, str]] = DEFAULT_KEEP_QUERY) -> str:
+    """`text` with credentials, secret values, private addresses and home folders replaced; `keep_query`
+    names the (host, path prefix, parameter) triples of official URLs whose identifying value stays."""
     text = _KNOWN_KEYS.sub(MARK, text)
     text = _AUTHORIZATION.sub(lambda m: f"{m.group(1)}{MARK}", text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} {MARK}", text)
-    text = _URL.sub(_url, text)
+    text = _URL.sub(lambda m: _url(m, keep_query), text)
     text = _pairs(text)
     text = _flags(text)
     text = _SCHEMELESS_USERINFO.sub(lambda m: f"{m.group(1)}:{MARK}@", text)
@@ -156,12 +223,12 @@ def redact(text: str) -> str:
     return _IPV6_PRIVATE.sub(PRIVATE_IP, text)
 
 
-def redact_all(value: Any) -> Any:
+def redact_all(value: Any, *, keep_query: AbstractSet[tuple[str, str, str]] = DEFAULT_KEEP_QUERY) -> Any:
     """Every string in `value` (dicts, lists and tuples walked; keys kept) redacted."""
     if isinstance(value, str):
-        return redact(value)
+        return redact(value, keep_query=keep_query)
     if isinstance(value, dict):
-        return {k: redact_all(v) for k, v in value.items()}
+        return {k: redact_all(v, keep_query=keep_query) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [redact_all(v) for v in value]
+        return [redact_all(v, keep_query=keep_query) for v in value]
     return value
