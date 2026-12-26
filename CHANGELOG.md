@@ -36,6 +36,10 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 ### Fixed
 
+- `vault_runs_status` no longer redacts the value that identifies an official document in its URL (a CNMV
+  document, a Bank of England file hash, a Eurostat code), so two failed documents stay apart and can be
+  fetched again. The hosts and parameters are listed in `MOF_MCP_REDACT_KEEP_QUERY`; secrets on those hosts
+  are still redacted.
 - A compact `as_of` (`"20250607"`, `"2025"`) was read as seconds since 1970 by `companies_facts`,
   `companies_fundamentals`, `datasets_read_asof` and `datasets_export_csv`; it is now refused, as
   `market_prices` did (#54).

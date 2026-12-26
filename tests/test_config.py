@@ -543,3 +543,40 @@ def test_live_concurrency():
     for bad in ("0", "17"):
         with pytest.raises(ConfigError, match="MOF_MARKET_LIVE_CONCURRENCY"):
             Settings.from_env({"MOF_MARKET_LIVE_CONCURRENCY": bad})
+
+
+# --- MOF_MCP_REDACT_KEEP_QUERY: the official hosts whose document ids stay in error texts ------------------
+
+def test_redact_keep_query_defaults_to_the_documented_list():
+    from myopenfund_mcp.redact import DEFAULT_KEEP_QUERY
+
+    assert Settings.from_env({}).redact_keep_query == DEFAULT_KEEP_QUERY
+    assert Settings.from_env({"MOF_MCP_REDACT_KEEP_QUERY": " "}).redact_keep_query == DEFAULT_KEEP_QUERY
+
+
+def test_redact_keep_query_replaces_the_list():
+    s = Settings.from_env({"MOF_MCP_REDACT_KEEP_QUERY": "WWW.CNMV.ES/e, docs.example.org/doc_id,docs.example.org/doc_id"})
+    assert s.redact_keep_query == frozenset({("www.cnmv.es", "e"), ("docs.example.org", "doc_id")})
+    assert Settings.from_env({"MOF_MCP_REDACT_KEEP_QUERY": "none"}).redact_keep_query == frozenset()
+
+
+@pytest.mark.parametrize("raw", [
+    "www.cnmv.es",                 # no parameter
+    "www.cnmv.es/",                # empty parameter
+    "https://www.cnmv.es/e",       # a scheme
+    "www.cnmv.es:443/e",           # a port
+    "localhost/e",                 # not a dotted public name
+    "10.0.0.7/e",                  # an address, not a name
+    "www.cnmv.es/e/f",             # a path
+    "www.cnmv.es/token",           # a secret-named parameter is never kept
+    "www.cnmv.es/api_key",
+    "www.cnmv.es/x_password",
+    "www.cnmv.es/session",
+    "www.cnmv.es/key",
+    "www.cnmv.es/sig",
+    "www.cnmv.es/authToken",
+    "none,www.cnmv.es/e",
+])
+def test_redact_keep_query_refuses_a_bad_entry(raw):
+    with pytest.raises(ConfigError, match="MOF_MCP_REDACT_KEEP_QUERY"):
+        Settings.from_env({"MOF_MCP_REDACT_KEEP_QUERY": raw})

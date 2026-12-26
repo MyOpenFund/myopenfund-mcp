@@ -861,3 +861,100 @@ def test_redact_keeps_the_quotes_of_a_json_value():
     from myopenfund_mcp.redact import redact
 
     assert _json.loads(redact('{"api_key": "abc123", "n": 1}')) == {"api_key": "<redacted>", "n": 1}
+
+
+# --- identifiers stay in the URLs of known official sites (daily review 2026-12-23, finding 10) ----------
+
+CNMV_ID = "%2fNuThz6%2fk2tLhCSiMrpn1kvGON43wHHcXbrRTjRnO%2bCze5HLI2BThe6mgBjw3Gx%2f"
+BOE_HASH = "7DA912E694DA535BFBA74110E02F9FE29BD9AC16"
+
+
+@pytest.mark.parametrize("text", [
+    f"GET https://www.cnmv.es/webservices/verdocumento/ver?e={CNMV_ID} failed",
+    f"https://www.cnmv.es/webservices/verdocumento/ver?t={CNMV_ID}",
+    f"https://www.bankofengland.co.uk/-/media/boe/files/working-paper/2014/x.pdf?la=en&hash={BOE_HASH}",
+    f"https://www.bankofengland.co.uk/-/media/x.pdf?la=en&amp;hash={BOE_HASH}",
+    "https://ec.europa.eu/eurostat/product?code=02-02062015-bp",
+    "https://ec.europa.eu/eurostat/news/euro-indicators?p_p_id=estatsearchportlet_WAR_estatsearchportlet_INSTANCE_x",
+    f"HTTP 503 on HTTPS://WWW.CNMV.ES/webservices/verdocumento/ver?e={CNMV_ID}",
+    f"https://www.cnmv.es./webservices/verdocumento/ver?e={CNMV_ID}",
+])
+def test_redact_keeps_the_identifier_of_an_official_document(text):
+    from myopenfund_mcp.redact import redact
+
+    assert redact(text) == text
+
+
+def test_two_official_documents_stay_apart():
+    from myopenfund_mcp.redact import redact
+
+    a = redact("GET https://www.cnmv.es/webservices/verdocumento/ver?e=nf%2fBWzAbCdEfGhIjKlMnOpQrStUvWxYz0123 failed")
+    b = redact("GET https://www.cnmv.es/webservices/verdocumento/ver?e=8iAjLyAbCdEfGhIjKlMnOpQrStUvWxYz0123 failed")
+    assert a != b and "<redacted>" not in a + b
+
+
+@pytest.mark.parametrize("text, secret", [
+    # a secret on an official host still goes: only the listed parameters keep their value
+    (f"https://www.cnmv.es/webservices/verdocumento/ver?e={CNMV_ID}&token=s3cr3tT0k3n", "s3cr3tT0k3n"),
+    (f"https://www.cnmv.es/ver?e={CNMV_ID}&api_key=k3yk3yk3y", "k3yk3yk3y"),
+    (f"https://www.bankofengland.co.uk/x.pdf?hash={BOE_HASH}&sig=abcdefgh123", "abcdefgh123"),
+    ("https://www.bankofengland.co.uk/x.pdf?session=" + "Z" * 40, "Z" * 40),
+    ("https://www.bankofengland.co.uk/x.pdf?other=" + "Q" * 40, "Q" * 40),  # token-like, not listed
+    ("https://ec.europa.eu/x?key=abcdefgh123&code=02-02062015-bp", "abcdefgh123"),
+    ("https://user:hunter2xyz@www.cnmv.es/ver?e=abc", "hunter2xyz"),
+    ("https://www.cnmv.es/ver?e=sk-ant-api03-abcdefghijklmnopqrstuv", "abcdefghijklmnopqrstuv"),
+    ("https://www.cnmv.es/ver?e=ghp_abcdefghijklmnopqrstuvwxyz0123456789", "abcdefghijklmnopqrstuvwxyz0123"),
+    ("https://www.cnmv.es/ver?e=AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+    ("https://www.cnmv.es/ver?e=Bearer%20abc&Authorization: Bearer abcdef0123456789xyz", "abcdef0123456789xyz"),
+    # an official document id on an unknown host, or a host that only looks official, still goes
+    (f"https://mirror.example.org/webservices/verdocumento/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://www.cnmv.es.evil.example/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://cnmv.es/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),  # exact host only, no parent or subdomain
+    (f"https://evil.example/www.cnmv.es/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://www.cnmv.es@evil.example/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://evil.example/r?u=https://www.cnmv.es/ver&e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://www.cnmv.es:8443/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),  # a port: not the official site
+    (f"ftp://www.cnmv.es/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://www.bankofengland.co.uk/x.pdf?e={CNMV_ID}", "BThe6mgBjw3Gx"),  # a parameter of another host
+    (f"https://ec.europa.eu/x?hash={BOE_HASH}", BOE_HASH),
+])
+def test_official_hosts_keep_only_their_listed_identifiers(text, secret):
+    from myopenfund_mcp.redact import redact
+
+    assert secret not in redact(text)
+
+
+def test_the_official_list_is_explicit_and_replaceable():
+    from myopenfund_mcp.redact import DEFAULT_KEEP_QUERY, redact
+
+    assert ("www.cnmv.es", "e") in DEFAULT_KEEP_QUERY and ("www.bankofengland.co.uk", "hash") in DEFAULT_KEEP_QUERY
+    url = f"https://www.cnmv.es/webservices/verdocumento/ver?e={CNMV_ID}"
+    assert "<redacted>" in redact(url, keep_query=frozenset())
+    kept = f"https://docs.example.org/d?id={CNMV_ID}"
+    assert redact(kept, keep_query=frozenset({("docs.example.org", "id")})) == kept
+    assert "<redacted>" in redact(url, keep_query=frozenset({("docs.example.org", "id")}))
+
+
+class OfficialUrlReader(FakeVaultReader):
+    def runs_status(self, **kw):
+        return [{"run_id": "r1", "source_code": "oam_es", "error_samples": [
+            f"GET https://www.cnmv.es/webservices/verdocumento/ver?e={CNMV_ID}&token=SECRET7 failed"]}]
+
+    def open_discovery_errors(self, **kw):
+        return [{"fingerprint": "cd34", "url": f"https://www.cnmv.es/webservices/verdocumento/ver?e={CNMV_ID}",
+                 "error": "HTTP 500"}]
+
+
+async def test_runs_status_keeps_official_document_ids_and_still_redacts_secrets():
+    async with _client(OfficialUrlReader()) as c:
+        result = await c.call_tool("vault_runs_status", {})
+    assert "SECRET7" not in json.dumps(result.data)
+    assert CNMV_ID in result.data["source_runs"][0]["error_samples"][0]
+    assert result.data["open_discovery_errors"][0]["url"].endswith(f"?e={CNMV_ID}")
+
+
+async def test_runs_status_follows_the_configured_official_list():
+    keep = Settings.from_env({"MOF_MCP_REDACT_KEEP_QUERY": "none"}).redact_keep_query
+    async with _client(OfficialUrlReader(), redact_keep_query=keep) as c:
+        result = await c.call_tool("vault_runs_status", {})
+    assert CNMV_ID not in json.dumps(result.data)

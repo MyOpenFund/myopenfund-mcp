@@ -16,10 +16,18 @@ What goes:
 - private addresses: IPv4 RFC 1918, loopback, link-local and 100.64.0.0/10 (tailnets), IPv6 ULA
   (fc00::/7) and link-local (fe80::/10);
 - the user folder of `/home/<user>` and `/Users/<user>` (becomes `~`).
+One exception, for official documents whose identity is a long query value (daily review 2026-12-23,
+finding 10): on an http(s) URL whose host is exactly one of `keep_query` (no port, no userinfo), the
+parameters listed for that host keep their value when it is made of identifier characters only
+(`DEFAULT_KEEP_QUERY`: a CNMV document, a Bank of England file hash, a Eurostat code; replaced by
+MOF_MCP_REDACT_KEEP_QUERY). Every other parameter of that host, a secret-named one, a known key shape and
+the userinfo are still redacted; the same value on any other host is too.
 Public hosts, URL paths, HTTP statuses and error classes stay: they say which source failed and why.
 It is a pattern list: a bare secret in a shape it does not know passes through."""
 import re
+from collections.abc import Set as AbstractSet
 from typing import Any
+from urllib.parse import urlsplit
 
 MARK = "<redacted>"
 PRIVATE_IP = "<private-ip>"
@@ -33,6 +41,18 @@ _SECRET_EQ_ONLY = frozenset({"token", "auth", "session", "sessionid", "session_i
 _NOT_SECRET = re.compile(r"(?i)tokens|token_?count|tokeni[sz]er|max_?token")
 #: in a URL query, these keys too name a secret when their value is 8 characters or more
 _QUERY_SHORT = frozenset({"key", "sig", "code"})
+
+#: (host, query parameter) pairs whose value identifies an official document, measured on the corpus
+#: repos (2026-12-23: 254 of 121,805 URLs lost such a value); hosts match exactly, parameters by case
+DEFAULT_KEEP_QUERY: frozenset[tuple[str, str]] = frozenset({
+    ("www.cnmv.es", "e"),                 # CNMV verdocumento: the encrypted document id is the whole identity
+    ("www.cnmv.es", "t"),
+    ("www.bankofengland.co.uk", "hash"),  # Bank of England media files: the link opens only with its hash
+    ("ec.europa.eu", "code"),             # Eurostat product and release codes (02-02062015-bp)
+    ("ec.europa.eu", "p_p_id"),           # Eurostat portlet ids of the news pages
+})
+#: a kept value: identifier characters only (percent-escapes allowed), never a mark or a separator
+_KEPT_VALUE = re.compile(r"[A-Za-z0-9%_.~+/=-]{1,512}")
 
 #: an escaped-JSON value (\"...\"), a quoted one (escapes allowed, never past a line end), a quote left
 #: open by a cut text (to the line end), or a bare one
@@ -75,6 +95,12 @@ def _secret_key(key: str, *, equals: bool) -> bool:
         return False
     # a word ending in token (ACCESS_TOKEN, refresh-token, authToken), or a token segment
     return lowered.endswith("token") or "token_" in lowered or "_auth" in lowered
+
+
+def secret_param(name: str) -> bool:
+    """True when a URL query parameter of this name may carry a secret: such a parameter is never kept,
+    even on an official host (`key` and `sig` included, whatever their length)."""
+    return _secret_key(name, equals=True) or name.lower() in ("key", "sig")
 
 
 def _masked(value: str) -> str:
@@ -128,26 +154,47 @@ def _ip(match: re.Match) -> str:
     return match.group(0)
 
 
-def _query_pair(match: re.Match) -> str:
+def _official_host(url: str, hosts: AbstractSet[str]) -> str | None:
+    """The URL's host when it is one of `hosts`, over http(s), with no port and no userinfo; else None."""
+    if not hosts:
+        return None
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or port is not None or "@" in parts.netloc:
+        return None
+    host = (parts.hostname or "").rstrip(".")
+    return host if host in hosts else None
+
+
+def _query_pair(match: re.Match, kept: AbstractSet[str] = frozenset()) -> str:
     sep, key, value = match.groups()
     lowered = key.lower()
+    if key in kept and not secret_param(key) and _KEPT_VALUE.fullmatch(value):
+        return f"{sep}{key}={value}"
     if value and (_secret_key(key, equals=True) or (lowered in _QUERY_SHORT and len(value) >= 8)
                   or _TOKEN_LIKE.fullmatch(value)):
         value = MARK
     return f"{sep}{key}={value}"
 
 
-def _url(match: re.Match) -> str:
-    url = _USERINFO.sub(lambda m: f"{m.group(1)}{MARK}@", match.group(0))
-    return _QUERY_PAIR.sub(_query_pair, url)
+def _url(match: re.Match, keep_query: AbstractSet[tuple[str, str]]) -> str:
+    url = match.group(0)
+    host = _official_host(url, {h for h, _ in keep_query})
+    kept = frozenset(p for h, p in keep_query if h == host) if host else frozenset()
+    url = _USERINFO.sub(lambda m: f"{m.group(1)}{MARK}@", url)
+    return _QUERY_PAIR.sub(lambda m: _query_pair(m, kept), url)
 
 
-def redact(text: str) -> str:
-    """`text` with credentials, secret values, private addresses and home folders replaced."""
+def redact(text: str, *, keep_query: AbstractSet[tuple[str, str]] = DEFAULT_KEEP_QUERY) -> str:
+    """`text` with credentials, secret values, private addresses and home folders replaced; `keep_query`
+    names the (host, parameter) pairs of official URLs whose identifying value stays."""
     text = _KNOWN_KEYS.sub(MARK, text)
     text = _AUTHORIZATION.sub(lambda m: f"{m.group(1)}{MARK}", text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} {MARK}", text)
-    text = _URL.sub(_url, text)
+    text = _URL.sub(lambda m: _url(m, keep_query), text)
     text = _pairs(text)
     text = _flags(text)
     text = _SCHEMELESS_USERINFO.sub(lambda m: f"{m.group(1)}:{MARK}@", text)
@@ -156,12 +203,12 @@ def redact(text: str) -> str:
     return _IPV6_PRIVATE.sub(PRIVATE_IP, text)
 
 
-def redact_all(value: Any) -> Any:
+def redact_all(value: Any, *, keep_query: AbstractSet[tuple[str, str]] = DEFAULT_KEEP_QUERY) -> Any:
     """Every string in `value` (dicts, lists and tuples walked; keys kept) redacted."""
     if isinstance(value, str):
-        return redact(value)
+        return redact(value, keep_query=keep_query)
     if isinstance(value, dict):
-        return {k: redact_all(v) for k, v in value.items()}
+        return {k: redact_all(v, keep_query=keep_query) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [redact_all(v) for v in value]
+        return [redact_all(v, keep_query=keep_query) for v in value]
     return value
