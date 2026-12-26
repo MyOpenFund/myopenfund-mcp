@@ -716,6 +716,35 @@ def test_a_status_file_without_acceptance_times_gets_them_at_the_next_fetch(tmp_
         second.close()
 
 
+@pytest.mark.parametrize("state", ["failed", "in flight"])
+def test_a_fetch_records_the_acceptance_time_in_every_state(tmp_path, state):
+    def loader(filing, sec):
+        if state == "failed":
+            raise RuntimeError("no")
+        return load(filing, sec)
+
+    embedder = GatedEmbedder(allowed=0)
+    indexer = make(tmp_path, embedder, loader=loader)
+    day = dt.date(2024, 2, 20)
+
+    def settled():
+        found = state_of(indexer, ref().doc_id)
+        return found.state == "failed" if state == "failed" else found.chunks_total is not None
+
+    try:
+        indexer.enqueue([ref(filed=day)])
+        wait_until(settled)
+        assert state_of(indexer, ref().doc_id).public_day == day
+        for accepted in (_utc(2024, 3, 27, 15, 9), None):  # then a listing without the time: it is kept
+            (status,) = indexer.enqueue([ref(filed=day, accepted=accepted)])
+            assert status.public_day == dt.date(2024, 3, 27)
+            wait_until(settled)
+            assert state_of(indexer, ref().doc_id).public_day == dt.date(2024, 3, 27)
+    finally:
+        embedder.gate.set()
+        indexer.close()
+
+
 def test_failed_document_is_marked_and_the_worker_continues(tmp_path):
     def loader(filing, sec):
         if filing.accession.endswith("000002"):

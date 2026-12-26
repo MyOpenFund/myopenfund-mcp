@@ -449,14 +449,16 @@ def build_filings_toolset(
         "capital expenditures, purchases of property and equipment".
         For what was known at a past date, pass `filed_to`: the period filters the report period, so a
         December report filed in February passes `period_to` in January. The result repeats `filed_to`;
-        `[not_found]` = filings were fetched, but none was filed by that day.
+        `[not_found]` = filings were fetched, but none was public by that day.
+        `filing_day_only` counts the filings searched whose acceptance time is not recorded (fetched by an
+        earlier version), checked on their filing day alone: above 0, call companies_fetch_filings for them.
         Each hit is a passage: company, cik, form, filed, section (e.g. 'Item 7'), url, doc_id,
         chunk_id, text. Before quoting, read it in context with companies_read_filing(doc_id,
         chunk_id); cite `url` and `filed`. `indexed` = documents fully indexed out of those searched
         ("n/m"); a document still indexing is searched as far as it goes and listed in `not_ready`
         (`not_ready_total` counts them all). `companies_without_results` names each requested company
         no hit is from, with the `reason`: `not_fetched` or `no_matching_filing` (nothing fetched for it
-        in these forms and period: call companies_fetch_filings; or, with `filed_to`, nothing filed by that
+        in these forms and period: call companies_fetch_filings; or, with `filed_to`, nothing public by that
         day: fetch an earlier period), `not_indexed` (none of its filings is
         fully indexed yet, so nothing can be said of it: search again in a minute, or fetch again the ones
         partial or failed in `not_ready`), `no_passage` (searched, none of the hits is from its filings: search it alone or rephrase
@@ -527,7 +529,7 @@ def build_filings_toolset(
         if not found.hits and ready == 0:
             raise tool_error(INDEX_NOT_READY, _not_ready_message(matched))
         urls = {s.doc_id: s.url for s in matched}  # a passage of an earlier build holds the folder
-        filed = {s.doc_id: s.filed.isoformat() for s in matched if s.filed}  # the day `filed_to` compared
+        filed = {s.doc_id: s.filed.isoformat() for s in matched if s.filed}  # as recorded now
         hits = [
             {
                 "company": names.get(h.source_code),
@@ -548,6 +550,7 @@ def build_filings_toolset(
         out = {
             "query": text,
             "filed_to": filed_to.isoformat() if filed_to else None,
+            "filing_day_only": sum(s.accepted is None for s in matched) if filed_to else None,
             "indexed": f"{ready}/{len(matched)}",
             "companies_without_results": [
                 {

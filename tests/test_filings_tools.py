@@ -582,6 +582,21 @@ async def test_search_filed_to_is_passed_on_and_repeated():
     assert res["filed_to"] is None and res["indexed"] == "3/3"
 
 
+async def test_search_counts_the_filings_checked_on_their_filing_day_only():
+    """Fetched by an earlier version, a filing has no acceptance time: `filed_to` could let it through early."""
+    timed = dataclasses.replace(
+        status(MSFT_K24, "ready", 5, 5), accepted=dt.datetime(2024, 7, 30, 20, 0, tzinfo=dt.UTC)
+    )
+    later = status(APPLE_K24, "ready", 3, 3)  # left out: not part of the answer, not counted
+    indexer = FakeIndexer([timed, status(MSFT_K23, "ready", 5, 5), later], hits=[hit(MSFT_K23, 1)])
+    args = {"query": "capex", "filed_to": "2024-07-30"}
+    res = await _call(indexer, "companies_search_filings", args)
+    assert res["indexed"] == "2/2" and res["filing_day_only"] == 1
+    assert (await _call(FakeIndexer([timed]), "companies_search_filings", args))["filing_day_only"] == 0
+    res = await _call(indexer, "companies_search_filings", {"query": "capex"})
+    assert res["filing_day_only"] is None  # no date to check
+
+
 async def test_statuses_do_not_show_the_acceptance_time():
     """Only `companies_filings` gives acceptance times (with their fallback flag)."""
     waiting = dataclasses.replace(status(MSFT_K23), accepted=dt.datetime(2023, 7, 27, 20, 0, tzinfo=dt.UTC))
@@ -590,7 +605,7 @@ async def test_statuses_do_not_show_the_acceptance_time():
     assert res["not_ready"] and "accepted" not in res["not_ready"][0]
 
 
-async def test_a_hits_filed_is_the_day_the_filter_used():
+async def test_a_hits_filed_is_the_documents_recorded_filing_day():
     """The passage keeps the day of its indexing; a later fetch can correct the document's record."""
     corrected = status(dataclasses.replace(MSFT_K24, filed=dt.date(2024, 7, 31)), "ready", 5, 5)
     indexer = FakeIndexer([corrected], hits=[hit(MSFT_K24, 4)])

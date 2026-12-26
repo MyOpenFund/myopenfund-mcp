@@ -196,7 +196,8 @@ class DocStatus:
     def public_day(self) -> dt.date | None:
         """The New York day by whose end the filing was public: the later of the filing day and the
         acceptance day (EDGAR dates some filings before it accepted them, by up to weeks); the filing
-        day alone without an acceptance time; None without a filing day."""
+        day alone without an acceptance time; None without a filing day. A filing accepted after 17:30
+        is dated the next business day and counts from it: EDGAR generally disseminates it then."""
         if self.filed is None or self.accepted is None:
             return self.filed
         return max(self.filed, self.accepted.astimezone(NEW_YORK).date())
@@ -837,7 +838,7 @@ class FilingsIndexer:
                             self._update(doc_id, url=url)
                             current = self._get(doc_id)
                             assert current is not None
-                        if filing.accepted and current.accepted != filing.accepted:  # not recorded by an earlier build
+                        if filing.accepted and current.accepted != filing.accepted:  # as SEC lists it now
                             self._update(doc_id, accepted=accepted)
                             current = dataclasses.replace(current, accepted=filing.accepted)
                         result.append(current)
