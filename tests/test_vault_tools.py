@@ -917,6 +917,19 @@ def test_two_official_documents_stay_apart():
     (f"ftp://www.cnmv.es/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),
     (f"https://www.bankofengland.co.uk/x.pdf?e={CNMV_ID}", "BThe6mgBjw3Gx"),  # a parameter of another host
     (f"https://ec.europa.eu/x?hash={BOE_HASH}", BOE_HASH),
+    # review fixes: URLs glued together, a path outside the listed prefix, an empty port, dots, fragments
+    ("tried https://www.cnmv.es/a,https://evil.example/cb?e=A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0",
+     "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"),
+    ("https://www.cnmv.es/a|https://evil.example/cb?e=A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0 failed",
+     "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"),
+    ("https://ec.europa.eu/app/callback?code=4/0AX4XfWhSecretOAuthCode&state=x", "SecretOAuthCode"),
+    ("https://ec.europa.eu/eurostat/../app/callback?code=4/0AX4XfWhSecretOAuthCode", "SecretOAuthCode"),
+    ("https://ec.europa.eu/eurostat/%2e%2e/app/callback?code=4/0AX4XfWhSecretOAuthCode", "SecretOAuthCode"),
+    (f"https://www.cnmv.es/portal/x?e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://www.cnmv.es:/webservices/verdocumento/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://www.cnmv.es../webservices/verdocumento/ver?e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://www.cnmv.es/webservices/verdocumento/ver#x&e={CNMV_ID}", "BThe6mgBjw3Gx"),
+    (f"https://www.cnmv.es/webservices/verdocumento/ver;e={CNMV_ID}", "BThe6mgBjw3Gx"),
 ])
 def test_official_hosts_keep_only_their_listed_identifiers(text, secret):
     from myopenfund_mcp.redact import redact
@@ -927,12 +940,13 @@ def test_official_hosts_keep_only_their_listed_identifiers(text, secret):
 def test_the_official_list_is_explicit_and_replaceable():
     from myopenfund_mcp.redact import DEFAULT_KEEP_QUERY, redact
 
-    assert ("www.cnmv.es", "e") in DEFAULT_KEEP_QUERY and ("www.bankofengland.co.uk", "hash") in DEFAULT_KEEP_QUERY
+    assert ("www.cnmv.es", "/webservices/verdocumento/", "e") in DEFAULT_KEEP_QUERY
+    assert ("www.bankofengland.co.uk", "/-/media/", "hash") in DEFAULT_KEEP_QUERY
     url = f"https://www.cnmv.es/webservices/verdocumento/ver?e={CNMV_ID}"
     assert "<redacted>" in redact(url, keep_query=frozenset())
     kept = f"https://docs.example.org/d?id={CNMV_ID}"
-    assert redact(kept, keep_query=frozenset({("docs.example.org", "id")})) == kept
-    assert "<redacted>" in redact(url, keep_query=frozenset({("docs.example.org", "id")}))
+    assert redact(kept, keep_query=frozenset({("docs.example.org", "/", "id")})) == kept
+    assert "<redacted>" in redact(url, keep_query=frozenset({("docs.example.org", "/", "id")}))
 
 
 class OfficialUrlReader(FakeVaultReader):
