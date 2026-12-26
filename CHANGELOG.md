@@ -19,6 +19,10 @@ to its version and date. The upgrade notes of each release, with the commands to
   `companies_search_filings`. Always present, empty when every company answered (#55).
 - `server_info.libraries`: the installed versions of vault-query, company-corpus, open-data-store, market-data,
   rag-engine and fastmcp (`null` when not installed), to reproduce an answer on the same versions (#59).
+- `companies_search_filings`: `filed_to` keeps only the filings filed on or before a day (included), so a report
+  published later no longer answers a question about a past date (`period_to` filters the report period). A filing
+  without a filing day is left out; when every fetched filing was filed later the answer is `[not_found]`, saying
+  so. The result repeats `filed_to`.
 
 ### Changed
 
@@ -52,7 +56,8 @@ to its version and date. The upgrade notes of each release, with the commands to
 ### Compatibility
 
 - New keys: `instrument_id` in `market_prices` inputs, `companies_without_rows` / `companies_without_results`
-  (always present) and `server_info.libraries`. A client that compares a whole result or an `inputs` entry must
+  (always present), `filed_to` in `companies_search_filings` results (`null` when not given) and
+  `server_info.libraries`. A client that compares a whole result or an `inputs` entry must
   allow them.
 - The `url` of filing hits and reads now names the primary document, while `companies_filings`' `url` and
   `filing_url` stay the EDGAR folder: a client joining them on that value must compare folders.

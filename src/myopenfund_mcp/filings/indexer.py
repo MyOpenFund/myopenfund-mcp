@@ -232,11 +232,13 @@ class StatusResult(list):
 
 class SearchResult(tuple):
     """`(hits, not_ready)` as `search` returns it, plus `unknown`: the requested doc_ids that were
-    never enqueued, in the order given; and `matched`: the statuses of every requested document that
-    passes the `forms` and period filters (ready or not), the scope the search covered."""
+    never enqueued, in the order given; `matched`: the statuses of every requested document that
+    passes the filters (ready or not), the scope the search covered; and `left_out`: those that pass
+    the `forms` and period filters but not `filed_to` (filed later, or without a filing day)."""
 
     unknown: list[str]
     matched: list[DocStatus]
+    left_out: list[DocStatus]
 
     def __new__(
         cls,
@@ -244,10 +246,12 @@ class SearchResult(tuple):
         not_ready: list[DocStatus],
         unknown: Sequence[str] = (),
         matched: Sequence[DocStatus] = (),
+        left_out: Sequence[DocStatus] = (),
     ) -> Self:
         result = super().__new__(cls, (hits, not_ready))
         result.unknown = list(unknown)
         result.matched = list(matched)
+        result.left_out = list(left_out)
         return result
 
     @property
@@ -897,6 +901,7 @@ class FilingsIndexer:
         forms: Collection[str] | None = None,
         period_from: dt.date | None = None,
         period_to: dt.date | None = None,
+        filed_to: dt.date | None = None,
         limit: int = 10,
     ) -> SearchResult:
         """Hybrid search (dense + BM25, RRF; eigenmind selection when MOF_SEARCH_EIGENMIND) over the
@@ -905,7 +910,9 @@ class FilingsIndexer:
 
         Documents: `doc_ids` (every known document when None), restricted to `forms` (a form
         includes its `/A` amendments) and to a report period overlapping `period_from`..`period_to`
-        (the report date, or the filing date when the filing has none), as `companies_filings`.
+        (the report date, or the filing date when the filing has none), as `companies_filings`; with
+        `filed_to`, to the filings filed on or before that day (one without a filing day is left out:
+        it cannot be shown to have been public), the others being `.left_out`.
         The requested `ready` documents are reconciled with the index (once per process); with
         `doc_ids` None nothing is (a count per known document would scan the index): the tools always
         pass the documents they mean."""
@@ -917,7 +924,7 @@ class FilingsIndexer:
         ):
             self._reconcile(row[0] for row in all_rows if row[6] == "ready")
             all_rows = self._rows(doc_ids)
-        rows = []
+        rows, left_out = [], []
         for row in all_rows:
             period = row[10] or row[4]
             day = dt.date.fromisoformat(period) if period else None
@@ -927,12 +934,14 @@ class FilingsIndexer:
                 continue
             if period_from and day < period_from or period_to and day > period_to:
                 continue
-            rows.append(_status(row))
+            status = _status(row)
+            public = filed_to is None or (status.filed is not None and status.filed <= filed_to)
+            (rows if public else left_out).append(status)
         unknown = self._unknown(doc_ids, all_rows)
         not_ready = [status for status in rows if status.state != "ready"]
         searchable = [status.doc_id for status in rows if status.chunks_done > 0]
         if not searchable:
-            return SearchResult([], not_ready, unknown, rows)
+            return SearchResult([], not_ready, unknown, rows, left_out)
         embedder, _ = self._model()
         with self._lock:
             index = self._index
@@ -953,7 +962,7 @@ class FilingsIndexer:
             if self._closed:  # the index was closed under the search
                 raise IndexClosed("the filings index is closed") from None
             raise
-        return SearchResult(hits, not_ready, unknown, rows)
+        return SearchResult(hits, not_ready, unknown, rows, left_out)
 
     def read(
         self,
