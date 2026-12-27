@@ -32,7 +32,8 @@ to its version and date. The upgrade notes of each release, with the commands to
   (kinds `restated_concept` and `restated_metric`, the filer's own, never converted), and `currency_dropped`
   names the concepts a period has only in another currency, so without a row.
 - `companies_fundamentals`: IFRS companies gain a `capex` where they file only a broader purchase line (company-corpus
-  0.7.0); the row, and each metric resting on it, carries `broad_definition: true` (the key is absent otherwise).
+  0.7.0); the row, and each metric resting on it, carries `broad_definition: true` (the key is absent otherwise)
+  and a `display` ending with "(broad definition)".
 
 ### Changed
 

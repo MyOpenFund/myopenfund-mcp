@@ -114,6 +114,13 @@ def _broad(r: dict) -> dict:
     return {"broad_definition": True} if r.get("broad_definition") else {}
 
 
+def _display(r: dict) -> str | None:
+    """The row's ``display``, saying "(broad definition)" (company-corpus's words) when it is one: the text is
+    copied as is into tables, away from the row's other keys."""
+    text = display_value(r["value"], r["unit"])
+    return f"{text} (broad definition)" if text and r.get("broad_definition") else text
+
+
 def _with_note(row: dict) -> dict:
     """``row`` plus its ``derived_note``, only when ``derived`` is set (the key is absent otherwise)."""
     note = derived_note(row)
@@ -483,7 +490,7 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         (rows with `include_restated`, only the items it restated; never an exchange-rate conversion); `currency_dropped` lists the
         concepts a period has only in another currency, so without a row. `broad_definition` true (key absent
         otherwise) = an IFRS capex taken from a line that also includes intangibles, investment property and other
-        non-current assets, or a metric resting on it: say so, and do not compare it with a plain capex. As filed: Amazon's `annual` rows include trailing twelve-month values from
+        non-current assets, or a metric resting on it (`display` ends with "(broad definition)"): say so, and do not compare it with a plain capex. As filed: Amazon's `annual` rows include trailing twelve-month values from
         its 10-Qs (at quarter ends); total_debt may be at face value."""
         concept_labels, metric_keys, balances = catalogs()
         bad = sorted(set(concepts or []) - set(concept_labels))
@@ -576,7 +583,7 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
                                    "frequency": r["frequency"], "kind": concept_kind, "key": r["concept"],
                                    "label": concept_labels.get(r["concept"], r["concept"]),
                                    "value": r["value"], "unit": r["unit"], "currency": unit_currency(r["unit"]),
-                                   "display": display_value(r["value"], r["unit"]),
+                                   "display": _display(r),
                                    "original_tag": r["original_tag"],
                                    "filing_ref": r["filing_ref"], "filing_url": filing_url(cik, r["filing_ref"]),
                                    "source_doc_id": r["source_doc_id"],
@@ -598,7 +605,7 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
                                    "frequency": m["frequency"], "kind": metric_kind, "key": m["key"],
                                    "label": m["label"], "value": m["value"], "unit": m["unit"],
                                    "currency": in_currency,
-                                   "display": display_value(m["value"], m["unit"]),
+                                   "display": _display(m),
                                    "filing_url": filing_url(cik, _metric_filing(latest[in_currency], m)),
                                    "ttm": m["ttm"], "sector_relevant": m["sector_relevant"],
                                    "derived": m["derived"],
