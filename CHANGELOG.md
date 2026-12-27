@@ -31,7 +31,7 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 - Needs `myopenfund-company-corpus` 0.7, `myopenfund-open-data-store` 0.6 and `myopenfund-market-data` 0.3
   (one set: market-data 0.3 needs open-data-store 0.6). Figures can move with company-corpus 0.7.0
-  (concept dictionary 3.0.0): each period is in the currency of its first publication, `sga_expense` prefers the
+  (concept dictionary 3.1.0): each period is in the currency of its first publication, `sga_expense` prefers the
   SG&A total, `total_debt` counts drawn credit lines and other borrowings, and `total_debt_incl_leases` counts
   finance leases once; its CHANGELOG lists them.
 - `datasets_*`: `entity_observations` gains `sic` and `prices` gains `volume_basis` and `volume_exact`, the
