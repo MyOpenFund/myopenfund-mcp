@@ -99,6 +99,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Self
+from zoneinfo import ZoneInfo
 
 from company_corpus.live.documents import (
     FilingDocument,
@@ -173,6 +174,10 @@ class _Stopped(Exception):
     """The indexer is closing: the worker leaves the document as it is (partial for the next process)."""
 
 
+#: EDGAR's clock: its filing days are New York days
+NEW_YORK = ZoneInfo("America/New_York")
+
+
 @dataclass
 class DocStatus:
     doc_id: str
@@ -185,9 +190,21 @@ class DocStatus:
     chunks_done: int
     chunks_total: int | None
     error: str | None
+    accepted: dt.datetime | None = None  # EDGAR's acceptance time; None = not given, or not recorded yet
+
+    @property
+    def public_day(self) -> dt.date | None:
+        """The New York day by whose end the filing was public: the later of the filing day and the
+        acceptance day (EDGAR dates some filings before it accepted them, by up to weeks); the filing
+        day alone without an acceptance time; None without a filing day. A filing accepted after 17:30
+        is dated the next business day and counts from it: EDGAR generally disseminates it then."""
+        if self.filed is None or self.accepted is None:
+            return self.filed
+        return max(self.filed, self.accepted.astimezone(NEW_YORK).date())
 
     def to_dict(self) -> dict[str, Any]:
         out = dataclasses.asdict(self)
+        del out["accepted"]  # `companies_filings` gives it, with its fallback flag
         out["filed"] = self.filed.isoformat() if self.filed else None
         return out
 
@@ -234,7 +251,7 @@ class SearchResult(tuple):
     """`(hits, not_ready)` as `search` returns it, plus `unknown`: the requested doc_ids that were
     never enqueued, in the order given; `matched`: the statuses of every requested document that
     passes the filters (ready or not), the scope the search covered; and `left_out`: those that pass
-    the `forms` and period filters but not `filed_to` (filed later, or without a filing day)."""
+    the `forms` and period filters but not `filed_to` (public later, or without a filing day)."""
 
     unknown: list[str]
     matched: list[DocStatus]
@@ -468,7 +485,7 @@ _SCHEMA = (
         " collection TEXT NOT NULL, doc_id TEXT NOT NULL, cik TEXT NOT NULL, form TEXT NOT NULL,"
         " accession TEXT NOT NULL, filed TEXT, report_date TEXT, url TEXT NOT NULL, title TEXT NOT NULL,"
         " state TEXT NOT NULL, chunks_done INTEGER NOT NULL DEFAULT 0, chunks_total INTEGER, error TEXT,"
-        " updated_at TEXT NOT NULL, fingerprint TEXT, PRIMARY KEY (collection, doc_id))"
+        " updated_at TEXT NOT NULL, fingerprint TEXT, accepted TEXT, PRIMARY KEY (collection, doc_id))"
     ),
     (
         "CREATE TABLE IF NOT EXISTS companies ("
@@ -480,7 +497,9 @@ _SCHEMA = (
         " text TEXT NOT NULL, context TEXT, PRIMARY KEY (collection, doc_id, chunk_number))"
     ),
 )
-_COLUMNS = "doc_id, cik, form, accession, filed, url, state, chunks_done, chunks_total, error, report_date"
+_COLUMNS = (
+    "doc_id, cik, form, accession, filed, url, state, chunks_done, chunks_total, error, report_date, accepted"
+)
 
 
 def _status(row: Sequence[Any]) -> DocStatus:
@@ -496,6 +515,7 @@ def _status(row: Sequence[Any]) -> DocStatus:
         chunks_done=int(row[7]),
         chunks_total=row[8],
         error=row[9],
+        accepted=dt.datetime.fromisoformat(row[11]) if row[11] else None,
     )
 
 
@@ -611,8 +631,9 @@ class FilingsIndexer:
                 for statement in _SCHEMA:
                     db.execute(statement)
                 columns = {row[1] for row in db.execute("PRAGMA table_info(documents)")}
-                if "fingerprint" not in columns:  # a status file of an earlier build
-                    db.execute("ALTER TABLE documents ADD COLUMN fingerprint TEXT")
+                for column in ("fingerprint", "accepted"):
+                    if column not in columns:  # a status file of an earlier build
+                        db.execute(f"ALTER TABLE documents ADD COLUMN {column} TEXT")
                 # We hold the index lock: no other process is indexing. What was in flight is partial.
                 # (A ready document whose chunks are not all in the index is found lazily: _reconcile.)
                 db.execute(
@@ -806,6 +827,7 @@ class FilingsIndexer:
             for filing in refs:
                 doc_id = filing_doc_id(filing)
                 filed = filing.filed.isoformat() if filing.filed else None
+                accepted = filing.accepted.isoformat() if filing.accepted else None
                 company = names.get(filing.cik) or f"CIK {filing.cik}"
                 title = filing_title(company, filing.form, filing.report_date, filing.filed)
                 with self._lock:
@@ -816,15 +838,18 @@ class FilingsIndexer:
                             self._update(doc_id, url=url)
                             current = self._get(doc_id)
                             assert current is not None
+                        if filing.accepted and current.accepted != filing.accepted:  # as SEC lists it now
+                            self._update(doc_id, accepted=accepted)
+                            current = dataclasses.replace(current, accepted=filing.accepted)
                         result.append(current)
                         continue
                     self._conn().execute(
                         "INSERT INTO documents (collection, doc_id, cik, form, accession, filed, report_date, url,"
-                        " title, state, chunks_done, chunks_total, error, updated_at)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, NULL, NULL, ?)"
+                        " title, state, chunks_done, chunks_total, error, updated_at, accepted)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, NULL, NULL, ?, ?)"
                         " ON CONFLICT (collection, doc_id) DO UPDATE SET cik = excluded.cik, form = excluded.form,"
                         " accession = excluded.accession, filed = excluded.filed,"
-                        " report_date = excluded.report_date,"
+                        " report_date = excluded.report_date, accepted = coalesce(excluded.accepted, documents.accepted),"
                         # the document's URL resolved by an earlier run stays over the folder
                         " url = CASE WHEN substr(documents.url, 1, length(excluded.url) + 1) = excluded.url || '/'"
                         " THEN documents.url ELSE excluded.url END,"
@@ -841,6 +866,7 @@ class FilingsIndexer:
                             url,
                             title,
                             _now(),
+                            accepted,
                         ),
                     )
                     seq = self._seq.setdefault(filing.cik, len(self._seq))
@@ -911,8 +937,8 @@ class FilingsIndexer:
         Documents: `doc_ids` (every known document when None), restricted to `forms` (a form
         includes its `/A` amendments) and to a report period overlapping `period_from`..`period_to`
         (the report date, or the filing date when the filing has none), as `companies_filings`; with
-        `filed_to`, to the filings filed on or before that day (one without a filing day is left out:
-        it cannot be shown to have been public), the others being `.left_out`.
+        `filed_to`, to the filings public by the end of that day (`DocStatus.public_day`; one without a
+        filing day is left out: it cannot be shown to have been public), the others being `.left_out`.
         The requested `ready` documents are reconciled with the index (once per process); with
         `doc_ids` None nothing is (a count per known document would scan the index): the tools always
         pass the documents they mean."""
@@ -935,7 +961,8 @@ class FilingsIndexer:
             if period_from and day < period_from or period_to and day > period_to:
                 continue
             status = _status(row)
-            public = filed_to is None or (status.filed is not None and status.filed <= filed_to)
+            public_day = status.public_day if filed_to else None
+            public = filed_to is None or (public_day is not None and public_day <= filed_to)
             (rows if public else left_out).append(status)
         unknown = self._unknown(doc_ids, all_rows)
         not_ready = [status for status in rows if status.state != "ready"]
