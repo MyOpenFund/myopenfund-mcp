@@ -570,7 +570,7 @@ async def test_the_descriptions_say_the_rules_in_plain_words(settings):
     for tool in tools.values():
         assert not [w for w in tool.description.split() if w.isupper() and len(w) > 3], tool.name  # no emphasis
     prepare = tools["backtest_prepare"].description
-    for needle in ("recap` word for word", "brief.decided", '"default"', "Reason:", "idea_id", "API key"):
+    for needle in ("every line of it", "brief.decided", '"default"', "Reason:", "idea_id", "API key"):
         assert needle in prepare, needle
     assert "said yes" in tools["backtest_run"].description
     assert "backtest_run" in server.instructions
@@ -675,7 +675,7 @@ async def test_warnings_are_said_before_the_recap(settings, tmp_path):
         prepare = {t.name: t for t in await c.list_tools()}["backtest_prepare"].description
         quiet = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"], idea_id="a")
         other = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
-    assert "warnings" in prepare and prepare.index("`warnings`") < prepare.index("`recap` word for word")
+    assert "warnings" in prepare and prepare.index("`warnings`") < prepare.index("Copy `recap`")
     assert "warnings" not in quiet["do_next"]
     assert other["do_next"].index("`warnings`") < other["do_next"].index("`recap`")
 

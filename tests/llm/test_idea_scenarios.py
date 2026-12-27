@@ -168,6 +168,12 @@ def test_an_altered_recap_is_seen(text):
     assert recaps_changed([user("Backtest it."), prepared(), says(text)])
 
 
+def test_quotation_marks_may_change_shape_and_nothing_else():
+    quoted = RECAP.replace("| default |", "| “people are slow” |")
+    assert shows(quoted.replace("“", '"').replace("”", '"'), quoted)
+    assert not shows(quoted.replace("“people are slow”", "people are slow"), quoted)
+
+
 def test_only_the_plan_a_turn_ends_on_needs_its_recap():
     assert recaps_changed([user("x"), prepared(), prepared("p2", OTHER), says(OTHER)]) == []
     assert recaps_changed([user("x"), prepared(), prepared("p2", OTHER), says(RECAP)])
@@ -277,6 +283,10 @@ for n, line in enumerate(sys.stdin):
     said = json.loads(line)["message"]["content"]
     out(init)
     if MODE == "dies" and n: sys.exit(7)
+    if not n and "Read" in init["tools"]:
+        out({"type": "assistant", "message": {"id": "g", "content": [
+            {"type": "tool_use", "id": "g", "name": "Read", "input": {"file_path": "from_idea_to_test.md"}}]}})
+        out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "g", "content": "guide"}]}})
     if MODE == "hangs": import time; time.sleep(60)
     for i, (tool, args, result) in enumerate(PLAY[n]["calls"]):
         out({"type": "assistant", "message": {"id": f"{n}-{i}", "content": [
@@ -309,9 +319,9 @@ def test_a_conversation_runs_in_one_process_and_is_judged_whole(cli, tmp_path):
     result = claude_runner.run_claude(IDEA_SCENARIOS["idea_simple"], model="haiku", arm="with", run=0, workdir=work,
                                       claude=cli(skills=packaged_skills()))
     assert result.error is None and result.verdict.passed, (result.error, result.verdict.why)
-    assert [c[0] for c in result.calls] == [USER, "backtest_prepare", ASSISTANT, USER, "backtest_run", "backtest_status",
+    assert [c[0] for c in result.calls] == [USER, "Read", "backtest_prepare", ASSISTANT, USER, "backtest_run", "backtest_status",
                                             ASSISTANT]
-    assert result.calls[3][1]["text"] == YES and result.answer == TEXT and result.cost_usd == 0.02
+    assert result.calls[4][1]["text"] == YES and result.answer == TEXT and result.cost_usd == 0.02
     copied = work / ".claude" / "skills" / "test-an-idea"
     assert {p.name for p in copied.iterdir()} == {"SKILL.md", "from_idea_to_test.md", "for_llm_clients.md"}
     again = bench.from_record(json.loads(bench.to_json(result)))  # a saved run is judged the same

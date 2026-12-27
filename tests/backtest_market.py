@@ -1,5 +1,7 @@
 """Made-up prices for the backtest tools: a market-data that answers from memory, and a store that opens. Used by the
 tests of the tools and by the scenarios of the skill bench. Needs quant-lab."""
+import math
+import random
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -8,6 +10,15 @@ from quant_lab.pit.calendar import TradingCalendar
 
 CAL = TradingCalendar("XNYS")
 TODAY = datetime.now(UTC).date()
+
+
+def lively(n, seed=7):
+    """A price a real rule trades on: it wanders, with a calm trend and a sharp move now and then. Always the same."""
+    draw, out = random.Random(seed), [100.0]
+    for i in range(1, n):
+        jump = draw.choice((-0.05, 0.05)) if draw.random() < 0.03 else 0.0
+        out.append(out[-1] * (1 + 0.0004 + 0.004 * math.sin(i / 25) + draw.gauss(0, 0.009) + jump))
+    return out
 
 
 def closes(n, step=0.01):
@@ -43,6 +54,7 @@ class Market:
         self.live, self.held = set(), set()
         self.key, self.calls, self.gate = True, [], None
         self.limit, self.step = None, 0.01
+        self.days, self.shape = 300, None  # days of history; `shape(n, seed)` replaces the zigzag
         self.ApiError, self.MissingKeyError, self.absent = ApiError, MissingKeyError, (Absent,)
 
     def price_history(self, instruments, start, end, *, profile="none", store=None, api_key=None, adapter=None):
@@ -59,10 +71,12 @@ class Market:
             assert self.gate(), "the test opened no gate"
         if name not in (self.live if live else self.held):
             raise Absent(f"1 unknown instrument(s): ['{name}']")
-        days = CAL.sessions_in_range(max(start, TODAY - timedelta(days=300)), end - timedelta(days=1))
+        days = CAL.sessions_in_range(max(start, TODAY - timedelta(days=self.days)), end - timedelta(days=1))
+        path = (closes(len(days), self.step + len(name) / 1000) if self.shape is None
+                else self.shape(len(days), sum(map(ord, name))))
         rows = [{"instrument_id": f"id:{name}", "input": name, "session_date": d, "close": c, "currency": "USD",
                  "source_code": "feed", "known_at": CAL.close_utc(d)}
-                for d, c in zip(days, closes(len(days), self.step + len(name) / 1000), strict=True)]
+                for d, c in zip(days, path, strict=True)]
         return SimpleNamespace(
             prices=pa.Table.from_pylist(rows, schema=pa.schema([*_ID, ("session_date", pa.date32()),
                                                                 ("close", pa.float64()), *_MONEY])),

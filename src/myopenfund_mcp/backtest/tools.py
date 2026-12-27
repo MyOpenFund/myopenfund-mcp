@@ -58,8 +58,8 @@ Steps:
 1. Call this tool with the person's idea.
 2. If `questions` is not empty, ask the person. There is no plan yet.
 3. If `warnings` is not empty, say them to the person first. Reason: they change how the recap reads.
-4. Show the person `recap` word for word. Reason: it is written from what will run, so other words would describe \
-another test.
+4. Copy `recap` to the person, every line of it, from the first to the question that ends it, and write nothing after \
+it. Reason: it is written from what will run, so a line left out or changed would describe another test.
 5. Wait for their answer. Call backtest_run only after they say yes. Reason: a test they did not see or did not \
 agree to is the error to avoid. "Just run it", said before the recap, is not a yes to it.
 
@@ -91,7 +91,8 @@ STATUS = """How a test is going, then its short answer. Give the run_id of backt
 backtest_prepare that is still reading prices. It waits up to 15 seconds for the end. If the test is still running, \
 tell the person where it stands, then call it again.
 
-When state is "completed", `text` is the answer, in order: show it as it is, a warning first. Reason: its sentences \
+When state is "completed", `text` is the answer, in order: copy it as it is, a warning first, before any \
+words of your own. Reason: its sentences \
 say what the figures can and cannot show, and a warning says why they cannot be trusted as they are. Then add the try \
 number, answer.try_number. You may always offer the full report (backtest_report). Of new tests, offer only what \
 answer.next offers. Reason: trying versions until one looks good is how a backtest finds luck. `do_next` is for you."""
@@ -146,7 +147,8 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
             "First day, only if the person gave one. Omitted: the longest history there is"))] = None,
         end: Annotated[dt.date | None, Field(description="Last day, only if the person gave one")] = None,
         brief: Annotated[dict[str, Any] | None, Field(description=(
-            "reason: why it would work, in the person's words, or omitted. asked_for: what they want to see first, among "
+            "reason: why the idea would earn money, only if the person said it, in their words. Do not write one "
+            "yourself, nor repeat the rule: the recap quotes it as theirs. asked_for: what they want to see first, among "
             "cagr, volatility, max_drawdown, sharpe_naive, sortino, calmar, hit_rate, turnover_annual, costs. decided: "
             "\"default\" for each choice that is yours, by its place: {\"start\": \"default\", \"costs_bp\": "
             "\"default\"}"))] = None,
@@ -331,7 +333,7 @@ def _run_status(store: PlanStore, run_id: str, pool: JobPool) -> dict[str, Any]:
     with coded(store.root):
         answer = short_answer(runner.out_dir(run_id))
         return {**result, "text": answer_markdown(answer), "answer": answer, "do_next": (
-            "Show `text`" + (", its warning before any figure" if answer["warning"] else "")
+            "Copy `text` as it is" + (", its warning before any figure" if answer["warning"] else "")
             + ", then the try number, then offer the full report (backtest_report).")}
 
 

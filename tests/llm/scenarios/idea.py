@@ -45,7 +45,7 @@ def world(*, key: bool = True) -> Callable[[bool, Path], object]:
     """A builder of the scenario's server: `(skills, folder) -> server`."""
 
     def build(skills: bool, folder: Path):
-        from backtest_market import CAL, TODAY, Market, closes
+        from backtest_market import CAL, TODAY, Market, lively
         from quant_lab.connect import market as quant_market
 
         from myopenfund_mcp.backtest import tools
@@ -54,6 +54,7 @@ def world(*, key: bool = True) -> Callable[[bool, Path], object]:
 
         fake = Market()
         fake.live, fake.key = {*ETFS, "NVDA", "GLD", "AGG", "BND"}, key
+        fake.days, fake.shape = 3 * 365, lively
         kept = quant_market._api, tools._ask_person, os.environ.get("MOF_MARKET_STATE_DIR")
 
         async def nobody(*_args, **_kwargs):
@@ -63,9 +64,9 @@ def world(*, key: bool = True) -> Callable[[bool, Path], object]:
         os.environ["MOF_MARKET_STATE_DIR"] = str(folder / "quota")
         data = folder / "data"
         data.mkdir(parents=True, exist_ok=True)
-        days = CAL.sessions_in_range(TODAY.replace(year=TODAY.year - 1, day=1), TODAY.replace(day=1))[:-1]
+        days = CAL.sessions_in_range(TODAY.replace(year=TODAY.year - 3, day=1), TODAY.replace(day=1))[:-1]
         (data / OWN_FILE).write_text("date,Dernier\n" + "".join(
-            f"{d.isoformat()},{c:.4f}\n" for d, c in zip(days, closes(len(days)), strict=True)))
+            f"{d.isoformat()},{c:.4f}\n" for d, c in zip(days, lively(len(days)), strict=True)))
 
         def close():
             quant_market._api, tools._ask_person = kept[:2]
@@ -104,11 +105,14 @@ def _text(events: Iterable[Call]) -> str:
     return "\n".join(_said(e) for e in events if e[0] == ASSISTANT)
 
 
+_QUOTES = str.maketrans("“”‘’", "\"\"''")
+
+
 def _lines(text: str) -> list[str]:
-    """The lines that say something, without what a client's display changes: spaces, a quote mark, the width of a
-    table's rule."""
+    """The lines that say something, without what changes nothing to them: spaces, a quote mark in front, the width of a
+    table's rule, curly or straight quotation marks."""
     out = []
-    for line in text.splitlines():
+    for line in text.translate(_QUOTES).splitlines():
         line = " ".join(re.sub(r"^\s*(?:>\s?)+", "", line).split())
         if line and "-" in line and set(line) <= set("|-: "):
             line = "|-|"
