@@ -203,6 +203,7 @@ async def test_from_a_file_to_a_report(settings, tmp_path, caplog, monkeypatch):
         answer = status["answer"]
         assert [m["metric"] for m in answer["asked"]] == ["cagr", "volatility"]
         assert answer["gain"] and answer["conclusion"] and answer["try_number"] == 1
+        assert answer["warning"] is None and answer["gain"] in status["text"]
         report = await call(c, "report", run_id=run_id)
         assert report["opened"] is True and opened == [Path(report["path"])]
         assert "<html" in opened[0].read_text().lower()
@@ -229,6 +230,21 @@ async def test_the_answer_is_there_after_the_server_restarts(settings, tmp_path)
     async with Client(build_server(settings)) as c:
         assert (await call(c, "status", run_id=run_id))["answer"]["asked"]
         assert (await call(c, "report", run_id=run_id))["opened"] is False
+
+
+async def test_a_warning_is_said_before_any_figure(settings, tmp_path, monkeypatch):
+    from quant_lab import brief
+
+    real = brief.short_answer
+    monkeypatch.setattr(brief, "short_answer", lambda run_dir: {**real(run_dir), "warning": "The money ran out."})
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
+        run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+        status = await finished(c, run_id)
+        tools = {t.name: t for t in await c.list_tools()}
+    assert status["answer"]["warning"] == "The money ran out." and "before any figure" in status["next"]
+    assert status["text"].index("The money ran out.") < status["text"].index(status["answer"]["gain"])
+    assert "before any figure" in tools["backtest_status"].description
 
 
 async def test_closing_the_server_stops_its_tests(settings, tmp_path):
@@ -394,12 +410,15 @@ async def test_the_choices_of_the_client_are_not_lent_to_the_person(settings, tm
         plan = await call(c, "prepare", signal=signal, file=price_file(tmp_path), instruments=["FUND"],
                           start=DAYS[20].isoformat(), costs_bp=7,
                           brief={"decided": {"signal.model.params.define": "default", "start": "default",
-                                             "costs_bp": "default", "typing_error": "default"}})
+                                             "costs_bp": "default"}})
+        text = await refused(c, "prepare", signal=signal, file=price_file(tmp_path), instruments=["FUND"],
+                             brief={"decided": {"typing_error": "default"}})
+        assert text.startswith("[draft_incomplete]") and "typing_error" in text
     decided = stored_brief(settings, plan)["decided"]
-    assert decided["signal.model.params.define.middle"] == "default"
+    assert decided["signal.model.params.define.middle"] == "default"  # a mark on a block covers what it holds
     assert decided["period.start"] == decided["instruments.asset.cost_bp"] == "default"
     assert decided["signal.model.params.long_when"] == decided["universe.static.entities"] == "person"
-    assert len(plan["warnings"]) == 1 and "typing_error" in plan["warnings"][0]
+    assert plan["warnings"] == [] and any(row.endswith("(you)") for row in plan["details"])
 
 
 async def test_a_version_keeps_the_period_and_the_prices(settings, market):

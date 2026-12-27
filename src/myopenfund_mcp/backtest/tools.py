@@ -57,7 +57,7 @@ agree to is the error to avoid. "Just run it", said before the recap, is not a y
 
 Rules:
 - For every choice you made yourself, write "default" in brief.decided. Example: the person said "Bollinger bands" \
-and you chose 20 days: {"signal.model.params.define.middle": "default"}. Reason: the recap says who chose what, \
+and you chose 20 days: {"signal.model.params.define": "default"}. Reason: the recap says who chose what, \
 and without this mark it tells the person that they chose it.
 - For a new version of an idea, pass the idea_id you got and send all the choices again. Reason: the versions are \
 counted together, and a new name would hide the earlier tries. The version keeps the period and the prices.
@@ -82,7 +82,8 @@ runs is the plan that was shown. This server may also ask the person itself."""
 STATUS = """How a test is going, then its short answer. Give the run_id of backtest_run, or the plan_id of a \
 backtest_prepare that is still reading prices.
 
-When state is "completed", tell the person, in this order: the figures of answer.asked, answer.worst_fall, \
+When state is "completed", show the person `text`. If `answer.warning` is there, say it before any figure. Reason: \
+it says why the figures cannot be trusted as they are. Then, in this order: the figures of answer.asked, answer.worst_fall, \
 answer.gain and answer.conclusion word for word, and the try number. Reason: these sentences say what the figures \
 can and cannot show. If answer.never_traded is true, say answer.sentence instead. Offer only what answer.next \
 offers. Reason: trying versions until one looks good is how a backtest finds luck."""
@@ -299,7 +300,7 @@ def _plan_status(store: PlanStore, plan_id: str, preparer: Preparer, pool: JobPo
 
 
 def _run_status(store: PlanStore, run_id: str, pool: JobPool) -> dict[str, Any]:
-    from quant_lab.brief import short_answer
+    from quant_lab.brief import answer_markdown, short_answer
 
     runner = JobRunner(store, pool)
     result = runner.status(run_id)
@@ -308,8 +309,10 @@ def _run_status(store: PlanStore, run_id: str, pool: JobPool) -> dict[str, Any]:
     if result["state"] == "failed":
         return {**result, "next": "Tell the person the error. The test gave no result."}
     with coded(store.root):
-        return {**result, "answer": short_answer(runner.out_dir(run_id)),
-                "next": "Give the answer, then offer to open the full report (backtest_report)."}
+        answer = short_answer(runner.out_dir(run_id))
+        return {**result, "text": answer_markdown(answer), "answer": answer, "next": (
+            "Say the warning of the answer first, before any figure. " if answer["warning"] else "") + (
+                "Give the answer, then offer to open the full report (backtest_report).")}
 
 
 def _write_report(store: PlanStore, run_id: str, pool: JobPool) -> Path:

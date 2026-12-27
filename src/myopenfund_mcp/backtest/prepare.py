@@ -83,7 +83,7 @@ DATA_FIELDS = frozenset({"source", "sources", "config", "path", "members"})
 #: what each argument is called in ``brief.decided``
 ARGUMENTS = {"start": "period.start", "end": "period.end", "instruments": "universe.static.entities"}
 
-SHOW = ("Show the person `recap` word for word, as it says exactly what will run. Then wait for their answer. Call "
+SHOW = ("Show the person `recap` word for word, as it says exactly what will run; `details` only if they ask. Then wait for their answer. Call "
         "backtest_run with this plan_id and confirmed=true only after they say yes to this recap. If they change "
         "anything, call backtest_prepare again with the same idea_id.")
 ASK = "Ask the person the `questions`, then call backtest_prepare again with the same idea_id. No plan is ready yet."
@@ -379,8 +379,7 @@ class Preparer:
             if lock is False:
                 raise tool_error(BACKTEST_BUSY, "these prices are being read by another server on the same folder: "
                                                 "call again in a few minutes")
-            read = self._reads[(store.key, name)] = _Read(
-                store, folder, request, origin, refresh)
+            read = self._reads[(store.key, name)] = _Read(store, folder, request, origin, refresh)
         threading.Thread(target=self._run, args=(read, lock), daemon=True, name="backtest-read").start()
         return read
 
@@ -390,6 +389,7 @@ class Preparer:
             try:
                 read.write("reading")
                 self._freeze(read)
+                read.write("done")  # before anyone goes on: the next call must find these prices, not read again
             except _Ask as exc:
                 read.error = exc
             except _Stopping:
@@ -559,7 +559,7 @@ class Preparer:
             if missing or not names:
                 return self._questions(request, _missing_questions(missing, len(names), rows, origin), [
                     {"asked": n, "found": n not in missing, "why": rows[n].note if n in rows else None} for n in names])
-            draft, decided = self._draft(request, frozen, list(dict.fromkeys(rows[n].entity for n in names)))
+            draft = self._draft(request, frozen, list(dict.fromkeys(rows[n].entity for n in names)))
             make_dir(store.root, store.base)
             with tempfile.TemporaryDirectory(dir=store.base, prefix=".draft-") as tmp:
                 for name in ("prices.parquet", "freeze.json"):
@@ -575,10 +575,6 @@ class Preparer:
                               "start": request.start, "start_by": request.period_by[0],
                               "end": request.end, "end_by": request.period_by[1], "origin": asdict(origin)}})
         warnings = []
-        lost = sorted(p for p in decided if p not in sheet.brief.decided)
-        if lost:
-            warnings.append(f"brief.decided names {', '.join(lost[:5])}, which is nothing in this draft: check that "
-                            "the recap says \"default\" beside each choice that is yours")
         if fresh:
             warnings.append("The prices were read again: this counts as a new try, even with the same rule")
         if said.minutes * 60 > self.settings.backtest_timeout_s:
@@ -586,12 +582,12 @@ class Preparer:
                             f"({self.settings.backtest_timeout_s} s): a shorter period would fit")
         told = said.to_dict()
         return {"state": "ready", "plan_id": plan.plan_id, "idea_id": request.idea_id, "recap": said.to_markdown(),
-                "coverage": told["data"], "try_number": said.try_number, "new_try": said.new_try,
-                "minutes": round(said.minutes, 1), "warnings": warnings, "questions": [], "next": SHOW}
+                "details": [f"{r['what']}: {r['choice']} ({r['by']})" for r in told["details"]], "coverage": told["data"], "try_number": said.try_number,
+                "new_try": said.new_try, "minutes": round(said.minutes, 1), "warnings": warnings, "questions": [], "next": SHOW}
 
     @staticmethod
-    def _draft(request: Request, frozen, entities: list[str]) -> tuple[dict[str, Any], dict[str, str]]:
-        """The draft quant-lab completes, and the choices the client marked, by sheet path."""
+    def _draft(request: Request, frozen, entities: list[str]) -> dict[str, Any]:
+        """The draft quant-lab completes. It refuses a mark of ``brief.decided`` on nothing the draft sets."""
         given = {"signal": request.signal, "portfolio": request.portfolio, "schedule": request.schedule,
                  **(request.other or {})}
         draft: dict[str, Any] = {k: json.loads(json.dumps(v)) for k, v in given.items() if v is not None}
@@ -609,21 +605,10 @@ class Preparer:
             draft["instruments"] = {name: {"cost_bp": request.costs_bp} for name in frozen.instruments}
         if entities != list(frozen.entities):
             draft.setdefault("universe", {}).setdefault("static", {})["entities"] = entities
-        leaves = list(_leaves(draft))
         for path, who in marks.items():
-            paths = costs if path == "costs_bp" else [ARGUMENTS.get(path, str(path))]
-            for p in paths:  # a mark on a block is a mark on what it holds
-                by |= dict.fromkeys([leaf for leaf in leaves if leaf.startswith(p + ".")] or [p], who)
+            by |= dict.fromkeys(costs if path == "costs_bp" else [ARGUMENTS.get(path, str(path))], who)
         draft["brief"] = {**said, "decided": by}
-        return draft, by
-
-
-def _leaves(node: Any, prefix: str = "") -> Iterator[str]:
-    if isinstance(node, Mapping) and node:
-        for key, value in node.items():
-            yield from _leaves(value, f"{prefix}.{key}" if prefix else str(key))
-    elif prefix:
-        yield prefix
+        return draft
 
 
 def _slow_question(estimate, n: int) -> str:
