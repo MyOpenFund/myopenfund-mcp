@@ -448,7 +448,7 @@ the ones the CI tested:
   (`python:3.13.<patch>-slim-<debian>@sha256:...`); the variant without a built image in
   `compose.example.yaml` uses the same value. The image's Python and pip come with it.
 - **PyPI runtime dependencies**: [`constraints.txt`](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/constraints.txt), the exact version of every
-  dependency of `[vault,companies,rag,filings,market]` on that image (fastmcp and everything below it), passed with
+  dependency of `[vault,companies,rag,filings,market,backtest]` on that image (fastmcp and everything below it), passed with
   `-c`.
 - **Build backend**: this package is built from source at every install of the image, in an isolated
   build environment that `-c` does not reach; [`build-constraints.txt`](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/build-constraints.txt) pins its
@@ -1521,7 +1521,7 @@ schema, to help models call them correctly.
 
 ```bash
 python -m venv .venv
-.venv/bin/pip install -e ".[vault,companies,rag,filings,market,dev]"
+.venv/bin/pip install -e ".[vault,companies,rag,filings,market,backtest,dev]"
 .venv/bin/ruff check .
 .venv/bin/python -m pytest -q
 ```
