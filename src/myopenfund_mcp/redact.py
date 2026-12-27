@@ -190,7 +190,7 @@ def _hides_pair(value: str) -> bool:
     plain = value
     while (decoded := unquote(plain)) != plain:
         plain = decoded
-    return any(plain.count(c) > value.count(c) for c in "&=?#")
+    return any(plain.count(c) > value.count(c) for c in "&;=?#")
 
 
 def _query_pair(match: re.Match, kept: AbstractSet[str] = frozenset(), query: tuple[int, int] = (0, 0)) -> str:

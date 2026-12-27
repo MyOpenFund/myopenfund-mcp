@@ -65,6 +65,8 @@ def transport(seen: list | None = None, *, down: bool = False, calendars_down: b
             return httpx.Response(200, content=_ics(NEXT_DAY, "Consumer Price Index"))
         if "bea.gov" in req.url.host and not calendars_down:
             return httpx.Response(200, content=_ics(NEXT_DAY, "GDP (Advance Estimate)\\, 4th Quarter 2098"))
+        if "/eurostat/api/dissemination/" in path and not down:  # today's values only: tier C
+            return httpx.Response(200, content=b"TIME_PERIOD,OBS_VALUE\n2024-11,2.7\n2024-12,2.7\n")
         if "stlouisfed.org" not in req.url.host or down:
             return httpx.Response(404, json={"error_message": f"refused for {KEY}"})
         if path.endswith("/series/vintagedates"):

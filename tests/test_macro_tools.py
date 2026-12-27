@@ -125,16 +125,20 @@ async def test_catalog_says_what_the_store_lists_and_survives_its_failure(store)
     assert "secret" not in json.dumps(broken)
 
 
-async def test_catalog_forwards_the_words_of_a_bad_query_only(monkeypatch, tmp_path):
-    """A user catalogue that cannot be read is not the caller's argument: its text stays on the server."""
+async def test_catalog_forwards_the_words_of_a_bad_query_only(monkeypatch, tmp_path, caplog):
+    """A user catalogue that cannot be read is not the caller's argument: its text and path go nowhere."""
     broken = tmp_path / "user.toml"
     broken.write_text("[[series]]\nhunter2 = = 1\n")
     monkeypatch.setenv("MACRO_DATA_USER_CATALOG", str(broken))
     for query in ("unemployment rate", "the series"):
-        with pytest.raises(ToolError) as err:
+        caplog.clear()
+        with pytest.raises(ToolError, match=r"\[backend_unavailable\] .*catalogue.*MACRO_DATA_USER_CATALOG") as err:
             await _call("catalog", query=query)
-        assert "invalid_argument" not in str(err.value) and str(tmp_path) not in str(err.value)
-        assert "line" not in str(err.value) and "hunter2" not in str(err.value)
+        ours = [r.getMessage() for r in caplog.records if r.name == "myopenfund_mcp.macro"]
+        assert len(ours) == 1 and "Error" in ours[0]  # the class name
+        for text in (str(err.value), caplog.text):
+            assert str(tmp_path) not in text and "user.toml" not in text and "hunter2" not in text
+            assert "at line" not in text
 
 
 # --- series -------------------------------------------------------------------------------------------
@@ -236,6 +240,8 @@ KEY_REFUSED = "Bad Request.  The value for variable api_key is not registered."
     ((401, "no"), r"\[macro_key_missing\] FRED refused .*FRED_API_KEY", "401"),
     ((429, f"Too Many Requests for {KEY}"), r"\[limit_exceeded\].*rate limit.*HTTP 429", "429"),
     ((400, f"Bad Request.  Variable limit for {KEY}"), r"\[backend_unavailable\]", "400"),
+    ((400, "Bad Request.  Variable limit is wrong in ?limit=0&api_key=x"), r"\[backend_unavailable\]", "400"),
+    ((400, "Bad Request.  Variable api_key is not set."), r"\[macro_key_missing\] FRED refused", "400"),
     ((403, "Access Denied"), r"\[backend_unavailable\]", "403"),  # an address refused, not the key
     ((500, "down"), r"\[backend_unavailable\]", "500"),
 ])
@@ -349,6 +355,24 @@ async def test_tier_c_values_captured_later_never_give_the_latest_period(store):
     assert len(then["rows"]) == 3 and then["latest_period"] is None and then["latest_known_at"] is None
     now = await _call("series", store, **args)
     assert now["latest_period"] == "2024-12" and now["latest_known_at"][:10] == CAPTURED.date().isoformat()
+
+
+async def test_a_live_tier_c_read_has_a_latest_period():
+    """Today's values, stamped as they are read: after the call started, and still what is known now."""
+    out = await _call("series", series_id=TIER_C_SERIES, allow_tier_c=True, mode="live")
+    assert [r["pit_tier"] for r in out["rows"]] == ["C", "C"]
+    assert out["latest_period"] == "2024-12"
+    assert out["latest_known_at"] == max(r["known_at"] for r in out["rows"])
+    empty = await _call("series", series_id=TIER_C_SERIES, allow_tier_c=True, mode="live",
+                        start="2026-01-01")
+    assert empty["latest_period"] == "2024-12" and any(n.startswith("no row in the range") for n in empty["notes"])
+
+
+async def test_an_empty_range_never_points_to_values_captured_after_as_of(store):
+    out = await _call("series", store, series_id=TIER_C_SERIES, allow_tier_c=True, mode="store",
+                      as_of="2025-01-05", start="2026-01-01")
+    assert out["rows"] == [] and out["latest_period"] is None and out["latest_known_at"] is None
+    assert not any(n.startswith("no row in the range") for n in out["notes"])
 
 
 # --- calendar -----------------------------------------------------------------------------------------

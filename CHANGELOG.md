@@ -33,8 +33,8 @@ to its version and date. The upgrade notes of each release, with the commands to
 ### Fixed
 
 - Redaction: the kept identifier of an official document's URL (`MOF_MCP_REDACT_KEEP_QUERY`) is replaced when it
-  holds an escaped separator (`%26`, `%3D`, `%3F`, `%23`, escaped once or more), which could hide a second parameter
-  and its secret.
+  holds an escaped separator (`%26`, `%3B`, `%3D`, `%3F`, `%23`, escaped once or more), which could hide a second
+  parameter and its secret.
 
 ## 0.6.0 — 2026-12-27
 

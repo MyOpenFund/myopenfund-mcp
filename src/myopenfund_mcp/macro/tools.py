@@ -138,7 +138,7 @@ def _live_failure(what: str, text: str):
     if status == 429:
         return tool_error(LIMIT_EXCEEDED, f"the rate limit of the live source ({source}) is reached (HTTP 429): "
                                           "try again in a minute")
-    if source == "alfred" and (status == 401 or status == 400 and "api_key" in text):  # FRED's 400 names it
+    if source == "alfred" and (status == 401 or status == 400 and "variable api_key" in text.lower()):
         return tool_error(MACRO_KEY_MISSING, "FRED refused the key in this server's FRED_API_KEY: check it (free at "
                                              "fred.stlouisfed.org; it is never a tool argument)")
     return tool_error(BACKEND_UNAVAILABLE, "the live macro source cannot be read right now; try again later")
@@ -257,15 +257,16 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
              when: dt.datetime, pinned: bool) -> dict:
         """``day``, ``label``: the columns of a period's first day and name."""
         notes = [DATES_NOTE, LATEST_NOTE]
-        if got.rows and not kept:
-            notes.append(RANGE_NOTE)
         if pinned:
             notes.append(METADATA_NOTE)
         if origin == LIVE:
             notes.append(RULE_NOTE)
-        # tier C rows, when asked for, may have been captured after as_of: they date nothing here
-        known = [r for r in got.rows if r["known_at"] <= when]
+        # tier C rows, when asked for, may have been captured after a pinned as_of: they date nothing here. Without
+        # one every row counts: a live capture is stamped as it is read, after ``when``
+        known = [r for r in got.rows if not pinned or r["known_at"] <= when]
         newest = max(known, key=lambda r: r[day], default=None)
+        if newest and not kept:
+            notes.append(RANGE_NOTE)
         return {**_describe(got.about), "source": origin, **({"reason": reason} if reason else {}),
                 "as_of": when.isoformat(), "as_known": when.isoformat() if pinned else NOW,
                 "latest_period": newest[label] if newest else None,
@@ -291,7 +292,12 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
         def go(s):
             return search.search_series(query, store=s)
 
-        search.search_series()  # the catalogue alone: a user file it cannot read is not the query's fault
+        try:  # the catalogue alone: a user file it cannot read is not the query's fault
+            search.search_series()
+        except Exception as exc:  # noqa: BLE001 -- its text may quote the file
+            log.warning("macro: catalogue not read (%s)", type(exc).__name__)
+            raise tool_error(BACKEND_UNAVAILABLE, "this server's series catalogue cannot be read: check the file "
+                                                  "MACRO_DATA_USER_CATALOG names") from None
         try:
             known = {h.series_id: h for h in search.search_series(query)}
         except ValueError as exc:  # macro-data's own words, about the caller's query only

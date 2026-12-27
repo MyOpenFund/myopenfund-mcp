@@ -946,6 +946,7 @@ def test_official_hosts_keep_only_their_listed_identifiers(text, secret):
 @pytest.mark.parametrize("hidden", [
     "%26token%3Dhunter2xyz", "%26TOKEN%3dhunter2xyz", "%3Fa%3Dhunter2xyz", "%3fhunter2xyz", "%23hunter2xyz",
     "%26hunter2xyz", "%3Dhunter2xyz", "%2526token%253Dhunter2xyz", "%25253dhunter2xyz", "%25%32%36hunter2xyz",
+    "%3Bhunter2xyz", "%3bhunter2xyz", "%253Bhunter2xyz", "%25253bhunter2xyz",
 ])
 @pytest.mark.parametrize("ident", [BOE_HASH, "7DA912E6"])  # long, and too short to look like a token
 def test_a_kept_value_never_hides_an_escaped_parameter(hidden, ident):
