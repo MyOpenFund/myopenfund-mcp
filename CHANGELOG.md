@@ -7,6 +7,23 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 ## Unreleased
 
+### Added
+
+- **Test a trading idea on past prices** (extra `[backtest]`, computed by quant-lab): `backtest_prepare` finds and freezes the
+  prices and returns a recap; `backtest_run` runs it once the person said yes; `backtest_status` gives the short answer;
+  `backtest_report` opens the full page. Prices come from the store, live with your own key, or from your own CSV or Parquet
+  file. The server asks for the yes itself when the client supports MCP elicitation. Quitting the application stops a running
+  test. Settings: `MOF_BACKTEST_*`.
+- The skill `test-an-idea`, with quant-lab's guide to the conversation. Off until its bench has passed: set
+  `MOF_BACKTEST_SKILL=true` to serve it.
+- `server_info`: `toolsets.backtest`, and the version of quant-lab in `libraries`.
+
+### Changed
+
+- `[market]` now asks for `myopenfund-market-data>=0.4.0,<0.5`.
+- The skill `backtest-panel` no longer answers to the word "backtest": it builds a table of company figures as known at past
+  dates.
+
 ## 0.6.0 — 2026-12-27
 
 ### Added

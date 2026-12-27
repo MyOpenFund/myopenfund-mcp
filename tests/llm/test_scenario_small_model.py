@@ -464,7 +464,9 @@ async def test_scripted_good_model_passes_on_the_offline_server(tmp_path, route,
 
 @pytest.mark.anyio
 async def test_run_session_sends_instructions_as_system_message(tmp_path):
-    from myopenfund_mcp.server import INSTRUCTIONS
+    from extras import BACKTEST_INSTALLED
+
+    from myopenfund_mcp.server import instructions
 
     indexer, make_client = await warm_server(tmp_path)
     seen = []
@@ -477,7 +479,7 @@ async def test_run_session_sends_instructions_as_system_message(tmp_path):
         await run_once(make_client, chat)
     finally:
         indexer.close()
-    assert seen[0][0] == {"role": "system", "content": INSTRUCTIONS}
+    assert seen[0][0] == {"role": "system", "content": instructions(skills_enabled=True, backtest=BACKTEST_INSTALLED)}
     assert seen[0][1]["role"] == "user"
 
 

@@ -25,10 +25,12 @@ for path in (HERE.parent, HERE):  # tests/ (test_filings_indexer, fakes), tests/
 
 
 def main(argv: list[str] | None = None) -> int:
-    from scenarios import SCENARIOS, close_server, make_server
+    from scenarios import IDEA_SCENARIOS, SCENARIOS, close_server, make_server
+
+    known = {**SCENARIOS, **IDEA_SCENARIOS}
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--scenario", required=True, choices=sorted(SCENARIOS))
+    parser.add_argument("--scenario", required=True, choices=sorted(known))
     parser.add_argument("--skills", required=True, choices=("on", "off"))
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
@@ -42,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, on_sigterm)
     try:
         with tempfile.TemporaryDirectory(prefix="mof-fake-server-") as tmp:
-            server = make_server(SCENARIOS[args.scenario], skills=args.skills == "on", tmp_path=Path(tmp))
+            server = make_server(known[args.scenario], skills=args.skills == "on", tmp_path=Path(tmp))
             try:
                 server.run(transport="stdio", show_banner=False)
             finally:

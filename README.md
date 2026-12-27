@@ -29,6 +29,7 @@ stops the server at start with a clear configuration error (it never runs silent
 ## Contents
 
 - [Try it at home, without any infrastructure](https://github.com/MyOpenFund/myopenfund-mcp#try-it-at-home-without-any-infrastructure)
+- [Test a trading idea, with one free key](https://github.com/MyOpenFund/myopenfund-mcp#test-a-trading-idea-with-one-free-key)
 - [Quick start (stdio)](https://github.com/MyOpenFund/myopenfund-mcp#quick-start-stdio)
 - [HTTP deployment](https://github.com/MyOpenFund/myopenfund-mcp#http-deployment)
 - [Deploying the rag toolset](https://github.com/MyOpenFund/myopenfund-mcp#deploying-the-rag-toolset)
@@ -185,6 +186,51 @@ your assistant's MCP server first, as only one process can hold the index. More 
 
 > **MyOpenFund manages nobody's money and gives no investment advice.** What you do with these documents
 > and facts is your decision.
+
+## Test a trading idea, with one free key
+
+No store and no database: daily prices come from [Tiingo](https://www.tiingo.com) with your own key (its free plan is
+enough), or from a file of yours. You need Python 3.12+ (through [uv](https://docs.astral.sh/uv/)) and an MCP client.
+
+**1. Add the server to your assistant, with your key** (Claude Desktop, or any client that reads `mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "myopenfund": {
+      "command": "uvx",
+      "args": ["--from", "myopenfund-mcp[backtest]", "myopenfund-mcp", "serve"],
+      "env": { "TIINGO_API_KEY": "your-own-key" }
+    }
+  }
+}
+```
+
+The key stays in this file, on your machine. Never type it in a conversation: no tool takes one.
+
+**2. Ask.** *"Backtest Bollinger bands at 2 standard deviations on SPY, switch side at each touch. I want the yearly
+return and the volatility."* The assistant asks what is missing, then shows a recap: the rule, the period, the costs, what
+was found, and who chose each thing, you or it. Change what you like; each change gives a new recap.
+
+**3. Say yes.** The test starts only then. You get a short answer: the figures you asked for, the worst fall, whether the
+idea gained, and whether that can be told apart from luck. *"Open the report"* opens the full page in your browser.
+
+Good to know:
+
+- **Your own prices.** *"Use the file /Users/me/fund.csv"*: a CSV or Parquet file with a `date` column (2024-03-31) and a
+  `close` column (12.5, with a point), and if you have them `dividend`, `split`, `instrument` and `known_at`. Other column
+  names can be matched: say which one is the price. No key is needed then.
+- **Quitting the application stops a running test.** Ask for it again later: the plan is kept. A test of one
+  instrument over twenty years takes a minute or two.
+- **Every version counts.** Trying ten windows until one looks good is how a backtest finds luck, so the answer says how many
+  tries the idea had. The versions of an idea keep its prices.
+- **Many instruments.** A free key reads about 50 an hour: above 40 the assistant first says how long it takes.
+- **What the server cannot prove.** It refuses to run without a confirmation, and asks you itself when your client lets it put
+  a question. In another client it relies on the assistant having waited for your answer.
+
+The tools are described under [Backtests](https://github.com/MyOpenFund/myopenfund-mcp#backtests), the settings under
+[Configuration and limits](https://github.com/MyOpenFund/myopenfund-mcp#configuration-and-limits) (`MOF_BACKTEST_*`). With a
+store of prices (`MOF_COMPANIES_CATALOG`), it is read first.
 
 ## Quick start (stdio)
 
@@ -1169,15 +1215,27 @@ for an input fetched live (a live row does not say when its close became known).
 
 ### Backtests
 
-The `[backtest]` extra adds four tools that test a trading idea on past prices, with quant-lab: `backtest_prepare`
-finds the prices and returns a recap, `backtest_run` starts the test once the person said yes to it,
-`backtest_status` follows it and gives the short answer, `backtest_report` opens the full page.
+The `[backtest]` extra (`pip install "myopenfund-mcp[backtest]"`) adds four tools, computed by quant-lab. Without it the server
+runs without them (`server_info` reports `"backtest": "not installed"`).
 
-- **A yes is needed.** When the client can put a question to the person (MCP elicitation), the server asks it itself.
-  Otherwise it relies on the model waiting for the answer: the server cannot prove that a person gave it.
-- **Quitting the application stops a running test**, since its server stops with it. `backtest_status` then says so,
-  and the plan can be run again.
-- **Every version of an idea is counted**, per client over HTTP.
+| Tool | Tier | What it does |
+|---|---|---|
+| `backtest_prepare` | act | Completes the idea with defaults, finds and freezes the prices, returns `recap` and a `plan_id`; or `questions` when only the person can settle something; or, when prices take long to read, an id to follow. Runs nothing. |
+| `backtest_run` | act | Starts the test of a `plan_id`, with `confirmed=true` once the person said yes to its recap. It takes no rule and no price: what runs is what was shown. |
+| `backtest_status` | read | Progress, then the short answer: `text` to show, `answer` with its figures. |
+| `backtest_report` | read | The full page: opened in the browser over stdio (`MOF_BACKTEST_OPEN`), the resource `backtest://<run_id>/report.html` over HTTP. |
+
+- **A yes is needed, and cannot always be proved.** When the client can put a question to the person (MCP elicitation), the
+  server asks it itself, with the recap of the stored plan. Otherwise it relies on the model waiting for the answer.
+- **What runs is what was shown.** A plan is its sheet and its prices, checked before the run and copied with it. A plan changed
+  since its recap is `[plan_changed]`.
+- **Tries are counted** per idea (`idea_id`), and per client over HTTP. The count is never removed.
+- **Prices**: the store first (`MOF_MARKET_SOURCE`), then live with the server's key, or the person's file. They are frozen
+  with the plan: a new version of an idea reads nothing again, unless `refresh_data` is asked.
+- **Quitting the application stops a running test**, since its server stops with it. `backtest_status` then says so, and the plan
+  can be run again.
+- **For several clients** (HTTP), each has its own plans, runs and count, its folder of price files, one live read at a time and
+  a daily allowance (`MOF_BACKTEST_DATA_DIR`, `MOF_BACKTEST_LIVE_PER_DAY`, `MOF_BACKTEST_KEEP_DAYS`...).
 
 ## Skills
 
@@ -1494,6 +1552,9 @@ are excluded by default and run with an explicit marker:
 - `pytest -m integration tests/integration/test_no_vault_real.py`: the companies tools against the real SEC (no store), with `MOF_SEC_CONTACT` set: quarterly capex and total debt of the scenario's five companies since 2022, and values checked by hand against their 10-K text. `pytest -m models` on the same file indexes real 10-Ks (downloads the embedding model once, before any timing, unless `MOF_MCP_IT_MODELS_DIR` points at a folder holding it): the first quotable passage of each company within `MOF_MCP_IT_FIRST_PASSAGE_S` (default 120 s) of `companies_fetch_filings`, each company fetched alone and the five fetched in one call, and a French question over the Microsoft FY2024 10-K finding its Item 7 (optional: `MOF_MCP_IT_CACHE_DIR`, `MOF_MCP_IT_INDEX_TIMEOUT_S`, default 1800; set `MOF_RAG_ONNX_PROVIDER=coreml` to measure a Mac's accelerator).
 - `pytest -m integration tests/integration/test_store_vs_live.py`: the same companies read from a real store and from SEC live, at the same `as_of`, with `MOF_MCP_IT_COMPANIES_CATALOG`, `MOF_MCP_IT_COMPANIES_DATA_ROOT` and `MOF_SEC_CONTACT` set: at least `MOF_MCP_IT_PARITY_MIN_SHARE` (default 0.99) of the rows equal, every difference printed (optional: `MOF_MCP_IT_PARITY_COMPANIES`, `MOF_MCP_IT_PARITY_AS_OF`, default 2025-06-30, `MOF_MCP_IT_PARITY_FROM`, default 2022-01-01, `MOF_MCP_IT_COMPANIES_TIMEOUT_S`, `MOF_MCP_IT_CACHE_DIR`).
 - `pytest -m llm`: scripted sessions with a local model, with `MOF_MCP_IT_OLLAMA_URL` set (optional: `MOF_MCP_IT_OLLAMA_MODEL`, default `qwen3:4b` for the scenario test; `MOF_MCP_IT_OLLAMA_TIMEOUT_S`, default 300 s per model answer, to raise on a slow CPU; see [Local models](https://github.com/MyOpenFund/myopenfund-mcp#local-models)).
+- Bench of the `test-an-idea` skill (manual, never in CI): `python tests/llm/idea_bench.py run --out idea.jsonl` holds nine
+  conversations with Claude Code, six times on haiku and on sonnet, over made-up prices; `gate` and `audit` read the file again.
+  The skill is served by default (`MOF_BACKTEST_SKILL`) once it passes.
 - Skill benches (manual, never in CI): `python tests/llm/bench.py --runner ollama|claude --runs 6` runs every scenario with and without skills (Ollama needs `MOF_MCP_IT_OLLAMA_URL`; `claude` needs the Claude Code CLI) and writes a report (default `bench-<runner>.md`), the gate and the `.jsonl` with every answer; `bench.py gate bench-claude.jsonl` re-checks the gate (`gate --reduced` checks the reduced gate: haiku, the with arm, a few scenarios); `python tests/llm/trigger_eval.py --runner claude --model haiku` measures which skill each of 20 questions loads. Start with a one-run smoke (`--scenarios capex --models haiku --runs 1 --keep-workdirs --out smoke-claude.md`). Each Claude Code cell also reports the mean cost (the CLI's list-price estimate) and output tokens; pass `--effort` to fix the effort level, otherwise the CLI's default applies and differs by model. Claude Code runs are capped (`--max-turns-margin`, optional `--max-budget-usd`), never get `ANTHROPIC_API_KEY` unless `--allow-api-key`, and the bench aborts (exit 3) on an isolation failure or 3 not-scored runs in a row; see the docstring of `tests/llm/bench.py`.
 
 Build the image with `docker build -t myopenfund-mcp .`; `docker run --rm myopenfund-mcp myopenfund-mcp

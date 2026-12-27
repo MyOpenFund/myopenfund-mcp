@@ -72,6 +72,11 @@ Mapping the stream to a `RunResult` (the same fields `harness.run_ollama` fills)
   (`cost_usd`), `num_turns` and `usage`, one field per token class (input, cache write, cache read, output);
   `effort`, the `--effort` given (`None` = the CLI's default, which differs by model).
 
+A conversation (a scenario with a `person`, the `test-an-idea` skill): one CLI process, whose messages go in through
+`--input-format stream-json`, the next one once the last was answered; `calls` then also holds what each side said. Its
+round limit is the scenario's times `most_turns`. The with arm may also `Read` the skills' folder, since this skill has
+files beside its SKILL.md. The CLI's cost and usage are those of its last result event.
+
 Runs are not seeded: Claude Code exposes no sampling seed, each run is an independent draw; `run` is recorded.
 """
 from __future__ import annotations
@@ -81,6 +86,8 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -88,13 +95,16 @@ from pathlib import Path
 # sibling module: pytest puts this directory on sys.path
 from harness import Arm, RunResult, max_rounds, skill_digest
 from scenarios import Call, Scenario, Verdict
+from scenarios.base import ASSISTANT, USER
 
-from myopenfund_mcp.skills import SKILLS_ROOT
+from myopenfund_mcp.skills import SKILLS_ROOT, packaged_skills
 
 RUNNER = "claude"
 MODELS = ("haiku", "sonnet", "opus")  # Claude Code model aliases
 SERVER = "myopenfund"  # the fake server's name in .mcp.json: its tools are mcp__myopenfund__<tool>
-SKILL_TOOL = "Skill"
+SKILL_TOOL, READ_TOOL = "Skill", "Read"
+PREVIEW_SKILL = "test-an-idea"  # served with MOF_BACKTEST_SKILL only, until its bench has passed
+SAID = "said"  # the type of the lines `_converse` adds to a stream: what the person said
 TIMEOUT_S = 900  # a recipe takes up to 16 tool rounds; a hung CLI must not hold the bench
 #: --max-turns = round limit + this. Claude Code counts a skill load as 2 turns (the fixture: 3 tool rounds and
 #: 1 skill load give num_turns 5 with the answer), so 8 covers 3 loads, the final answer and one spare.
@@ -103,9 +113,10 @@ MAX_TURNS_SUBTYPE = "error_max_turns"
 FAKE_SERVER = Path(__file__).resolve().with_name("fake_server.py")
 
 #: Built-in plugins of Claude Code 2.1.332 (each brings skills or hooks): turned off. 2.1.333 adds
-#: cc-plugin-verbs.
+#: cc-plugin-verbs, 2.1.358 cc-plugin-flag and cc-plugin-flag-gate.
 BUILTIN_PLUGINS = ("cc-plugin-agents-md", "cc-plugin-telemetry", "cc-plugin-privacy",
-                   "cc-plugin-plugin-authoring", "cc-plugin-easel", "cc-plugin-verbs")
+                   "cc-plugin-plugin-authoring", "cc-plugin-easel", "cc-plugin-verbs", "cc-plugin-flag",
+                   "cc-plugin-flag-gate")
 #: Bundled skills of 2.1.332 that `disableBundledSkills` leaves listed: turned off one by one.
 KILL_SWITCH_SURVIVORS = ("design", "doctor")
 ISOLATION_SETTINGS = {
@@ -181,8 +192,9 @@ def _result_text(content: object) -> str:
     return ""
 
 
-def parse_stream(lines: Iterable[str]) -> ParsedStream:
-    """Read Claude Code's stream-json output (one JSON event per line)."""
+def parse_stream(lines: Iterable[str], *, transcript: bool = False) -> ParsedStream:
+    """Read Claude Code's stream-json output (one JSON event per line). `transcript`: a conversation, whose calls
+    also hold, in order, what the person said (`_said` lines, written by `_converse`) and each text of the model."""
     parsed = ParsedStream()
     prefix = f"mcp__{SERVER}__"
     pending: dict[str, tuple[str, dict, int]] = {}  # tool_use id -> (name, input, round)
@@ -198,9 +210,13 @@ def parse_stream(lines: Iterable[str]) -> ParsedStream:
             kind = event.get("type")
             if kind == "system" and event.get("subtype") == "init":
                 parsed.init = event
+            elif kind == SAID and transcript:
+                done.append((None, (USER, {"text": event["text"]}, len(tool_rounds)), {}, None))
             elif kind == "assistant":
                 message = event.get("message") or {}
                 for block in message.get("content") or []:
+                    if transcript and block.get("type") == "text":
+                        done.append((None, (ASSISTANT, {"text": block.get("text") or ""}, len(tool_rounds)), {}, None))
                     if block.get("type") != "tool_use":
                         continue
                     mid = message.get("id") or block["id"]
@@ -229,6 +245,9 @@ def parse_stream(lines: Iterable[str]) -> ParsedStream:
             data += 1
         parsed.data_round[round_no] = data
     for _id, (name, args, round_no), block, meta in done:
+        if _id is None:
+            parsed.call_rounds.append((name, args, None, None, round_no))
+            continue
         text = _result_text(block.get("content"))
         failed = bool(block.get("is_error"))
         if name == SKILL_TOOL:
@@ -257,8 +276,9 @@ def parse_stream(lines: Iterable[str]) -> ParsedStream:
     return parsed
 
 
-def check_isolation(init: dict, *, skills: Iterable[str]) -> None:
-    """Raise IsolationError unless the session sees exactly `skills`, no plugin, the fake server and its tools."""
+def check_isolation(init: dict, *, skills: Iterable[str], builtin: tuple[str, ...] = (SKILL_TOOL,)) -> None:
+    """Raise IsolationError unless the session sees exactly `skills`, no plugin, the fake server and its tools, and
+    no built-in tool but `builtin`."""
     if unlisted := [key for key in ("skills", "plugins", "tools", "mcp_servers") if not isinstance(init.get(key), list)]:
         raise IsolationError(f"the init event lists no {', '.join(unlisted)}: isolation cannot be checked")
     problems = []
@@ -271,22 +291,26 @@ def check_isolation(init: dict, *, skills: Iterable[str]) -> None:
     servers = {s.get("name") if isinstance(s, dict) else str(s) for s in init["mcp_servers"]}
     if others := sorted(map(str, servers - {SERVER})):
         problems.append(f"MCP servers other than {SERVER}: {', '.join(others)}")
-    tools = [str(t) for t in init["tools"] if t != SKILL_TOOL and not str(t).startswith(f"mcp__{SERVER}__")]
+    tools = [str(t) for t in init["tools"] if t not in builtin and not str(t).startswith(f"mcp__{SERVER}__")]
     if tools:
         problems.append(f"tools besides Skill and the fake server's: {', '.join(tools)}")
     if problems:
         raise IsolationError("Claude Code session not isolated: " + "; ".join(problems))
 
 
-def copy_skills(workdir: Path, root: Path = SKILLS_ROOT) -> list[str]:
-    """Copy every skill folder of `root` into workdir/.claude/skills/; their names."""
+def copy_skills(workdir: Path, root: Path = SKILLS_ROOT, *, preview: bool = False) -> list[str]:
+    """Copy every skill folder of `root` into workdir/.claude/skills/, as a server serves them: `PREVIEW_SKILL` only
+    with `preview`, with the files it takes from quant-lab; their names."""
     target = workdir / ".claude" / "skills"
     target.mkdir(parents=True, exist_ok=True)
     names = []
     for folder in sorted(root.iterdir()):
-        if folder.is_dir() and (folder / "SKILL.md").is_file():
+        if folder.is_dir() and (folder / "SKILL.md").is_file() and (preview or folder.name != PREVIEW_SKILL):
             shutil.copytree(folder, target / folder.name, ignore=shutil.ignore_patterns("__pycache__"))
             names.append(folder.name)
+            if folder.name == PREVIEW_SKILL:
+                for name, content in packaged_skills(root)[folder.name].files.items():
+                    (target / folder.name / name).write_bytes(content)
     return names
 
 
@@ -299,11 +323,14 @@ def write_mcp_config(workdir: Path, scenario: Scenario, *, skills: bool) -> Path
 
 
 def command(question: str, *, model: str, mcp_config: Path, max_turns: int, max_budget_usd: float | None = None,
-            claude: str = "claude", effort: str | None = None) -> list[str]:
+            claude: str = "claude", effort: str | None = None, preview: bool = False) -> list[str]:
     cmd = [claude, "-p", question, "--model", model, "--output-format", "stream-json", "--verbose",
            "--strict-mcp-config", "--mcp-config", str(mcp_config), "--setting-sources", "project",
            "--tools", SKILL_TOOL, "--allowedTools", f"mcp__{SERVER} {SKILL_TOOL}",
            "--settings", json.dumps(ISOLATION_SETTINGS), "--no-session-persistence", "--max-turns", str(max_turns)]
+    if preview:  # test-an-idea has files beside its SKILL.md: the model may read the skills' folder, nothing else
+        cmd[cmd.index("--tools") + 1] = f"{SKILL_TOOL},{READ_TOOL}"
+        cmd[cmd.index("--allowedTools") + 1] += f" {READ_TOOL}(./.claude/skills/**)"
     if max_budget_usd is not None:
         cmd += ["--max-budget-usd", f"{max_budget_usd:g}"]
     if effort is not None:
@@ -316,15 +343,67 @@ def _execute(cmd: list[str], *, cwd: Path, env: dict, timeout: float) -> subproc
                           stdin=subprocess.DEVNULL, check=False)
 
 
+def _converse(cmd: list[str], *, cwd: Path, env: dict, timeout: float, first: str,
+              reply: Callable[[list[str]], str | None], most: int) -> subprocess.CompletedProcess:
+    """Hold a conversation in one CLI process: `first`, then what `reply` says to the stream so far after each result,
+    `most` messages at most. Its stdout, with a `SAID` line where each message was sent."""
+    cmd = [part for i, part in enumerate(cmd) if i != cmd.index("-p") + 1]  # the question goes through stdin
+    cmd += ["--input-format", "stream-json"]
+    lines: list[str] = []
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as errors:
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                                text=True, encoding="utf-8")
+        late = threading.Event()
+        clock = threading.Timer(timeout, lambda: (late.set(), proc.kill()))
+        clock.start()
+
+        def say(text: str) -> None:
+            lines.append(json.dumps({"type": SAID, "text": text}))
+            proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+            proc.stdin.flush()
+
+        try:
+            said = 1
+            say(first)
+            for line in proc.stdout:
+                lines.append(line)
+                if not line.startswith("{") or json.loads(line).get("type") != "result":
+                    continue
+                failed = json.loads(line).get("is_error")
+                text = None if failed or said >= most else reply(lines)
+                if text is None:
+                    proc.stdin.close()
+                    break
+                said += 1
+                say(text)
+            lines += list(proc.stdout)
+        except BrokenPipeError:  # the CLI is gone: its exit code and its stream say why
+            lines += list(proc.stdout)
+        finally:
+            clock.cancel()
+            if proc.poll() is None and not proc.stdin.closed:
+                proc.kill()
+            proc.wait()
+            proc.stdout.close()
+        if late.is_set():
+            raise subprocess.TimeoutExpired(cmd[0], timeout)
+        errors.seek(0)
+        return subprocess.CompletedProcess(cmd, proc.returncode, "\n".join(line.rstrip("\n") for line in lines),
+                                           errors.read())
+
+
 def run_claude(scenario: Scenario, *, model: str, arm: Arm, run: int, workdir: Path, claude: str = "claude",
                timeout: float = TIMEOUT_S, max_turns_margin: int = MAX_TURNS_MARGIN, max_turns: int | None = None,
                max_budget_usd: float | None = None, allow_api_key: bool = False, effort: str | None = None,
-               execute: Execute = _execute) -> RunResult:
+               execute: Execute = _execute, converse: Callable[..., subprocess.CompletedProcess] = _converse,
+               ) -> RunResult:
     """One run of `scenario` in `arm` through `claude -p` in `workdir`. Raises IsolationError when the session
     saw more than the copied skills and the fake server; `execute` stands in for the CLI in tests.
     `--max-turns` is `max_turns` when given, else the round limit + `max_turns_margin`."""
-    limit = max_rounds(scenario)
+    talks = scenario.person is not None
+    limit = max_rounds(scenario) * scenario.most_turns
     with_skills = arm == "with"
+    preview = with_skills and scenario.with_preview
     turns = max_turns if max_turns is not None else limit + max_turns_margin
 
     def result(verdict: Verdict, *, error: str | None = None, parsed: ParsedStream | None = None,
@@ -351,17 +430,23 @@ def run_claude(scenario: Scenario, *, model: str, arm: Arm, run: int, workdir: P
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(workdir / ".claude", ignore_errors=True)  # skills of an earlier run in this workdir
-    copied = copy_skills(workdir) if with_skills else []
+    copied = copy_skills(workdir, preview=preview) if with_skills else []
     mcp_config = write_mcp_config(workdir, scenario, skills=with_skills)
     cmd = command(scenario.question, model=model, mcp_config=mcp_config, max_turns=turns,
-                  max_budget_usd=max_budget_usd, claude=claude, effort=effort)
+                  max_budget_usd=max_budget_usd, claude=claude, effort=effort, preview=preview)
+    env = child_env(os.environ, allow_api_key=allow_api_key)
     try:
-        proc = execute(cmd, cwd=workdir, env=child_env(os.environ, allow_api_key=allow_api_key), timeout=timeout)
+        if talks:
+            proc = converse(cmd, cwd=workdir, env=env, timeout=timeout * scenario.most_turns, first=scenario.question,
+                            reply=lambda lines: scenario.person(parse_stream(lines, transcript=True).calls),
+                            most=scenario.most_turns)
+        else:
+            proc = execute(cmd, cwd=workdir, env=env, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         return failed(f"{type(exc).__name__}: {exc}")
-    parsed = parse_stream((proc.stdout or "").splitlines())
+    parsed = parse_stream((proc.stdout or "").splitlines(), transcript=talks)
     if parsed.init is not None:
-        check_isolation(parsed.init, skills=copied)
+        check_isolation(parsed.init, skills=copied, builtin=(SKILL_TOOL, READ_TOOL) if preview else (SKILL_TOOL,))
     stopped = parsed.subtype == MAX_TURNS_SUBTYPE
     if proc.returncode != 0 and not stopped:
         detail = parsed.error if parsed.error and parsed.init is not None else (proc.stderr or "").strip()[-500:]

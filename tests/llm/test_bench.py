@@ -6,12 +6,14 @@ import json
 from pathlib import Path
 
 import bench  # sibling module: pytest puts this directory on sys.path
+import claude_runner
 import pytest
 import trigger_eval
 from claude_runner import IsolationError
 from harness import RunResult
 from scenarios import SCENARIOS, Verdict
 
+from myopenfund_mcp.config import Settings
 from myopenfund_mcp.skills import packaged_skills
 
 RECIPES = ("tear_sheet", "earnings_update", "backtest_panel", "backtest_panel_large", "fact_check")
@@ -403,6 +405,8 @@ def test_trigger_split_is_fixed_and_disjoint():
     skills = packaged_skills()
     assert {e for _q, e in questions if e} <= set(skills)
     recipes = {n for n, s in skills.items() if s.frontmatter.root["metadata"]["kind"] == "recipe"}
+    if not Settings().backtest_skill:  # not served by default, so no question loads it yet; one is due when it is
+        recipes.discard(claude_runner.PREVIEW_SKILL)
     assert recipes <= {e for _q, e in questions}  # every recipe is asked for at least once
     assert len({q for q, _e in questions}) == 20
 
@@ -461,7 +465,8 @@ async def test_ollama_trigger_run_stops_after_the_first_skill_load(tmp_path):
     assert trigger_eval.triggered(run) == "fact-check"
     assert len(seen) == 1  # the model was not asked again once the skill was loaded
     load = next(t for t in seen[0] if t["function"]["name"] == "load_skill")
-    assert sorted(load["function"]["parameters"]["properties"]["name"]["enum"]) == sorted(packaged_skills())
+    assert sorted(load["function"]["parameters"]["properties"]["name"]["enum"]) == sorted(
+        set(packaged_skills()) - {claude_runner.PREVIEW_SKILL})  # what a server serves by default
 
 
 # --- fix round 1: the audit reads Verdict.parsed from the real checks; CLI output names; trigger retry ------
