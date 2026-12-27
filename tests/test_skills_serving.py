@@ -154,8 +154,6 @@ REAL_SKILLS = {"company-figures", "point-in-time", "raw-xbrl-facts", "filing-tex
                "earnings-update", "backtest-panel", "fact-check", "test-an-idea"}
 BACKTEST_SKILLS = {"test-an-idea"} if BACKTEST_INSTALLED else set()
 MOUNTABLE_SKILLS = REAL_SKILLS - {"test-an-idea"} | BACKTEST_SKILLS
-#: what a server serves unless told otherwise: test-an-idea waits for its bench
-SERVED_SKILLS = REAL_SKILLS - {"test-an-idea"}
 WITHOUT_FILING_TOOLS = {"company-figures", "point-in-time", "raw-xbrl-facts", "backtest-panel"} | BACKTEST_SKILLS
 
 
@@ -186,7 +184,7 @@ async def test_real_skills_through_the_extension():
     """skills/list on the packaged folder: every SKILL.md digest is the sha256 of the bytes read."""
     async with Client(_server(), extensions=[SkillsClientExtension()]) as c:
         listed = {s.frontmatter.name: s for s in await c.list_skills()}
-        assert set(listed) == SERVED_SKILLS
+        assert set(listed) == MOUNTABLE_SKILLS
         for name, skill in listed.items():
             md = next(r for r in skill.resources if r.uri.endswith("/SKILL.md"))
             raw = (await c.read_resource(f"skill://{name}/SKILL.md"))[0].text.encode()
@@ -201,7 +199,7 @@ async def test_the_guide_of_quant_lab_is_served_with_the_skill():
 
     from quant_lab.cli import guide_text
 
-    async with Client(_server(settings={"backtest_skill": True}), extensions=[SkillsClientExtension()]) as c:
+    async with Client(_server(), extensions=[SkillsClientExtension()]) as c:
         skill = {s.frontmatter.name: s for s in await c.list_skills()}["test-an-idea"]
         served = {r.uri.rsplit("/", 1)[1] for r in skill.resources}
         guide = (await c.read_resource("skill://test-an-idea/from_idea_to_test.md"))[0].text
@@ -210,13 +208,15 @@ async def test_the_guide_of_quant_lab_is_served_with_the_skill():
     assert set(re.findall(r"\]\(([\w.-]+\.md)\)", guide)) <= served
 
 
-async def test_the_skill_that_tests_ideas_is_served_on_request_only():
-    assert Settings().backtest_skill is False and Settings.from_env({"MOF_BACKTEST_SKILL": "true"}).backtest_skill
-    assert "test-an-idea" not in await _listed(_server())
-    assert ("test-an-idea" in await _listed(_server(settings={"backtest_skill": True}))) is BACKTEST_INSTALLED
+async def test_the_skill_that_tests_ideas_is_served_by_default_and_can_be_turned_off():
+    assert Settings().backtest_skill and Settings.from_env({}).backtest_skill
+    assert Settings.from_env({"MOF_BACKTEST_SKILL": "false"}).backtest_skill is False
+    assert ("test-an-idea" in await _listed(_server())) is BACKTEST_INSTALLED
+    off = await _listed(_server(settings={"backtest_skill": False}))
+    assert set(off) == REAL_SKILLS - {"test-an-idea"}
 
 
-async def test_no_other_skill_names_the_one_that_waits():
+async def test_no_other_skill_names_the_one_that_can_be_off():
     for name, skill in packaged_skills().items():
         if name != "test-an-idea":
             assert b"test-an-idea" not in b"".join(skill.files.values()), name

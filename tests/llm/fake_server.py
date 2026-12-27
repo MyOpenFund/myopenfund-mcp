@@ -25,7 +25,7 @@ for path in (HERE.parent, HERE):  # tests/ (test_filings_indexer, fakes), tests/
 
 
 #: a provider's keys, whose presence would let a tool ask it for prices
-PROVIDER_KEYS = ("TIINGO_API_KEY", "MASSIVE_API_KEY")
+PROVIDER_KEYS = ("TIINGO_API_KEY", "MASSIVE_API_KEY", "FRED_API_KEY")
 
 
 def go_offline() -> None:

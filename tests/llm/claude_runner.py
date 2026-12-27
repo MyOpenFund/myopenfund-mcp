@@ -103,7 +103,7 @@ RUNNER = "claude"
 MODELS = ("haiku", "sonnet", "opus")  # Claude Code model aliases
 SERVER = "myopenfund"  # the fake server's name in .mcp.json: its tools are mcp__myopenfund__<tool>
 SKILL_TOOL, READ_TOOL = "Skill", "Read"
-PREVIEW_SKILL = "test-an-idea"  # served with MOF_BACKTEST_SKILL only, until its bench has passed
+PREVIEW_SKILL = "test-an-idea"  # has its own bench; the recipe bench goes on without it, as its baselines were measured
 SAID = "said"  # the type of the lines `_converse` adds to a stream: what the person said
 TIMEOUT_S = 900  # a recipe takes up to 16 tool rounds; a hung CLI must not hold the bench
 #: --max-turns = round limit + this. Claude Code counts a skill load as 2 turns (the fixture: 3 tool rounds and
@@ -314,7 +314,7 @@ def check_isolation(init: dict, *, skills: Iterable[str], builtin: tuple[str, ..
 
 
 def copy_skills(workdir: Path, root: Path = SKILLS_ROOT, *, preview: bool = False) -> list[str]:
-    """Copy every skill folder of `root` into workdir/.claude/skills/, as a server serves them: `PREVIEW_SKILL` only
+    """Copy every skill folder of `root` into workdir/.claude/skills/, `PREVIEW_SKILL` only
     with `preview`, with the files it takes from quant-lab; their names."""
     target = workdir / ".claude" / "skills"
     target.mkdir(parents=True, exist_ok=True)

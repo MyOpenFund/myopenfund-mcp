@@ -47,7 +47,7 @@ class Scenario:
     most_turns: int = 1
     #: builds the server instead of `make_server`'s fake SEC: `(skills, folder) -> server`
     server: Callable[[bool, Path], FastMCP] | None = None
-    preview: bool = False  # the skill that waits for its bench is among the skills too
+    preview: bool = False  # test-an-idea is among the skills too, as a server serves them by default
 
     @property
     def with_preview(self) -> bool:

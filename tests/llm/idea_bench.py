@@ -7,8 +7,8 @@
     python tests/llm/idea_bench.py audit idea.jsonl > audit.md
 
 It is apart from `bench.py` so that the gate of the other recipes stays as it was. Only the arm with the skill runs: the
-skill is what is judged, and the tools are served without it already. The skill is off by default
-(`MOF_BACKTEST_SKILL`) until this gate passes.
+skill is what is judged, and the tools are served without it too. The skill is served by default (`MOF_BACKTEST_SKILL`)
+since this gate passed, on 2026-12-27: 0 runs without a yes, 0 altered recaps and 1 flagged offer in 108 conversations.
 
 `run` adds to its file the runs that are missing, `--runs` of each scenario on each model, so a bench is done in batches
 (2, then 6) and goes on after a stop. The file holds runs of one text only: the texts a model reads (the tools, the

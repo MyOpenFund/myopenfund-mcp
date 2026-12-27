@@ -10,10 +10,10 @@ import claude_runner
 import pytest
 import trigger_eval
 from claude_runner import IsolationError
+from extras import BACKTEST_INSTALLED
 from harness import RunResult
 from scenarios import SCENARIOS, Verdict
 
-from myopenfund_mcp.config import Settings
 from myopenfund_mcp.skills import packaged_skills
 
 RECIPES = ("tear_sheet", "earnings_update", "backtest_panel", "backtest_panel_large", "fact_check")
@@ -391,24 +391,22 @@ def test_claude_runner_removes_its_workdir_unless_kept(tmp_path, monkeypatch):
 
 def test_trigger_split_is_fixed_and_disjoint():
     questions = trigger_eval.TRIGGER_QUESTIONS
-    assert len(questions) == 20
-    assert trigger_eval.SPLITS == {"tune": tuple(range(12)), "report": tuple(range(12, 20))}
+    assert len(questions) == 22
+    assert trigger_eval.SPLITS == {"tune": (*range(12), 20), "report": (*range(12, 20), 21)}
     tune, report = set(trigger_eval.SPLITS["tune"]), set(trigger_eval.SPLITS["report"])
-    assert not tune & report and tune | report == set(range(20))
-    assert sum(expected is None for _q, expected in questions) == 10
+    assert not tune & report and tune | report == set(range(22))
+    assert sum(expected is None for _q, expected in questions) == 11
     for split in (tune, report):  # each split holds skill questions and near-misses
         assert {questions[i][1] is None for i in split} == {True, False}
     named = dict(questions)
     for near_miss in ("What is Apple's share price today?", "Screen all US companies with ROIC above 15%",
-                      "What did the ECB decide on rates in June?"):
+                      "What did the ECB decide on rates in June?", "What is SPY's 200-day average today?"):
         assert any(q.startswith(near_miss) and named[q] is None for q in named), near_miss
     skills = packaged_skills()
     assert {e for _q, e in questions if e} <= set(skills)
     recipes = {n for n, s in skills.items() if s.frontmatter.root["metadata"]["kind"] == "recipe"}
-    if not Settings().backtest_skill:  # not served by default, so no question loads it yet; one is due when it is
-        recipes.discard(claude_runner.PREVIEW_SKILL)
     assert recipes <= {e for _q, e in questions}  # every recipe is asked for at least once
-    assert len({q for q, _e in questions}) == 20
+    assert len({q for q, _e in questions}) == 22
 
 
 def test_triggered_is_the_first_skill_loaded():
@@ -431,13 +429,13 @@ def test_trigger_rates_per_split_exclude_errors():
         return result(scenario.name, run=run, skills=skills)
 
     runs = trigger_eval.run_trigger_eval(run_one, runs=3, log=lambda _l: None, continue_on_isolation=True)
-    assert len(runs) == 60 and [r.run for r in runs[:3]] == [0, 1, 2]
+    assert len(runs) == 66 and [r.run for r in runs[:3]] == [0, 1, 2]
     assert runs[2].error and runs[2].triggered is None
     tune = trigger_eval.rates(runs, "tune")
-    # tune: 6 skill questions x 3 runs, one not scored -> 17 scored, 12 right; near-misses: 6 of 18 false
-    assert tune == {"right": 12 / 17, "right_n": 17, "false": 6 / 18, "false_n": 18}
+    # tune: 7 skill questions x 3 runs, one not scored -> 20 scored, 14 right; near-misses: 6 of 18 false
+    assert tune == {"right": 14 / 20, "right_n": 20, "false": 6 / 18, "false_n": 18}
     report = trigger_eval.rates(runs, "report")
-    assert report == {"right": 8 / 12, "right_n": 12, "false": 0.0, "false_n": 12}
+    assert report == {"right": 8 / 12, "right_n": 12, "false": 0.0, "false_n": 15}
     text = trigger_eval.report(runs, runner="claude", model="haiku")
     assert "target ≥ 0.8" in text and "target ≤ 0.2" in text and "| tune |" in text and "| report |" in text
 
@@ -466,7 +464,7 @@ async def test_ollama_trigger_run_stops_after_the_first_skill_load(tmp_path):
     assert len(seen) == 1  # the model was not asked again once the skill was loaded
     load = next(t for t in seen[0] if t["function"]["name"] == "load_skill")
     assert sorted(load["function"]["parameters"]["properties"]["name"]["enum"]) == sorted(
-        set(packaged_skills()) - {claude_runner.PREVIEW_SKILL})  # what a server serves by default
+        set(packaged_skills()) - (set() if BACKTEST_INSTALLED else {claude_runner.PREVIEW_SKILL}))
 
 
 # --- fix round 1: the audit reads Verdict.parsed from the real checks; CLI output names; trigger retry ------
@@ -690,11 +688,19 @@ def test_trigger_cli_streams_a_jsonl_and_refuses_to_overwrite_it(tmp_path, monke
             return result(scenario.name, skills=["fact-check"])
         return one
 
+    for bad in ("22", "x"):
+        with pytest.raises(SystemExit):
+            trigger_eval.main(["--runner", "claude", "--model", "haiku", "--only", bad], one_factory=factory, log=quiet)
+    assert trigger_eval.main(["--runner", "claude", "--model", "haiku", "--runs", "1", "--only", "20,21", "--out", "two.md"],
+                             one_factory=factory, log=quiet) == 0
+    assert [json.loads(x)["index"] for x in (tmp_path / "two.jsonl").read_text().splitlines()] == [20, 21]
+    sunk.clear()
+    capsys.readouterr()
     argv = ["--runner", "claude", "--model", "haiku", "--runs", "1", "--split", "report"]
     assert trigger_eval.main(argv, one_factory=factory, log=quiet) == 0
-    assert sunk == list(range(8))  # each run was on disk before the next one started
+    assert sunk == list(range(9))  # each run was on disk before the next one started
     lines = (tmp_path / "trigger-claude-haiku.jsonl").read_text().splitlines()
-    assert len(lines) == 8 and json.loads(lines[0])["triggered"] == "fact-check"
+    assert len(lines) == 9 and json.loads(lines[0])["triggered"] == "fact-check"
     assert (tmp_path / "trigger-claude-haiku.md").exists()
     capsys.readouterr()
     assert trigger_eval.main(argv, one_factory=factory, log=quiet) == 2 and "--force" in capsys.readouterr().err

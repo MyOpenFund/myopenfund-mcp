@@ -469,8 +469,8 @@ class Settings:
     backtest_keep_days: int = 0
     backtest_open: bool = True  # MOF_BACKTEST_OPEN: open the report in the user's browser (stdio only)
 
-    # MOF_BACKTEST_SKILL: serve the packaged skill test-an-idea; off until its bench has passed (tests/llm)
-    backtest_skill: bool = False
+    # MOF_BACKTEST_SKILL: serve the packaged skill test-an-idea (its bench passed on 2026-12-27, tests/llm)
+    backtest_skill: bool = True
 
     def backtest_instruments_limit(self) -> int:
         """The most instruments of one backtest: MOF_BACKTEST_MAX_INSTRUMENTS, or the transport's default."""
@@ -593,7 +593,7 @@ class Settings:
             backtest_read_max_h=_int(env, "MOF_BACKTEST_READ_MAX_H", 48, maximum=720),
             backtest_live_per_day=_int(env, "MOF_BACKTEST_LIVE_PER_DAY", 100, minimum=0, maximum=100_000),
             backtest_keep_days=_int(env, "MOF_BACKTEST_KEEP_DAYS", 0, minimum=0, maximum=36_500),
-            backtest_skill=_bool(env, "MOF_BACKTEST_SKILL", False),
+            backtest_skill=_bool(env, "MOF_BACKTEST_SKILL", True),
             backtest_open=_bool(env, "MOF_BACKTEST_OPEN", True),
         )
         if settings.market_source not in MARKET_SOURCES:

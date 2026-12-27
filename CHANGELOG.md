@@ -24,8 +24,9 @@ to its version and date. The upgrade notes of each release, with the commands to
   `backtest_report` opens the full page. Prices come from the store, live with your own key, or from your own CSV or Parquet
   file. The server asks for the yes itself when the client supports MCP elicitation. Quitting the application stops a running
   test. Settings: `MOF_BACKTEST_*`.
-- The skill `test-an-idea`, with quant-lab's guide to the conversation. Off until its bench has passed: set
-  `MOF_BACKTEST_SKILL=true` to serve it.
+- The skill `test-an-idea`, with quant-lab's guide to the conversation, served by default (`MOF_BACKTEST_SKILL=false` turns it off).
+  Its bench passed on 2026-12-27: 108 conversations on Claude Haiku and Sonnet, no test without a yes, no altered recap, 1 flagged offer.
+  Its limits: a scripted person, made-up prices; at 95 %, fewer than 3 in 100 conversations would run a test without a yes.
 - `server_info`: `toolsets.backtest`, and the version of quant-lab in `libraries`.
 
 ### Changed

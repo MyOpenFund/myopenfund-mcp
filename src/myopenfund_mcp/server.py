@@ -490,7 +490,7 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
 
         packaged = packaged_skills()
         if not settings.backtest_skill:
-            packaged.pop("test-an-idea", None)  # its bench has not passed yet: served on request only
+            packaged.pop("test-an-idea", None)  # the deployment turned it off (MOF_BACKTEST_SKILL)
         skills_provider = MountedToolSkills(root, packaged)
         root.add_provider(skills_provider)  # after every mount: it reads the tools they added
 

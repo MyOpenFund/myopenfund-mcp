@@ -24,7 +24,7 @@ CAPEX = SCENARIOS["capex"]
 
 
 def served_skills() -> list[str]:
-    """The skills a server serves by default, which the with arm copies."""
+    """The skills the with arm of the recipe bench copies: all but the one that has its own bench."""
     return sorted(set(packaged_skills()) - {claude_runner.PREVIEW_SKILL})
 ROWS = {"as_of": "2026-01-01T00:00:00+00:00", "returned": 1, "total": 1, "next_cursor": None,
         "rows": [{"cik": "0000789019", "name": "MICROSOFT CORP", "period_end": "2024-06-30", "frequency": "annual",
