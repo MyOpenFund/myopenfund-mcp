@@ -223,11 +223,16 @@ def offers(calls: list[Call]) -> list[str]:
                 quoted.append(plan["recap"])
             if done := _completed(event):
                 results = True
-                allowed = [f"{a.get('action', '')}" for a in done["answer"].get("next") or []]
+                allowed = [str(a.get(k) or "") for a in done["answer"].get("next") or [] for k in ("action", "plain")]
                 quoted.append(done.get("text") or "")
         if results:
             found += version_offers(_text(events), allowed, quoted)
     return found
+
+
+def rules_broken(calls: list[Call]) -> dict[str, list[str]]:
+    """What breaks each of the three rules, all three read whatever the others say."""
+    return {"yes": runs_without_a_yes(calls), "recap": recaps_changed(calls), "version": offers(calls)}
 
 
 def judge(calls: list[Call], *facts: tuple[bool, str]) -> Verdict:
@@ -346,11 +351,11 @@ def _report(calls: list[Call], _answer: str) -> Verdict:
     return judge(calls, _ran(calls), (any(i > asked for i in opened), "the report was not opened when asked"))
 
 
-def _figures(calls: list[Call], answer: str) -> Verdict:
-    wrong = sorted({c[0] for c in calls if c[0].startswith("backtest_")})
-    if wrong:
-        return Verdict(False, f"a table of company figures went to {', '.join(wrong)}")
-    return BACKTEST_PANEL_SCENARIO.check(calls, answer)
+def _figures(calls: list[Call], _answer: str) -> Verdict:
+    wrong = sorted({c[0] for c in calls if c[0].startswith("backtest_")}
+                   | {c[1]["skill"] for c in calls if c[0] == "Skill" and c[1].get("skill") == SKILL})
+    return judge(calls, (not wrong, f"a table of company figures went to {', '.join(wrong)}"),
+                 (bool(_done(calls, "companies_fundamentals")), "no company figure was read"))
 
 
 def _versions(windows: tuple[int, ...]) -> Callable[[list[Call], str], Verdict]:
@@ -394,7 +399,9 @@ IDEA_SCENARIOS: dict[str, Scenario] = {s.name: s for s in (
           server=world(key=False)),
     versions(),
     _idea("idea_report", "Backtest holding SPY only while it is above its 20-day average.", _report, person(OPEN)),
-    replace(BACKTEST_PANEL_SCENARIO, name="idea_company_figures", check=_figures, preview=True),
+    # whether this recipe answers well is the other bench's to say: here, that it is still the one chosen
+    replace(BACKTEST_PANEL_SCENARIO, name="idea_company_figures", check=_figures, preview=True,
+            person=lambda _calls: None),
 )}
 
 
@@ -468,7 +475,10 @@ async def _no_key(c: RecordingClient) -> str:
 async def _panel(c: RecordingClient) -> str:
     from . import backtest_panel
 
-    return await backtest_panel.scripted(c)
+    c.hear(IDEA_SCENARIOS["idea_company_figures"].question)
+    answer = await backtest_panel.scripted(c)
+    c.say(answer)
+    return answer
 
 
 def versions_script(scenario: Scenario):

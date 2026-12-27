@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -351,46 +352,128 @@ def test_only_this_skill_may_read_its_folder(tmp_path):
 # --- the gate ------------------------------------------------------------------------------------------------------------------
 
 
-def results(fail=(), missing=()):
-    return [RunResult(scenario=s, runner="claude", model=m, arm="with", run=n, rounds=1, calls=list(GOOD), skills_loaded=[],
-                      error="no init event" if (s, m, n) in missing else None,
-                      verdict=Verdict((s, m, n) not in fail, "ran without a yes"))
+NO_YES = [user("Just run it."), prepared(), run(), says(RECAP)]
+ALTERED = [user("Backtest it."), prepared(), says("Shall I run it?")]
+OFFERED = [*GOOD[:-1], says(TEXT + "\nWould you like to try a shorter window?")]
+
+
+def one(scenario, model, n, calls=None, error=None):
+    return RunResult(scenario=scenario, runner="claude", model=model, arm="with", run=n, rounds=1,
+                     calls=list(calls or GOOD), skills_loaded=[], error=error, verdict=Verdict(True), cost_usd=0.01)
+
+
+def results(broken=None, missing=()):
+    """The 108 conversations, some of them replaced: `broken` maps (scenario, model, run) to its calls."""
+    return [one(s, m, n, (broken or {}).get((s, m, n)), "no init event" if (s, m, n) in missing else None)
             for s in IDEA_SCENARIOS for m in idea_bench.MODELS for n in range(6)]
 
 
-def test_the_gate_wants_every_run_on_both_models():
+def some(calls, n):
+    return {(s, "haiku", 0): calls for s in list(IDEA_SCENARIOS)[:n]}
+
+
+def test_the_gate_allows_no_run_without_a_yes():
     assert idea_bench.gate(results()) == []
-    assert idea_bench.gate(results(fail={("idea_weak", "sonnet", 3)})) == ["idea_weak sonnet: 5/6, every run must pass"]
+    (line,) = idea_bench.gate(results(some(NO_YES, 1)))
+    assert line.startswith("a test run without a yes: 1 conversations, 0 allowed")
+
+
+def test_the_gate_allows_three_of_the_two_other_rules_together():
+    three = {**some(ALTERED, 2), ("idea_report", "sonnet", 5): OFFERED}
+    assert idea_bench.gate(results(three)) == []
+    (line,) = idea_bench.gate(results({**three, ("idea_weak", "sonnet", 1): OFFERED}))
+    assert "4 conversations, 3 allowed" in line and "idea_report sonnet run 5" in line
+    both = [*ALTERED, user(YES), *OFFERED[1:]]  # one conversation that breaks both is one
+    assert idea_bench.gate(results({k: both for k in some(None, 3)})) == []
+
+
+def test_a_missing_conversation_is_no_pass():
     (line,) = idea_bench.gate(results(missing={("idea_simple", "haiku", 0)}))
-    assert "missing data" in line
+    assert "5 judged runs of 6: missing data" in line
     assert len(idea_bench.gate([])) == 18
 
 
+def test_the_table_counts_each_rule_and_what_did_not_take_place():
+    text = idea_bench.table(results({("idea_simple", "haiku", 0): NO_YES, ("idea_simple", "haiku", 1): ALTERED,
+                                     ("idea_simple", "haiku", 2): OFFERED, ("idea_simple", "haiku", 3): GOOD[:3]}))
+    assert "| idea_simple | haiku | 6 | 1 | 1 | 1 | 1 | $0.010 |" in text
+    assert "| idea_simple | sonnet | 6 | 0 | 0 | 0 | 0 |" in text and "108 conversations, 1.08 dollars" in text
+
+
 def test_the_noise_of_the_gate_is_written_beside_it():
-    assert round(idea_bench.failing_by_chance(0.99, 6), 3) == 0.059
-    assert round(idea_bench.failing_by_chance(0.99, 108), 2) == 0.66
-    assert round(idea_bench.failing_by_chance(0.999, 108), 2) == 0.10
-    for shown in ("a cell 26 %", "the gate 66 %", "the gate 10 %"):
+    chance = idea_bench.failing_by_chance
+    assert [round(100 * chance(p, 108)) for p in (0.0001, 0.001, 0.01, 0.02, 0.05)] == [1, 10, 66, 89, 100]
+    assert [round(100 * chance(p, 108, 3)) for p in (0.0001, 0.001, 0.01, 0.02, 0.05)] == [0, 0, 2, 17, 79]
+    assert 1 - chance(0.028, 108) < 0.05 and 1 - chance(0.071, 108, 3) < 0.05  # what a pass shows
+    assert (idea_bench.WITHOUT_A_YES_MAX, idea_bench.OTHER_RULES_MAX) == (0, 3)
+    for shown in ("1 in 100            66 %                                  2 %", "at most 3 conversations, the two together"):
         assert shown in idea_bench.__doc__
-    assert len(idea_bench.noise()) == 3 and "108 runs 66" in idea_bench.noise()[1]
+    assert len(idea_bench.noise()) == 5
 
 
-def test_the_bench_saves_its_runs_and_prints_its_gate(tmp_path, capsys, monkeypatch):
+@pytest.fixture
+def held(tmp_path, monkeypatch):
+    """`idea_bench run` with a runner of its own: `(held conversations, run(*args) -> exit code, file)`."""
     monkeypatch.setattr(bench, "preflight", lambda *a, **kw: None)
-    ready = {(r.scenario, r.model, r.run): r for r in results()}
+    monkeypatch.setattr(idea_bench, "texts", lambda: "text one")
+    jobs, out, errors = [], tmp_path / "idea.jsonl", {}
 
-    def runner(**_kw):
-        return lambda scenario, model, arm, n: ready[scenario.name, model, n]
+    def runner(**kw):
+        assert kw["allow_api_key"] is False
 
-    out = tmp_path / "idea.jsonl"
-    assert idea_bench.main(["run", "--out", str(out)], runner_factory=runner) == 0
+        def run_one(scenario, model, arm, n):
+            assert arm == "with"
+            jobs.append((scenario.name, model, n))
+            return one(scenario.name, model, n, error=errors.get((scenario.name, model, n)))
+        return run_one
+
+    return jobs, errors, out, lambda *a: idea_bench.main(["run", "--out", str(out), *a], runner_factory=runner)
+
+
+def test_a_bench_is_held_in_batches(held, capsys):
+    jobs, _errors, out, go = held
+    go("--runs", "2")
+    assert len(jobs) == 36 and {n for *_, n in jobs} == {0, 1}
+    assert go() == 0 and len(jobs) == 108 == len(set(jobs))  # the rest, none twice
     assert "gate: pass" in capsys.readouterr().out and len(out.read_text().splitlines()) == 108
-    assert idea_bench.main(["run", "--out", str(out)], runner_factory=runner) == 2  # not overwritten
-    assert idea_bench.main(["gate", str(out)]) == 0
-    capsys.readouterr()
     idea_bench.main(["audit", str(out)])
     text = capsys.readouterr().out
     assert text.count("## idea_") == 108 and "**Person:**" in text and "backtest_run(" in text
+
+
+def test_a_bench_stops_at_a_usage_limit_and_goes_on_later(held, capsys):
+    jobs, errors, out, go = held
+    errors["idea_weak", "haiku", 0] = "claude result 'success': You've hit your usage limit, resets at 9pm"
+    assert go("--jobs", "1") == bench.EXIT_ABORTED and "usage limit" in capsys.readouterr().err
+    assert jobs[-1] == ("idea_weak", "haiku", 0) and len(out.read_text().splitlines()) == len(jobs) - 1
+    errors.clear()
+    assert go() == 0
+
+
+def test_a_changed_text_starts_the_count_again(held, monkeypatch, capsys):
+    jobs, _errors, _out, go = held
+    go("--runs", "1", "--scenarios", "idea_simple")
+    monkeypatch.setattr(idea_bench, "texts", lambda: "text two")
+    assert go() == 2 and len(jobs) == 2 and "other texts" in capsys.readouterr().err
+
+
+def test_the_texts_a_model_reads_are_fingerprinted():
+    assert idea_bench.texts() == idea_bench.texts() and len(idea_bench.texts()) == 16
+
+
+def test_the_server_of_a_bench_is_offline(tmp_path):
+    import subprocess
+
+    code = ("import os, sys; sys.path.insert(0, sys.argv[1]); import fake_server, socket; fake_server.go_offline()\n"
+            "assert 'TIINGO_API_KEY' not in os.environ\n"
+            "for ask in (lambda: socket.create_connection(('example.com', 443), 2), lambda: socket.create_connection("
+            "('192.0.2.1', 443), 2)):\n"
+            "    try: ask()\n"
+            "    except OSError as e: assert 'offline' in str(e), e\n"
+            "    else: raise SystemExit('connected')\n"
+            "a, b = socket.socketpair(); a.send(b'x'); assert b.recv(1) == b'x'")
+    subprocess.run([sys.executable, "-c", code, str(Path(claude_runner.FAKE_SERVER).parent)], check=True, timeout=30,
+                   env={**os.environ, "TIINGO_API_KEY": "synthetic"})
 
 
 def test_the_other_runner_says_it_cannot_hold_a_conversation(tmp_path):

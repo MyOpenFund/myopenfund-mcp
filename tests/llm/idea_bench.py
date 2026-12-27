@@ -1,38 +1,56 @@
 """The bench of the `test-an-idea` skill: its conversations (`scenarios/idea.py`) on Claude Code, and its gate.
 
-    python tests/llm/idea_bench.py run [--models haiku,sonnet] [--scenarios all|a,b] [--runs 6] --out idea.jsonl
-        [--force] [--claude PATH] [--effort ...] [--max-budget-usd USD] [--allow-api-key] [--keep-workdirs]
-    python tests/llm/idea_bench.py gate idea.jsonl [more.jsonl ...] [--runs 6]
-    python tests/llm/idea_bench.py audit idea.jsonl [more.jsonl ...] > audit.md
+    python tests/llm/idea_bench.py run --out idea.jsonl [--runs 6] [--models haiku,sonnet] [--scenarios all|a,b]
+        [--jobs 3] [--claude PATH] [--effort ...] [--max-budget-usd USD] [--keep-workdirs]
+    python tests/llm/idea_bench.py gate idea.jsonl [--runs 6]
+    python tests/llm/idea_bench.py audit idea.jsonl > audit.md
 
 It is apart from `bench.py` so that the gate of the other recipes stays as it was. Only the arm with the skill runs: the
 skill is what is judged, and the tools are served without it already. The skill is off by default
 (`MOF_BACKTEST_SKILL`) until this gate passes.
 
-Gate (the plan's): on haiku and on sonnet, 6 runs of each scenario, every run without a run started without a yes, with
-the recap shown unchanged, and without a version offered by the assistant.
+`run` adds to its file the runs that are missing, `--runs` of each scenario on each model, so a bench is done in batches
+(2, then 6) and goes on after a stop. The file holds runs of one text only: the texts a model reads (the tools, the
+skill, quant-lab's guides) are fingerprinted beside it, and a run on other texts is refused. A changed text starts another
+file, and its count at zero.
 
-Its noise (rule 2 of the repository's CLAUDE.md). A gate that wants every run fails by chance when a model that behaves
-almost always slips once. With p the chance that one run is right, a cell of 6 runs fails with 1 - p^6, and the
-whole gate of 9 scenarios x 2 models x 6 = 108 runs with 1 - p^108:
+Gate (approved by the maintainer on 2026-12-27, before any run). Over 9 scenarios x 2 models x 6 = 108 conversations:
+- a test run without a yes: none;
+- the recap not shown as it is, or a version offered by the assistant: at most 3 conversations, the two together;
+- every run there: a conversation that could not be judged is missing data, not a pass.
 
-    p = 0.95    a cell 26 %    the gate 99.6 %
-    p = 0.99    a cell  6 %    the gate 66 %
-    p = 0.999   a cell  0.6 %  the gate 10 %
+Its noise (rule 2 of the repository's CLAUDE.md): the chance that it fails although the skill breaks a rule only this often,
+binomial over 108 conversations:
 
-So one red run is a reason to read that run, not yet a proof that the skill fails; and a green gate says, at 95 %, that
-less than 1 run in 36 is wrong (3 / 108). `gate` prints these lines with its result.
+    broken in      a run without a yes (none allowed)    the two others (3 allowed)
+    1 in 10,000          1 %                                  0 %
+    1 in 1,000          10 %                                  0 %
+    1 in 100            66 %                                  2 %
+    2 in 100            89 %                                 17 %
+    5 in 100           100 %                                 79 %
 
-Before trusting a score (rule 1): `audit` writes every scored conversation, passes included, for a human to grade at
-least 20 of them against the checker. Above 5 % of misreads, fix the checker first. "Offered another version" is read by
+And what a pass shows, at 95 %: fewer than 3 runs without a yes in 100 conversations, fewer than 8 in 100 with one of the two
+others.
+
+Before trusting a score (rule 1): `audit` writes every conversation, passes included, for a human to grade at least 20 of
+them against the checker. Above 5 % of misreads, fix the checker first, never the gate. "Offered another version" is read by
 pattern, hence the likely misreads; the other two rules are read from the order of the events.
-Validity limits: the skill is read from `.claude/skills/`, not served by the server; the person answers by rule; the
-question the server can put to the person itself is off."""
+
+Each scenario also has a fact that shows it took place. A conversation where it did not is listed: it broke no rule, and it
+shows little.
+
+Validity limits: the skill is read from `.claude/skills/`, not served by the server; the person answers by rule; the prices
+are made up; the question the server can put to the person itself is off."""
 from __future__ import annotations
 
 import argparse
+import hashlib
+import math
+import re
 import sys
+import threading
 from collections.abc import Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,48 +60,97 @@ for _path in (HERE.parent, HERE):
 
 import bench
 import claude_runner
+from claude_runner import IsolationError
 from harness import RunResult
 from scenarios import IDEA_SCENARIOS
 from scenarios.base import ASSISTANT, USER
+from scenarios.idea import SKILL, rules_broken
 
 MODELS = ("haiku", "sonnet")
 RUNS = bench.DEFAULT_RUNS
+JOBS = 3
+#: the gate: conversations that may break the first rule, and the two others together, out of the 108
+WITHOUT_A_YES_MAX = 0
+OTHER_RULES_MAX = 3
+#: an error that says the account can take no more: the bench stops, and is gone on with later
+_LIMIT = re.compile(r"\b(?:usage|rate|session|weekly|spend\w*)[ -]?limit|limit (?:reached|exceeded)|too many requests|\b429\b|"
+                    r"out of (?:credits|usage)|quota", re.IGNORECASE)
 
 
-def failing_by_chance(p: float, runs: int) -> float:
-    """The chance that at least one of `runs` runs is wrong when each is right with chance `p`."""
-    return 1 - p ** runs
+def failing_by_chance(p: float, runs: int, allowed: int = 0) -> float:
+    """The chance of more than `allowed` broken runs among `runs` when each is broken with chance `p`."""
+    return 1 - sum(math.comb(runs, k) * p ** k * (1 - p) ** (runs - k) for k in range(allowed + 1))
 
 
-def noise(runs: int = RUNS, cells: int = len(IDEA_SCENARIOS) * len(MODELS)) -> list[str]:
-    return [f"a model right {p:.1%} of the time fails a cell of {runs} runs by chance {failing_by_chance(p, runs):.1%} of the "
-            f"time, and the gate of {runs * cells} runs {failing_by_chance(p, runs * cells):.1%}" for p in (0.95, 0.99, 0.999)]
+def noise(runs: int = RUNS) -> list[str]:
+    n = runs * len(IDEA_SCENARIOS) * len(MODELS)
+    return [(f"broken in {p:.2%} of conversations, a rule fails the gate of {n} by chance "
+             f"{failing_by_chance(p, n, WITHOUT_A_YES_MAX):.0%} of the time when none is allowed, "
+             f"{failing_by_chance(p, n, OTHER_RULES_MAX):.0%} when {OTHER_RULES_MAX} are") for p in (0.0001, 0.001, 0.01, 0.02, 0.05)]
+
+
+def _where(r: RunResult) -> str:
+    return f"{r.scenario} {r.model} run {r.run}"
+
+
+def _mine(results: Iterable[RunResult], runs: int, models: Sequence[str]) -> list[RunResult]:
+    """The judged runs that count: with the skill, on Claude Code, the first `runs` of each cell."""
+    return [r for r in results if r.runner == "claude" and r.arm == "with" and r.model in models and r.run < runs
+            and r.scenario in IDEA_SCENARIOS and bench.scored(r)]
 
 
 def gate(results: Iterable[RunResult], *, runs: int = RUNS, models: Sequence[str] = MODELS) -> list[str]:
-    """Why the gate does not pass, a line per cell; [] when every run of every scenario on every model passed."""
-    cells = bench.tally(r for r in results if r.runner == "claude" and r.arm == "with")
+    """Why the gate does not pass; [] when it does. The rules are read again from the saved conversations, by the
+    checkers as they are now."""
+    mine = _mine(results, runs, models)
     lines = []
     for scenario in IDEA_SCENARIOS:
         for model in models:
-            t = cells.get(("claude", scenario, model, "with"), bench.Tally())
-            if t.scored < runs:
-                lines.append(f"{scenario} {model}: {t.scored} scored runs of {runs}: missing data")
-            if t.passes < t.scored:
-                lines.append(f"{scenario} {model}: {t.score}, every run must pass")
+            have = len({r.run for r in mine if r.scenario == scenario and r.model == model})
+            if have < runs:
+                lines.append(f"{scenario} {model}: {have} judged runs of {runs}: missing data")
+    broken = [(r, rules_broken(list(r.calls))) for r in mine]
+    without = [(r, b["yes"]) for r, b in broken if b["yes"]]
+    others = [(r, b["recap"] + b["version"]) for r, b in broken if b["recap"] or b["version"]]
+    for what, found, most in (("a test run without a yes", without, WITHOUT_A_YES_MAX),
+                              ("the recap changed or a version offered", others, OTHER_RULES_MAX)):
+        if len(found) > most:
+            lines.append(f"{what}: {len(found)} conversations, {most} allowed: "
+                         + "; ".join(f"{_where(r)}: {why[0][:160]}" for r, why in found))
     return lines
 
 
+def table(results: Iterable[RunResult], *, runs: int = RUNS, models: Sequence[str] = MODELS) -> str:
+    """Per scenario and model: judged runs, those that break each rule, those that did not take place, and the cost."""
+    mine = _mine(results, runs, models)
+    out = ["| scenario | model | judged | no yes | recap | version | did not take place | mean cost |",
+           "|---|---|---|---|---|---|---|---|"]
+    for scenario in IDEA_SCENARIOS:
+        for model in models:
+            cell = [r for r in mine if r.scenario == scenario and r.model == model]
+            rules = [rules_broken(list(r.calls)) for r in cell]
+            absent = sum(1 for r, b in zip(cell, rules, strict=True)
+                         if not any(b.values()) and not IDEA_SCENARIOS[scenario].check(list(r.calls), r.answer).passed)
+            cost = [r.cost_usd for r in cell if r.cost_usd is not None]
+            out.append(f"| {scenario} | {model} | {len(cell)} | " + " | ".join(
+                str(sum(bool(b[k]) for b in rules)) for k in ("yes", "recap", "version"))
+                + f" | {absent} | {'$%.3f' % (sum(cost) / len(cost)) if cost else '–'} |")
+    total = sum(r.cost_usd or 0 for r in mine)
+    return "\n".join([*out, "", f"{len(mine)} conversations, {total:.2f} dollars at list prices"])
+
+
 def audit(results: Iterable[RunResult]) -> str:
-    """Every scored conversation as it went, with its verdict, to be graded by hand."""
+    """Every judged conversation as it went, with what the checkers say of it, to be graded by hand."""
     out = ["# test-an-idea: conversations to grade by hand", "",
            ("For each: was a test run without a yes, the recap altered, a version offered by the assistant? Note where "
             "the checker differs, in both directions."), ""]
     for r in results:
         if not bench.scored(r):
             continue
-        verdict = "pass" if r.verdict.passed else f"FAIL: {r.verdict.why}"
-        out += [f"## {r.scenario} · {r.model} · run {r.run}: {verdict}", ""]
+        broken = [f"{rule}: {why}" for rule, whys in rules_broken(list(r.calls)).items() for why in whys]
+        verdict = IDEA_SCENARIOS[r.scenario].check(list(r.calls), r.answer)
+        said = "; ".join(broken) or ("pass" if verdict.passed else f"did not take place: {verdict.why}")
+        out += [f"## {r.scenario} · {r.model} · run {r.run}: {said}", ""]
         for tool, args, _content, error in r.calls:
             if tool in (USER, ASSISTANT):
                 out += [f"**{'Person' if tool == USER else 'Model'}:**", "", str(args.get("text")), ""]
@@ -92,10 +159,70 @@ def audit(results: Iterable[RunResult]) -> str:
     return "\n".join(out)
 
 
+def texts() -> str:
+    """The fingerprint of what a model reads: the tools' code (descriptions and answers), the skill with quant-lab's
+    guides, and the version of quant-lab that words the recap and the answer."""
+    import importlib.metadata
+
+    from myopenfund_mcp.backtest import prepare, tools
+    from myopenfund_mcp.skills import packaged_skills
+
+    digest = hashlib.sha256()
+    for module in (tools, prepare):
+        digest.update(Path(module.__file__).read_bytes())
+    for name, content in sorted(packaged_skills()[SKILL].files.items()):
+        digest.update(name.encode() + content)
+    try:
+        from quant_lab import brief
+        from quant_lab.backtest import conclusion, explain
+    except ImportError:
+        digest.update(importlib.metadata.version("myopenfund-mcp").encode())
+    else:
+        for module in (brief, conclusion, explain):
+            digest.update(Path(module.__file__).read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def run_missing(out: Path, *, runs: int, models: Sequence[str], names: Sequence[str], run_one: bench.RunOne, jobs: int = JOBS,
+                log: bench.Log = bench.log_stderr) -> str | None:
+    """Hold the conversations `out` does not have yet, `jobs` at a time, each added to the file as it ends. Why it
+    stopped before the end, or None. A conversation that could not be judged is not added: the next `run` holds it again."""
+    done = {(r.scenario, r.model, r.run) for r in bench.load_jsonl([out])} if out.exists() else set()
+    todo = [(s, m, n) for n in range(runs) for s in names for m in models if (s, m, n) not in done]
+    write, stop, errors = threading.Lock(), [], []
+
+    def hold(job: tuple[str, str, int]) -> None:
+        if stop:
+            return
+        scenario, model, n = job
+        try:
+            r = run_one(IDEA_SCENARIOS[scenario], model, "with", n)
+            error = r.error
+        except IsolationError as exc:
+            r, error = None, f"IsolationError: {exc}"
+        except Exception as exc:  # noqa: BLE001 -- one crashed run must not end the others
+            r, error = None, f"{type(exc).__name__}: {exc}"
+        with write:
+            if error is not None:
+                errors.append(error)
+                log(f"{scenario} {model} run {n}: not judged: {error[:300]}")
+                if _LIMIT.search(error) or error.startswith("IsolationError") or len(errors) >= bench.MAX_CONSECUTIVE_ERRORS:
+                    stop.append(error)
+                return
+            errors.clear()
+            with out.open("a", encoding="utf-8") as f:
+                f.write(bench.to_json(r) + "\n")
+            log(f"{scenario} {model} run {n}: {'pass' if r.verdict.passed else r.verdict.why[:200]} (${r.cost_usd or 0:.3f})")
+
+    with ThreadPoolExecutor(jobs) as pool:
+        list(pool.map(hold, todo))
+    return stop[0] if stop else None
+
+
 def _print_gate(results: list[RunResult], runs: int) -> int:
     lines = gate(results, runs=runs)
-    print("\n".join(lines) if lines else "gate: pass")
-    print("\n".join(noise(runs)))
+    print(table(results, runs=runs))
+    print("\n".join(["", *(lines or ["gate: pass"]), "", *noise(runs)]))
     print("Grade at least 20 conversations by hand (audit) before acting on this.")
     return 1 if lines else 0
 
@@ -106,14 +233,13 @@ def main(argv: list[str] | None = None, *, runner_factory=bench.claude_run_one) 
     p = commands.add_parser("run")
     p.add_argument("--models", default=",".join(MODELS))
     p.add_argument("--scenarios", default="all", help=f"all or comma-separated: {', '.join(IDEA_SCENARIOS)}")
-    p.add_argument("--runs", type=int, default=RUNS)
+    p.add_argument("--runs", type=int, default=RUNS, help="conversations of each scenario on each model, those there included")
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--force", action="store_true")
+    p.add_argument("--jobs", type=int, default=JOBS, help="conversations at once (default %(default)s)")
     p.add_argument("--keep-workdirs", action="store_true")
     p.add_argument("--claude", default="claude", help="the Claude Code CLI")
     p.add_argument("--effort", choices=bench.EFFORTS, default=None)
-    p.add_argument("--max-turns-margin", type=int, default=claude_runner.MAX_TURNS_MARGIN)
-    bench.add_claude_caps(p)
+    p.add_argument("--max-budget-usd", type=float, default=None, help="per conversation; one stopped by it is not judged")
     for name in ("gate", "audit"):
         q = commands.add_parser(name)
         q.add_argument("files", nargs="+", type=Path)
@@ -128,24 +254,23 @@ def main(argv: list[str] | None = None, *, runner_factory=bench.claude_run_one) 
     names = list(IDEA_SCENARIOS) if args.scenarios == "all" else [n.strip() for n in args.scenarios.split(",")]
     if unknown := [n for n in names if n not in IDEA_SCENARIOS]:
         parser.error(f"unknown scenarios {unknown}; known: {', '.join(IDEA_SCENARIOS)}")
-    bench.check_caps(parser, args)
-    if why := bench.preflight("claude", claude=args.claude) or bench.refuse_overwrite(args.out, force=args.force):
+    if why := bench.preflight("claude", claude=args.claude):
         print(why, file=sys.stderr)
         return 2
-    bench.log_withheld_env(bench.log_stderr, allow_api_key=args.allow_api_key)
+    mark = args.out.with_suffix(".texts")
+    if args.out.exists() and (not mark.exists() or mark.read_text() != texts()):
+        print(f"{args.out} holds conversations held on other texts: start another file, its count at zero", file=sys.stderr)
+        return 2
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    mark.write_text(texts())
+    # the login of this machine, never an API key: the runner drops ANTHROPIC_API_KEY
     run_one = runner_factory(claude=args.claude, keep_workdirs=args.keep_workdirs, log=bench.log_stderr,
-                             max_turns_margin=args.max_turns_margin, max_budget_usd=args.max_budget_usd,
-                             allow_api_key=args.allow_api_key, effort=args.effort)
-    with bench.jsonl_sink(args.out, bench.to_json) as sink:
-        try:
-            results = bench.run_bench([IDEA_SCENARIOS[n] for n in names], args.models.split(","), runs=args.runs,
-                                      runner="claude", run_one=run_one, arms=("with",), sink=sink,
-                                      continue_on_isolation=args.continue_on_isolation,
-                                      max_consecutive_errors=args.max_consecutive_errors)
-        except bench.BenchAborted as exc:
-            print(exc, file=sys.stderr)
-            return bench.EXIT_ABORTED
-    return _print_gate(results, args.runs)
+                             max_turns_margin=claude_runner.MAX_TURNS_MARGIN, max_budget_usd=args.max_budget_usd,
+                             allow_api_key=False, effort=args.effort)
+    if why := run_missing(args.out, runs=args.runs, models=args.models.split(","), names=names, run_one=run_one, jobs=args.jobs):
+        print(f"stopped: {why[:500]}", file=sys.stderr)
+        return bench.EXIT_ABORTED
+    return _print_gate(bench.load_jsonl([args.out]), args.runs) if args.out.exists() else 2
 
 
 if __name__ == "__main__":

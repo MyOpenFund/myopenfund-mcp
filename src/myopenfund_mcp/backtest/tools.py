@@ -96,7 +96,7 @@ When state is "completed", `text` is the answer, in order: copy it as it is, a w
 words of your own. Reason: its sentences \
 say what the figures can and cannot show, and a warning says why they cannot be trusted as they are. Then add the try \
 number, answer.try_number. You may always offer the full report (backtest_report). Of new tests, offer only what \
-answer.next offers. Reason: trying versions until one looks good is how a backtest finds luck. `do_next` is for you."""
+answer.next offers, in the words of its `plain`. Reason: trying versions until one looks good is how a backtest finds luck. `do_next` is for you."""
 
 REPORT = """The full report of a completed test, as a page. Call it when the person asks to open or see the report. \
 On the person's own computer it opens in their browser and `path` is the file. On a remote server `uri` is the \

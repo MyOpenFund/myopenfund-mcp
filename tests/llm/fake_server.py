@@ -24,6 +24,32 @@ for path in (HERE.parent, HERE):  # tests/ (test_filings_indexer, fakes), tests/
         sys.path.insert(0, str(path))
 
 
+#: a provider's keys, whose presence would let a tool ask it for prices
+PROVIDER_KEYS = ("TIINGO_API_KEY", "MASSIVE_API_KEY")
+
+
+def go_offline() -> None:
+    """No request may leave this process, whatever a scenario lets a tool do: the keys go, and a connection to
+    anything but this machine is refused."""
+    import socket
+
+    for name in PROVIDER_KEYS:
+        os.environ.pop(name, None)
+    real = socket.socket.connect
+
+    def connect(self, address):
+        if self.family != getattr(socket, "AF_UNIX", None) and address[0] not in ("127.0.0.1", "::1", "localhost"):
+            raise OSError("a bench server is offline")
+        return real(self, address)
+
+    socket.socket.connect = connect
+    socket.getaddrinfo = _refuse
+
+
+def _refuse(*_args, **_kwargs):
+    raise OSError("a bench server is offline")
+
+
 def main(argv: list[str] | None = None) -> int:
     from scenarios import IDEA_SCENARIOS, SCENARIOS, close_server, make_server
 
@@ -34,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skills", required=True, choices=("on", "off"))
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s")
+    go_offline()
     terminated = False
 
     def on_sigterm(*_):

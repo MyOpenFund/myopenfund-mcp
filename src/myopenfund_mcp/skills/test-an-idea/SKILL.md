@@ -31,7 +31,7 @@ Read `from_idea_to_test.md` in this skill before the first question: it says wha
 ## Rules, and why
 
 - **Say a weakness once.** Two sentences on what is weak and what would be better, then follow the person: it is their idea.
-- **Never offer another version to improve a result.** Of new tests, offer only what `next` in `answer` offers. Trying versions until one looks good is how a backtest finds luck. The person may ask for as many as they like: say the number of the try.
+- **Never offer another version to improve a result.** Of new tests, offer only what `next` in `answer` offers, in its own words (`plain`). Trying versions until one looks good is how a backtest finds luck. The person may ask for as many as they like: say the number of the try.
 - **A new version keeps its `idea_id`**, its period and its prices. Send all the other choices again. A new name would hide the earlier tries.
 - **`refresh_data` only when the person asks for newer prices**: it counts as a new try when the prices changed.
 - **Never ask for a key in the conversation.** When one is missing, the error names the setting to fill on this server.

@@ -921,7 +921,11 @@ async def test_the_answer_is_named_apart_from_what_to_do(settings, tmp_path):
         tools = {t.name: t for t in await c.list_tools()}
     for result in (plan, status, report):
         assert "next" not in result and result["do_next"]
-    assert isinstance(status["answer"]["next"], list)
+    steps = status["answer"]["next"]
+    assert steps and all(step["plain"][1:] in status["text"] for step in steps)  # said as quant-lab words them
+    questions = [status["text"].index(q) for q in ("Does it gain?", status["answer"]["gain"], "Can we conclude?",
+                                                   status["answer"]["conclusion"])]
+    assert questions == sorted(questions)
     text = tools["backtest_status"].description
     assert "`text` is the answer, in order" in text and "try number" in text and "backtest_report" in text
     assert "answer.worst_fall" not in text  # not listed a second time

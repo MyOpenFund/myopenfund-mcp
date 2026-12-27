@@ -195,7 +195,7 @@ def _result_text(content: object) -> str:
 def parse_stream(lines: Iterable[str], *, transcript: bool = False) -> ParsedStream:
     """Read Claude Code's stream-json output (one JSON event per line). `transcript`: a conversation, whose calls
     also hold, in order, what the person said (`SAID` lines, written by `_converse`), each text of the model and its
-    calls of built-in tools (reading the skill's files)."""
+    calls of built-in tools (loading a skill, reading its files)."""
     parsed = ParsedStream()
     prefix = f"mcp__{SERVER}__"
     pending: dict[str, tuple[str, dict, int]] = {}  # tool_use id -> (name, input, round)
@@ -256,6 +256,8 @@ def parse_stream(lines: Iterable[str], *, transcript: bool = False) -> ParsedStr
         if name == SKILL_TOOL:
             if not failed and isinstance(args.get("skill"), str):
                 parsed.skills_loaded.append(args["skill"])
+                if transcript:
+                    parsed.call_rounds.append((name, args, None, None, round_no))
             elif transcript and failed:
                 parsed.call_rounds.append((name, args, None, text, round_no))
         elif transcript and not name.startswith(prefix):  # Read, on the skill's own files
