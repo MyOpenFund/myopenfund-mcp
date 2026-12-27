@@ -76,6 +76,8 @@ counted together, and a new name would hide the earlier tries. The version keeps
 SIGNAL = """When to buy, sell and get out: {"model": {"name": "rule", "params": {...}}}.
 Conditions: long_when, short_when, hold ("none": in only while the condition is true, or "until_opposite"), exit_when \
 (only with "until_opposite"), define (names for formulas). \
+Do not add an exit_when that can never be true, such as "close < 0": hold_max alone ends a position, that many sessions \
+after its last signal. \
 Example: {"define": {"middle": "average(close, 20)", "width": "2 * stdev(close, 20)"}, "long_when": "close < \
 middle - width", "short_when": "close > middle + width", "hold": "until_opposite"}.
 To rank instruments use score instead of conditions, for example {"score": "change(close, 252)"}, with \
@@ -158,8 +160,8 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
             "First day, only if the person gave one. Omitted: the longest history there is"))] = None,
         end: Annotated[dt.date | None, Field(description="Last day, only if the person gave one")] = None,
         brief: Annotated[Block | None, Field(description=(
-            "reason: why the idea would earn money, only if the person said it, in their words. Do not write one "
-            "yourself, nor repeat the rule: the recap quotes it as theirs. asked_for: what they said they want to see first, "
+            "reason: why the idea would earn money, only if the person said it, in their words; else leave it out. The idea "
+            "itself (\"buy when it falls 5%\") is not a reason: the recap would quote it as theirs. asked_for: what they said they want to see first, "
             "omitted if they did not say, among cagr, volatility, max_drawdown, sharpe_naive, sortino, calmar, hit_rate, turnover_annual, costs. decided: "
             "\"default\" for each choice that is yours, by its place: {\"start\": \"default\", \"costs_bp\": "
             "\"default\"}"))] = None,

@@ -17,7 +17,7 @@ Read `from_idea_to_test.md` in this skill before the first question: it says wha
 1. **Ask only what is missing**, one question at a time. Often one to three questions are enough, because the defaults settle the rest. If the person says "test it anyway", stop asking.
 2. **Prepare.** `backtest_prepare(signal={...}, instruments=['SPY'], idea_id='bollinger-spy', brief={...})`. It runs nothing.
    - Mark every choice that is yours as "default" in `decided`, inside `brief`. Reason: the recap says who chose what, and an unmarked choice is shown as the person's. Never mark what they said: in "above its 20-day average" the 20 days are theirs.
-   - `asked_for`, inside `brief`, only when the person said what they want to see. `reason`, only when the person said why it would earn money: the recap quotes it as theirs.
+   - `asked_for`, inside `brief`, only when the person said what they want to see. `reason`, only when the person said why it would earn money; the idea itself is not a reason, and the recap would quote it as theirs.
    - When they want to beat something ("beat the S&P 500"), write `benchmark='SPY'` and nothing more: its prices are found for you, and it is compared with, not bought. Add it to `instruments` only if the idea buys it too. When their words leave it open, ask "make money, or beat something?" once, or omit it.
    - For the person's own prices, pass `file` instead of tickers. For an index, take a fund that follows it, and say so.
    - `questions` not empty: ask them, then prepare again. Never replace an instrument, a period or a signal by yourself, because that is another test.

@@ -435,6 +435,15 @@ async def test_tries_kept_in_the_home_folder_are_not_ours(settings, market, monk
     assert plan["recap"] and asked == []
 
 
+async def test_the_answer_says_what_simply_holding_made(settings, tmp_path):
+    """Beside the return at the rule's average position: a model called that one "simply holding" (second bench)."""
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
+        run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+        status = await finished(c, run_id)
+    assert "holding it at that average position" in status["text"] and "; simply holding it " in status["text"]
+
+
 async def test_an_index_the_idea_buys_too_is_bought(settings, market):
     """Five funds, one of them the index to beat: quant-lab alone would leave it out of what is bought."""
     market.live = {"QQQ", "SPY"}
