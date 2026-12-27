@@ -36,6 +36,12 @@ MARKET_BUSY = "market_busy"
 TOO_MANY_INSTRUMENTS = "too_many_instruments"
 UNKNOWN_SOURCE = "unknown_source"  # a source code (source=, MOF_MARKET_PRECEDENCE) the store does not know
 AMBIGUOUS_SOURCE = "ambiguous_source"  # two file sources on one instrument, none ordered
+# backtest_* tools
+UNKNOWN_PLAN = "unknown_plan"
+PLAN_CHANGED = "plan_changed"
+UNKNOWN_RUN = "unknown_run"
+BACKTEST_BUSY = "backtest_busy"
+FILE_NOT_ALLOWED = "file_not_allowed"
 
 
 #: Codes that mean "call again later", not a failure: FastMCP logs them at INFO, not ERROR, so a

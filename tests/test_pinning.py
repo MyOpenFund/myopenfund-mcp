@@ -89,7 +89,7 @@ def test_constraints_pin_siblings_inside_ranges():
     siblings = _specifiers()
     assert set(siblings) == {"myopenfund-vault-query", "myopenfund-open-data-store",
                              "myopenfund-company-corpus", "myopenfund-rag-engine",
-                             "myopenfund-market-data"}
+                             "myopenfund-market-data", "myopenfund-quant-lab"}
     pins = checker.read_constraints(ROOT / "constraints.txt")
     for name, req in siblings.items():
         assert name in pins, f"{name} is not pinned in constraints.txt"

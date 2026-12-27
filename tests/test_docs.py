@@ -100,6 +100,9 @@ FIELDS = {
     "MOF_MARKET_MAX_INSTRUMENTS": "market_max_instruments", "MOF_MARKET_MAX_ROWS": "market_max_rows",
     "MOF_MARKET_LIVE_TIMEOUT_S": "market_live_timeout_s", "MOF_MARKET_LIVE_CONCURRENCY": "market_live_concurrency",
     "MOF_MARKET_PRECEDENCE": "market_precedence",
+    "MOF_BACKTEST_DIR": "backtest_dir", "MOF_BACKTEST_DATA_DIR": "backtest_data_dir",
+    "MOF_BACKTEST_CONCURRENCY": "backtest_concurrency", "MOF_BACKTEST_TIMEOUT_S": "backtest_timeout_s",
+    "MOF_BACKTEST_LIVE_WARN": "backtest_live_warn", "MOF_BACKTEST_OPEN": "backtest_open",
     "MOF_MCP_REDACT_KEEP_QUERY": "redact_keep_query",
 }
 

@@ -45,6 +45,9 @@ market = [
   "myopenfund-market-data>=0.3.0,<0.4",
   "myopenfund-open-data-store[reader]>=0.6.0,<0.7",
 ]
+# [backtest]: test a trading idea (quant-lab runs the test; its [market] extra reads the prices).
+# 0.2.0: the first release with formulas as signals, quant_lab.connect and quant_lab.brief.
+backtest = ["myopenfund-quant-lab[market]>=0.2.0,<0.3"]
 dev = ["pytest>=8.3", "ruff>=0.6", "pyyaml>=6"]
 
 [project.urls]
