@@ -160,3 +160,20 @@ def test_a_metric_takes_the_latest_filing_of_its_period():
                                             ("pure", None), ("", None), (None, None)])
 def test_unit_currency(unit, currency):
     assert unit_currency(unit) == currency
+
+
+def test_a_ratio_never_links_to_the_other_currencys_filing():
+    from myopenfund_mcp.companies.tools import _latest_filings_in, _metric_filing
+
+    end, old, new = dt.date(2022, 12, 31), "0000000001-23-000001", "0000000001-24-000001"
+
+    def row(freq, unit, accn, day=end):
+        return {"valid_date": day, "frequency": freq, "unit": unit, "filing_ref": accn,
+                "known_at": dt.datetime(int("20" + accn[11:13]), 3, 1, tzinfo=dt.UTC)}
+
+    # the EUR year has no balance in EUR: neither the USD balance nor the share count dates its ratios
+    rows = [row("annual", "EUR", old), row("instant", "USD", new), row("annual", "shares", new)]
+    metric = {"period_end": end, "frequency": "annual"}
+    assert _metric_filing(_latest_filings_in(rows, "EUR"), metric) == old
+    assert _metric_filing(_latest_filings_in(rows, "USD"), metric) == new
+    assert _metric_filing(_latest_filings_in(rows[2:], "EUR"), metric) == new  # nothing else: better than no link

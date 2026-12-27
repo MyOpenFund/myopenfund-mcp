@@ -55,16 +55,54 @@ def _facts() -> dict:
         "OperatingIncomeLoss": {"USD": [_flow(200_000_000, 2022, F23), _flow(220_000_000, 2023, F23)]},
         "Assets": {"EUR": [_balance(5_000_000_000, 2022, F22)],
                    "USD": [_balance(5_500_000_000, 2022, F23), _balance(6_000_000_000, 2023, F23)]},
+        "Liabilities": {"USD": [_balance(2_000_000_000, 2022, F23), _balance(2_100_000_000, 2023, F23)]},
+        # a share count has no currency, and the USD filing gives the EUR years' again
+        "WeightedAverageNumberOfDilutedSharesOutstanding": {"shares": [
+            _flow(10_000_000, 2022, F22), _flow(10_000_000, 2022, F23), _flow(11_000_000, 2023, F23)]},
+    })
+
+
+#: semiannual in EUR, then quarters in USD: the half-year and the (comparative) quarter that end on
+#: 2022-06-30 are published in two currencies
+H1, FY, Q2, FY2 = "0000000088-22-000001", "0000000088-23-000001", "0000000088-23-000002", "0000000088-24-000001"
+MIXCO = "0000000088"
+MIX_FILINGS = [
+    (FY2, "2024-03-01T12:00:00.000Z", "10-K", "2024-03-01", "2023-12-31"),
+    (Q2, "2023-08-10T12:00:00.000Z", "10-Q", "2023-08-10", "2023-06-30"),
+    (FY, "2023-03-01T12:00:00.000Z", "10-K", "2023-03-01", "2022-12-31"),
+    (H1, "2022-08-10T12:00:00.000Z", "10-Q", "2022-08-10", "2022-06-30"),
+]
+
+
+def _mix(val, start, end, accn):
+    form, filed = next((f[2], f[3]) for f in MIX_FILINGS if f[0] == accn)
+    return point(val, end, start=start, accn=accn, form=form, filed=filed, fy=int(end[:4]))
+
+
+def _mix_facts() -> dict:
+    def flows(scale):
+        return {"EUR": [_mix(500 * scale, "2022-01-01", "2022-06-30", H1), _mix(1000 * scale, "2022-01-01", "2022-12-31", FY)],
+                "USD": [_mix(280 * scale, "2022-04-01", "2022-06-30", Q2), _mix(290 * scale, "2023-01-01", "2023-03-31", Q2),
+                        _mix(300 * scale, "2023-04-01", "2023-06-30", Q2), _mix(1300 * scale, "2023-01-01", "2023-12-31", FY2)]}
+    return companyfacts(MIXCO, "MIXCO NV", {
+        REV: flows(1_000_000), "NetIncomeLoss": flows(100_000),
+        "Assets": {"EUR": [_mix(5_000_000_000, None, "2022-06-30", H1)],
+                   "USD": [_mix(5_400_000_000, None, "2022-06-30", Q2), _mix(6_000_000_000, None, "2023-12-31", FY2)]},
+        "Liabilities": {"USD": [_mix(2_400_000_000, None, "2022-06-30", Q2)]},
     })
 
 
 @pytest.fixture
 def ask():
-    listed = {**tickers_file(), "77": {"cik_str": int(EURCO), "ticker": "EURC", "title": "EURCO NV"}}
+    listed = {**tickers_file(), "77": {"cik_str": int(EURCO), "ticker": "EURC", "title": "EURCO NV"},
+              "88": {"cik_str": int(MIXCO), "ticker": "MIXC", "title": "MIXCO NV"}}
     served = {**routes(), TICKERS_URL: json.dumps(listed).encode(),
               SUBMISSIONS_URL.format(cik=EURCO): json.dumps(submissions_main(
                   EURCO, name="EURCO NV", tickers=("EURC",), filings=FILINGS)).encode(),
-              COMPANYFACTS_URL.format(cik=EURCO): json.dumps(_facts()).encode()}
+              COMPANYFACTS_URL.format(cik=EURCO): json.dumps(_facts()).encode(),
+              SUBMISSIONS_URL.format(cik=MIXCO): json.dumps(submissions_main(
+                  MIXCO, name="MIXCO NV", tickers=("MIXC",), filings=MIX_FILINGS)).encode(),
+              COMPANYFACTS_URL.format(cik=MIXCO): json.dumps(_mix_facts()).encode()}
     settings = Settings(companies_source="sec", sec_contact="test@example.invalid", sec_call_budget_s=20)
     live = LiveSource(FakeSec(served), settings, now=lambda: datetime(2026, 11, 25, tzinfo=UTC))
 
@@ -139,7 +177,36 @@ async def test_a_concept_filed_only_in_another_currency_is_named(ask):
     assert (await ask(concepts=["revenue"], frequency="annual"))["currency_dropped"] == []
 
 
-async def test_a_row_without_money_has_no_currency_and_one_currency_nothing_to_say(ask):
+async def test_a_share_count_has_no_currency_and_does_not_date_a_ratio(ask):
+    """The EUR year's share count comes from the later USD filing; its ratios still link to the EUR one."""
+    res = await ask(metrics=["net_margin", "roa"], frequency="annual", period_from="2022-01-01", period_to="2022-12-31")
+    (shares,) = [r for r in res["rows"] if r["key"] == "wavg_shares_diluted"]
+    assert shares["currency"] is None and shares["filing_ref"] == F23
+    metrics = [r for r in res["rows"] if r["kind"] == "metric"]
+    assert {r["key"] for r in metrics} == {"net_margin", "roa"}
+    assert {r["filing_url"][-18:] for r in metrics} == {F22.replace("-", "")}
+
+
+async def test_balances_on_a_date_two_currencies_share_follow_the_period_asked_for(ask):
+    half = await ask(companies=[MIXCO], metrics=["net_margin"], frequency="semiannual", period_from="2022-01-01")
+    assert {r["currency"] for r in half["rows"]} == {"EUR"}
+    assert _values(half, "assets", "concept") == {"2022": (5_000_000_000, "EUR")}
+    assert [d["concepts"] for d in half["currency_dropped"]] == [["liabilities"]]
+    (margin,) = [r for r in half["rows"] if r["kind"] == "metric"]
+    assert margin["filing_url"].endswith(H1.replace("-", ""))
+    quarter = await ask(companies=[MIXCO], concepts=["assets"], frequency="quarterly", period_to="2022-12-31")
+    assert _values(quarter, "assets", "concept") == {"2022": (5_400_000_000, "USD")}
+
+
+async def test_balance_sheet_values_alone_name_what_is_restated_and_dropped(ask):
+    res = await ask(frequency="instant", include_restated=True)
+    assert _values(res, "assets", "restated_concept") == {"2022": (5_500_000_000, "USD")}
+    assert [(p["period_end"], p["restated_currency"]) for p in res["restated_periods"]] == [("2022-12-31", "USD")]
+    # balances only: the dropped operating income is not a balance-sheet value
+    assert [(d["period_end"], d["concepts"]) for d in res["currency_dropped"]] == [("2022-12-31", ["liabilities"])]
+
+
+async def test_one_currency_nothing_to_say(ask):
     res = await ask(companies=["AAPL"], metrics="all", include_restated=True, period_to="2024-12-31")
     assert res["restated_periods"] == res["currency_dropped"] == []
     assert res["rows"] and {r["currency"] for r in res["rows"]} == {"USD"}

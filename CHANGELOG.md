@@ -23,9 +23,8 @@ to its version and date. The upgrade notes of each release, with the commands to
   published later no longer answers a question about a past date (`period_to` filters the report period). A filing
   without a filing day is left out; when every fetched filing was filed later the answer is `[not_found]`, saying
   so. The result repeats `filed_to`.
-
-- `companies_fundamentals` says which currency each figure is in: every row carries `currency` (`null` on a value
-  that is not money; on a ratio, its period's). For a company that changed its reporting currency:
+- `companies_fundamentals` says which currency each figure is in: every row carries `currency` (`null` on a
+  concept that is not money; on a metric, its period's). For a company that changed its reporting currency:
   `restated_periods` lists the periods it restated in the latest one, `include_restated` returns those figures
   (kinds `restated_concept` and `restated_metric`, the filer's own, never converted), and `currency_dropped`
   names the concepts a period has only in another currency, so without a row.
