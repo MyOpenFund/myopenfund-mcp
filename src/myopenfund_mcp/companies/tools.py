@@ -11,6 +11,7 @@ read concurrently.
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Collection
 from functools import cache
 from typing import Annotated, Literal, get_args
 
@@ -47,7 +48,7 @@ from .common import (
     store_call,
     time_budget,
 )
-from .display import derived_note, display_value
+from .display import derived_note, display_value, unit_currency
 from .router import (
     LIVE,
     STORE,
@@ -74,6 +75,10 @@ FUNDAMENTALS_FREQUENCY_DESCRIPTION = (
     "values are not output here; read them in companies_facts.")
 FACTS_FREQUENCY_DESCRIPTION = ("The fact's own period as filed (balance-sheet values are 'instant'; "
                                "'ytd9' = 9-month year-to-date); omitted = all")
+#: company-corpus's PeriodSummary frequency -> the rows'
+_STORE_FREQUENCY = {"semi-annual": "semiannual"}
+#: the order of a period's rows by kind: the published series, then the restated one
+_KIND_ORDER = {"concept": 0, "metric": 1, "restated_concept": 2, "restated_metric": 3}
 MAX_QUERY_CHARS = 200
 #: one company identifier (CIK, ticker, entity_id); same bound as companies_resolve's query
 CompanyId = Annotated[str, Field(max_length=MAX_QUERY_CHARS)]
@@ -103,10 +108,52 @@ def _without_rows(hits: list[dict], rows: list[dict]) -> list[dict]:
     return [{"cik": h["cik"], "name": h["current_name"]} for h in hits if h["cik"] not in present]
 
 
+def _broad(r: dict) -> dict:
+    """``broad_definition``, only when true: company-corpus filled an IFRS capex from a line that holds more
+    than property, plant and equipment, or a metric rests on such a value."""
+    return {"broad_definition": True} if r.get("broad_definition") else {}
+
+
+def _display(r: dict) -> str | None:
+    """The row's ``display``, saying "(broad definition)" (company-corpus's words) when it is one: the text is
+    copied as is into tables, away from the row's other keys."""
+    text = display_value(r["value"], r["unit"])
+    return f"{text} (broad definition)" if text and r.get("broad_definition") else text
+
+
 def _with_note(row: dict) -> dict:
     """``row`` plus its ``derived_note``, only when ``derived`` is set (the key is absent otherwise)."""
     note = derived_note(row)
     return {**row, "derived_note": note} if note else row
+
+
+def _period_currencies(summaries: list, *, restated: bool) -> dict[tuple, str]:
+    """``(period end, frequency) -> currency`` of the published series, or of the restated one: what a
+    ratio's row says, its unit (``%``, ``x``) naming none."""
+    out: dict[tuple, str] = {}
+    for s in summaries:
+        s = s.restated if restated else s
+        if s is not None and s.period_end is not None:
+            out.setdefault((s.period_end, _STORE_FREQUENCY.get(s.frequency, s.frequency)), s.currency)
+    return out
+
+
+def _currencies(cik: str, name: str, summaries: list, in_scope, concepts: Collection[str] | None
+                ) -> tuple[list[dict], list[dict]]:
+    """``(currency_dropped, restated_periods)`` of one company, for the periods in scope: the concepts
+    (among ``concepts``; None = all) a period has in another currency only, so without a row, and the
+    periods the company restated in its latest presentation currency, whatever the concepts."""
+    dropped, restated = [], []
+    for s in summaries:
+        freq = _STORE_FREQUENCY.get(s.frequency, s.frequency)
+        if s.period_end is None or not in_scope(s.period_end, freq):
+            continue
+        period = {"cik": cik, "name": name, "period_end": s.period_end, "frequency": freq, "currency": s.currency}
+        if named := sorted(c for c in s.currency_dropped if concepts is None or c in concepts):
+            dropped.append({**period, "concepts": named})
+        if s.restated is not None:
+            restated.append({**period, "restated_currency": s.restated.currency})
+    return dropped, restated
 
 
 def _latest_filings(concept_rows: list[dict]) -> dict[tuple, tuple]:
@@ -121,6 +168,15 @@ def _latest_filings(concept_rows: list[dict]) -> dict[tuple, tuple]:
             if k not in out or _later(mine, out[k]):
                 out[k] = mine
     return out
+
+
+def _latest_filings_in(concept_rows: list[dict], currency: str | None) -> dict[tuple, tuple]:
+    """:func:`_latest_filings` for the ratios in ``currency`` of a company that changed currency: its
+    money rows in that currency only. The others (a share count the filing after the change gives
+    again) would link a ratio to a filing in the other currency; they count on a date that has nothing else."""
+    own = _latest_filings([r for r in concept_rows if unit_currency(r["unit"]) == currency])
+    dated = {day for day, _ in own}
+    return {**{k: v for k, v in _latest_filings(concept_rows).items() if k[0] not in dated}, **own}
 
 
 def _later(a: tuple, b: tuple) -> bool:
@@ -265,10 +321,13 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
                           budget_s=budget.live_wait(), **kwargs)
 
     @cache
-    def catalogs() -> tuple[dict[str, str], frozenset[str]]:
-        """Concept labels by key and metric keys: company-corpus's dictionary, read once."""
-        return ({c["key"]: c["label"] for c in router.concept_catalog()},
-                frozenset(m["key"] for m in router.metric_catalog()))
+    def catalogs() -> tuple[dict[str, str], frozenset[str], frozenset[str]]:
+        """Concept labels by key, metric keys and the balance-sheet concepts: company-corpus's
+        dictionary, read once."""
+        concepts = router.concept_catalog()
+        return ({c["key"]: c["label"] for c in concepts},
+                frozenset(m["key"] for m in router.metric_catalog()),
+                frozenset(c["key"] for c in concepts if c.get("instant")))
 
     def check(companies, period_from, period_to, limit, cursor) -> tuple[int, int]:
         """Arguments every multi-company tool shares, checked before any store work: (page, offset)."""
@@ -388,6 +447,10 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
             description="Ratios computed by company-corpus, e.g. 'net_margin', 'roe', 'roe_ttm', "
                         "'net_debt_to_ebitda_ttm'; 'all' (or ['all']) = every one; omitted = none")] = None,
         frequency: Annotated[Frequency | None, Field(description=FUNDAMENTALS_FREQUENCY_DESCRIPTION)] = None,
+        include_restated: Annotated[bool, Field(
+            description="Also return the periods in `restated_periods` as the company restated them in its latest "
+                        "reporting currency (kinds 'restated_concept' and 'restated_metric'); use it to compare "
+                        "years across a currency change")] = False,
         period_from: Annotated[dt.date | None, Field(description="Period end on or after, YYYY-MM-DD")] = None,
         period_to: Annotated[dt.date | None, Field(description="Period end on or before, YYYY-MM-DD")] = None,
         as_of: Annotated[AsOf, Field(description=AS_OF_DESCRIPTION)] = None,
@@ -421,9 +484,15 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         `display` = the value scaled with its unit ('$198.3bn', '36.2%', '1.85x'; null without a
         value); `filing_url` = the EDGAR folder of `filing_ref` (metric row: of the latest filing among
         its period's concept rows); `derived_note`, only when `derived` is set, says in one sentence
-        what the mark means. As filed: Amazon's `annual` rows include trailing twelve-month values from
+        what the mark means. Currency: each period is in the currency it was first published in (`currency`; null
+        on a share count; on a metric, its period's), so it can change from one year to the next: never compare or sum rows of
+        two currencies. `restated_periods` lists the periods the company itself restated in its latest currency
+        (rows with `include_restated`, only the items it restated; never an exchange-rate conversion); `currency_dropped` lists the
+        concepts a period has only in another currency, so without a row. `broad_definition` true (key absent
+        otherwise) = an IFRS capex taken from a line that also includes intangibles, investment property and other
+        non-current assets, or a metric resting on it (`display` ends with "(broad definition)"): say so, and do not compare it with a plain capex. As filed: Amazon's `annual` rows include trailing twelve-month values from
         its 10-Qs (at quarter ends); total_debt may be at face value."""
-        concept_labels, metric_keys = catalogs()
+        concept_labels, metric_keys, balances = catalogs()
         bad = sorted(set(concepts or []) - set(concept_labels))
         if bad:
             raise tool_error(UNKNOWN_CONCEPT, f"unknown {bad}; valid: {', '.join(sorted(concept_labels))}")
@@ -438,18 +507,39 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         # lazy, as the sources import company-corpus. The view applies the derived quarters, the hiding
         # of redundant 6-month inputs and of ytd9, the period provenance and the derived marks
         # (company-corpus 0.4.0); the filters, identity, origin and order stay here.
-        from company_corpus.concepts.view import KIND_CONCEPT, fundamentals_rows
+        from company_corpus.concepts.view import (
+            KIND_CONCEPT,
+            KIND_METRIC,
+            KIND_RESTATED_CONCEPT,
+            KIND_RESTATED_METRIC,
+            fundamentals_rows,
+        )
+
+        series = [(KIND_CONCEPT, KIND_METRIC)]  # (concept kind, metric kind) of the published, then the restated
+        if include_restated:
+            series.append((KIND_RESTATED_CONCEPT, KIND_RESTATED_METRIC))
 
         def in_scope(day, freq):  # a duration period (or, for frequency='instant', a balance-sheet date)
             return (frequency is None or freq == frequency) and _in_range(day, period_from, period_to)
 
-        def keep_concept(r, period_ends):
+        def keep_concept(r, period_ends, currency):
             if concepts and r["concept"] not in concepts:
                 return False
-            # F1's period model: a duration frequency brings the instants dated at its period ends
+            # F1's period model: a duration frequency brings the instants dated at its period ends, in
+            # that period's currency (a period of another frequency may end there in another one)
             if frequency not in (None, "instant") and r["frequency"] == "instant":
-                return r["valid_date"] in period_ends
+                mine, period = unit_currency(r["unit"]), currency.get((r["valid_date"], frequency))
+                return r["valid_date"] in period_ends and (None in (mine, period) or mine == period)
             return in_scope(r["valid_date"], r["frequency"])
+
+        # what `restated_periods` and `currency_dropped` look at: with frequency='instant', the periods
+        # ending on the dates asked for and, for the second, the balance-sheet concepts
+        asked = set(concepts) if concepts else None
+        if frequency == "instant":
+            asked = balances if asked is None else asked & balances
+
+        def listed(day, freq):
+            return _in_range(day, period_from, period_to) if frequency == "instant" else in_scope(day, freq)
 
         async def one(h, routes, budget):
             route, got = routes[h["cik"]], None
@@ -465,58 +555,72 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
             # every concept row takes its period's publication from its summary; metrics come from them
             summaries = (await call(router.source(route).summaries, cik=h["cik"], name=h["current_name"],
                                     rows=sel, vintages=vintages) if sel else [])
-            return route, sel, fundamentals_rows(sel, summaries)
+            return route, sel, summaries, fundamentals_rows(sel, summaries, include_restated=include_restated)
 
-        rows, version = [], None
+        rows, version, dropped, restated = [], None, [], []
         with time_budget(settings, budget_s) as scope:
             budget = _Budget(settings, scope, live_enabled=router.live_enabled)
             hits = await lookup(companies)
             routes = await plan(hits, when, budget)
             found = await per_company(hits, lambda h: one(h, routes, budget))
-            for h, (route, sel, view) in zip(hits, found, strict=True):
+            for h, (route, sel, summaries, view) in zip(hits, found, strict=True):
                 cik, name, origin = h["cik"], h["current_name"], _origin(route)
                 version = version or next((r["dictionary_version"] for r in sel
                                            if r.get("dictionary_version")), None)
-                concept_view = [r for r in view if r["kind"] == KIND_CONCEPT]
-                # ends of this company's included periods (any concept, before the concept filter)
-                period_ends = {r["valid_date"] for r in concept_view if in_scope(r["valid_date"], r["frequency"])}
-                for r in concept_view:
-                    if keep_concept(r, period_ends):
-                        row = {"cik": cik, "name": name, "period_end": r["valid_date"],
-                               "frequency": r["frequency"], "kind": "concept", "key": r["concept"],
-                               "label": concept_labels.get(r["concept"], r["concept"]),
-                               "value": r["value"], "unit": r["unit"],
-                               "display": display_value(r["value"], r["unit"]), "original_tag": r["original_tag"],
-                               "filing_ref": r["filing_ref"], "filing_url": filing_url(cik, r["filing_ref"]),
-                               "source_doc_id": r["source_doc_id"],
-                               "known_at": r["known_at"], "location": r["location"],
-                               "conflict": r["conflict"], "derived": r["derived"],
-                               "period_published": r["period_published"],
-                               "period_accession": r["period_accession"],
-                               **({"candidates": r["candidates"]} if "candidates" in r else {}),
-                               **origin}
-                        rows.append(_with_note(row))
-                latest = _latest_filings(concept_view)
-                for m in view:
-                    if (m["kind"] != KIND_CONCEPT and m["key"] in wanted
-                            and in_scope(m["period_end"], m["frequency"])):
-                        row = {"cik": cik, "name": name, "period_end": m["period_end"],
-                               "frequency": m["frequency"], "kind": "metric", "key": m["key"],
-                               "label": m["label"], "value": m["value"], "unit": m["unit"],
-                               "display": display_value(m["value"], m["unit"]),
-                               "filing_url": filing_url(cik, _metric_filing(latest, m)),
-                               "ttm": m["ttm"], "sector_relevant": m["sector_relevant"],
-                               "derived": m["derived"],
-                               **({"ambiguous_inputs": m["ambiguous_inputs"]}
-                                  if "ambiguous_inputs" in m else {}),
-                               **origin}
-                        rows.append(_with_note(row))
+                of_company = _currencies(cik, name, summaries, listed, asked)
+                dropped += of_company[0]
+                restated += of_company[1]
+                changed = len({p.currency for s in summaries for p in (s, s.restated) if p is not None}) > 1
+                for concept_kind, metric_kind in series:
+                    currency = _period_currencies(summaries, restated=concept_kind != KIND_CONCEPT)
+                    concept_view = [r for r in view if r["kind"] == concept_kind]
+                    # ends of this company's included periods (any concept, before the concept filter)
+                    period_ends = {r["valid_date"] for r in concept_view
+                                   if in_scope(r["valid_date"], r["frequency"])}
+                    for r in concept_view:
+                        if keep_concept(r, period_ends, currency):
+                            row = {"cik": cik, "name": name, "period_end": r["valid_date"],
+                                   "frequency": r["frequency"], "kind": concept_kind, "key": r["concept"],
+                                   "label": concept_labels.get(r["concept"], r["concept"]),
+                                   "value": r["value"], "unit": r["unit"], "currency": unit_currency(r["unit"]),
+                                   "display": _display(r),
+                                   "original_tag": r["original_tag"],
+                                   "filing_ref": r["filing_ref"], "filing_url": filing_url(cik, r["filing_ref"]),
+                                   "source_doc_id": r["source_doc_id"],
+                                   "known_at": r["known_at"], "location": r["location"],
+                                   "conflict": r["conflict"], "derived": r["derived"],
+                                   "period_published": r["period_published"],
+                                   "period_accession": r["period_accession"],
+                                   **_broad(r),
+                                   **({"candidates": r["candidates"]} if "candidates" in r else {}),
+                                   **origin}
+                            rows.append(_with_note(row))
+                    latest = {c: _latest_filings_in(concept_view, c) if changed else _latest_filings(concept_view)
+                              for c in {None, *currency.values()}}
+                    for m in view:
+                        if (m["kind"] == metric_kind and m["key"] in wanted
+                                and in_scope(m["period_end"], m["frequency"])):
+                            in_currency = currency.get((m["period_end"], m["frequency"]))
+                            row = {"cik": cik, "name": name, "period_end": m["period_end"],
+                                   "frequency": m["frequency"], "kind": metric_kind, "key": m["key"],
+                                   "label": m["label"], "value": m["value"], "unit": m["unit"],
+                                   "currency": in_currency,
+                                   "display": _display(m),
+                                   "filing_url": filing_url(cik, _metric_filing(latest[in_currency], m)),
+                                   "ttm": m["ttm"], "sector_relevant": m["sector_relevant"],
+                                   "derived": m["derived"],
+                                   **_broad(m),
+                                   **({"ambiguous_inputs": m["ambiguous_inputs"]}
+                                      if "ambiguous_inputs" in m else {}),
+                                   **origin}
+                            rows.append(_with_note(row))
         rows.sort(key=lambda r: (r["cik"], _newest_first(r["period_end"]), r["frequency"],
-                                 r["kind"] != "concept", r["key"]))
+                                 _KIND_ORDER[r["kind"]], r["key"]))
         chunk, nxt = page_of(rows, page, offset)
         return cap_result({"as_of": when.isoformat(), "dictionary_version": version, "sector": SECTOR,
                            "returned": len(chunk), "total": len(rows), "next_cursor": nxt,
                            "companies_without_rows": _without_rows(hits, rows),
+                           "restated_periods": restated, "currency_dropped": dropped,
                            "rows": rows_to_utc(chunk)}, settings,
                           hint="ask for fewer concepts or metrics, a frequency or a period range")
 

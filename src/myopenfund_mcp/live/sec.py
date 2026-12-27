@@ -43,6 +43,11 @@ class CachedSec:
             log.warning("cache write failed: %s", type(exc).__name__)
         return body, fetched_at
 
+    def evict(self, url: str) -> None:
+        """Forget the body kept for ``url``: a 200 answer company-corpus found not to be the file
+        (``SecNotAFile``), so the next read asks SEC again."""
+        self._cache.drop(cache_key(url))
+
 
 def build_sec(settings: Settings) -> CachedSec | None:
     """None without a contact (no SEC access); otherwise the cached client."""

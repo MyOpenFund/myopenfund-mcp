@@ -269,6 +269,37 @@ where a quarter derived in a year with a filed quarter ends, a fiscal year-end H
 years of a company that later files quarters get their metrics; and competing derivations of one quarter
 give no quarter rather than one picked by row order (since 0.4.4 they give a gap row, see below). Upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the extras you use).
 
+**Upgrading from 0.5.0.** 0.6.0 needs `myopenfund-company-corpus` 0.7, `myopenfund-open-data-store` 0.6 and
+`myopenfund-market-data` 0.3, together: upgrade with `pip install -U "myopenfund-mcp[companies,market]"` (with
+the extras you use). No new setting is required, and it reads a store that is still on an earlier open-data-store:
+only the new columns, asked for by name in `datasets_*`, answer `[unknown_column]` until the store has published a row
+with them. To move the store itself, follow
+[open-data-store's migration notes](https://github.com/MyOpenFund/open-data-store/blob/main/docs/MIGRATION.md). What changes for a client:
+
+- **Figures can move** (company-corpus 0.7.0, `dictionary_version` 3.1.0). A company that changed its reporting
+  currency shows each period in the currency it was first published in (Diageo: 2023 in GBP, 2024 in USD), so read
+  `currency` on each `companies_fundamentals` row before comparing years; `include_restated=true` adds the company's
+  own restated figures. `sga_expense` prefers the SG&A total, `total_debt` counts drawn credit lines and other
+  borrowings, `total_debt_incl_leases` counts finance leases once, and `roe` takes preferred dividends off once.
+  IFRS companies gain a `capex` from a broader line where they file nothing narrower, marked `broad_definition`.
+- **Filing text** is converted better (words some 10-Ks had joined are apart again). Filings already indexed keep the
+  old text and stay searchable; to index them again, stop the server, delete `<MOF_CACHE_DIR>/index/` and fetch
+  them.
+- **New keys**, for a client that compares whole results: `currency`, `restated_periods`, `currency_dropped` and `broad_definition`
+  (`companies_fundamentals`); `companies_without_rows` / `companies_without_results`; `filed_to` and `filing_day_only`
+  (`companies_search_filings`); `instrument_id` (`market_prices` inputs); `server_info.libraries`; and the columns
+  `sic`, `volume_basis` and `volume_exact` in `datasets_*`.
+- **Refused where it was accepted**: a compact `as_of` (`"20250607"`: write `2025-06-07`), and lists over the sizes
+  in the schema.
+- **Filing hits** now give the primary document as `url`, not its EDGAR folder: compare folders to join them with
+  `companies_filings`.
+- **Live Massive prices** from the session of 2026-12-07 on are dated right; 0.5.0 dated them a session early.
+  Fetch again what you kept from it.
+- **`vault_runs_status`** redacts credentials and private addresses in the pipeline texts it relays.
+- **Skills**: `fact-check`, `filing-text` and `point-in-time` changed, so a client may ask once to approve them again.
+
+The [changelog](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/CHANGELOG.md) has the full list.
+
 **Upgrading from 0.4.4.** 0.5.0 adds `as_of` to `market_prices` (see
 [Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices)): the store is read as known then
 (corrections and corporate actions published later are left out), live rows are marked as known now, with an
@@ -988,6 +1019,21 @@ them `0700` for its own uid). Configuration:
   needing a value the company did not file is absent (no row), never computed another way.
   `sum_of_quarters` instead takes FY minus Q1, Q2 and Q3 whenever those three quarters exist, filed or
   derived.
+- **Currency.** Each period of `companies_fundamentals` is in the currency it was first published in, and every
+  row says which (`currency`: null on a concept that is not money, such as a share count; on every metric,
+  the currency of its period). A company that changes its reporting currency therefore changes currency from one year
+  to the next: never compare or sum its rows across the change. When it restated earlier periods in its latest
+  currency, `restated_periods` lists them, and `include_restated=true` adds those figures as rows of kind
+  `restated_concept` and `restated_metric`, with the filing that restated them: the company's own figures, only the
+  items it restated, never an exchange-rate conversion, and unknown before that filing (`as_of`). `currency_dropped` lists, per period, the
+  concepts filed only in another currency: they have no row in that period's currency, which is not "not reported"
+  (another period ending on the same date may show the balance in its own currency). Both lists follow the
+  period and frequency filters, `currency_dropped` the concept filter too, and are empty for a company that never changed currency.
+- **Broad capex.** Some IFRS companies file one line for the purchase of property, plant and equipment together with
+  intangibles, investment property and other non-current assets. When there is no narrower line, `capex` takes it and
+  the row carries `broad_definition: true`, as do the metrics resting on it (free cash flow, capex intensity...). Their
+  `display` ends with "(broad definition)", so that a copied figure keeps the warning. The key is absent on every other row. Such a capex is not comparable with a plain one: drop those rows to keep
+  property, plant and equipment only.
 - **Ready-to-copy fields.** Added next to the existing ones (no field changed): every `companies_facts` and
   `companies_fundamentals` row carries `display`, the value scaled with its unit (currencies in bn or M with at least
   three significant digits, `$198.3bn`, `$2.52bn`, `-$12.3bn`, `512.3M EUR`: a `$` only for USD; `$6.13/share`; `15.2bn shares`; `36.2%`, `1.85x`,
@@ -1028,8 +1074,8 @@ them `0700` for its own uid). Configuration:
 ### Market prices
 
 `market_prices` (namespace `market`) is mounted whenever the `[market]` extra is installed, with no setting
-needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` and
-`myopenfund-open-data-store` 0.4, from PyPI). Without the extra the server starts without the tool
+needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` 0.3 and
+`myopenfund-open-data-store` 0.6, from PyPI). Without the extra the server starts without the tool
 (`server_info` reports `"market": "not installed"`), unless `MOF_MARKET_SOURCE` asks for `store` or `live`,
 which refuses to start. Reading the store (mode `store`, or `auto` with a store) also needs the `[companies]`
 extra and `MOF_COMPANIES_CATALOG`: the market datasets live in the same store as the datasets tools. The
@@ -1117,12 +1163,6 @@ for an input fetched live (a live row does not say when its close became known).
   (`MOF_MARKET_MAX_INSTRUMENTS=10`, `MOF_MARKET_LIVE_TIMEOUT_S=60`), ten Massive instruments do not fit the
   budget (the sixth request would wait past it: `[limit_exceeded]`): ask for at most about 5 per call, or
   raise `MOF_MARKET_LIVE_TIMEOUT_S` (and the client's own tool-call timeout).
-- **Live Massive prices stop at Sunday 2026-12-06 until market-data 0.3.0.** Since the session of 2026-12-07
-  Massive stamps a daily bar on the evening before, and an older market-data dates it by that evening: each
-  session would carry the close of the next one. While the installed market-data is older than 0.3.0, a live
-  Massive fetch (`mode` `live`, or `auto` when the store does not answer) whose `end` is 2026-12-07 or later is
-  `[invalid_argument]` before any request: use `tiingo`, or an earlier `end`. Prices read from the store are
-  not concerned by this check.
 - **Removed settings.** `MOF_MARKET_RESTRICTED_ALLOW`, `MOF_MARKET_NO_RESTRICTED_CLIENTS` and
   `MOF_MARKET_TOOL_ONLY_SOURCES` (an earlier draft's per-client gate) no longer exist: a value left in a
   deployment's environment is ignored, with one warning at start naming it.

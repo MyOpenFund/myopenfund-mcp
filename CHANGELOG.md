@@ -7,6 +7,8 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-27
+
 ### Added
 
 - `myopenfund-mcp --version` prints the installed version and exits, without reading any configuration (#60).
@@ -26,9 +28,28 @@ to its version and date. The upgrade notes of each release, with the commands to
   companies, by up to 36 days) counts from its acceptance day in New York; one fetched by an earlier version counts
   from its filing day until `companies_fetch_filings` is called for it again, and the result counts such filings in
   `filing_day_only`.
+- `companies_fundamentals` says which currency each figure is in: every row carries `currency` (`null` on a
+  concept that is not money; on a metric, its period's). For a company that changed its reporting currency:
+  `restated_periods` lists the periods it restated in the latest one, `include_restated` returns those figures
+  (kinds `restated_concept` and `restated_metric`, the filer's own, never converted), and `currency_dropped`
+  names the concepts a period has only in another currency, so without a row.
+- `companies_fundamentals`: IFRS companies gain a `capex` where they file only a broader purchase line (company-corpus
+  0.7.0); the row, and each metric resting on it, carries `broad_definition: true` (the key is absent otherwise)
+  and a `display` ending with "(broad definition)".
 
 ### Changed
 
+- Needs `myopenfund-company-corpus` 0.7, `myopenfund-open-data-store` 0.6 and `myopenfund-market-data` 0.3
+  (one set: market-data 0.3 needs open-data-store 0.6). Figures can move with company-corpus 0.7.0
+  (concept dictionary 3.1.0): each period is in the currency of its first publication, `sga_expense` prefers the
+  SG&A total, `total_debt` counts drawn credit lines and other borrowings, `total_debt_incl_leases` counts
+  finance leases once, and `roe` takes preferred dividends off once (Truist FY2025: 7.63 %, not 7.12 %); its
+  CHANGELOG lists them.
+- Filing text keeps the spaces and special characters some 10-Ks lost at conversion (company-corpus 0.6.1): words were
+  joined around empty formatting. A filing indexed earlier keeps its text; see the README upgrade note.
+- `datasets_*`: `entity_observations` gains `sic` and `prices` gains `volume_basis` and `volume_exact`, the
+  store contracts' new columns (null in rows published before them; a store shows a column only once a row has been
+  published with it).
 - `rag_search` says what it is not for (listing or counting documents, data series); the `include_undated` rule
   stays in its date sentence and its argument (#56).
 - Filing hits and reads cite the filing's primary document (`<folder>/<document>`) instead of its EDGAR folder;
@@ -54,15 +75,20 @@ to its version and date. The upgrade notes of each release, with the commands to
   after `MOF_SEC_FAILURE_TTL_S` instead of serving stale tables for an hour (#54); SEC's rate-limit page, and
   any SEC error other than 404 or 410, fails the build (`[backend_unavailable]` for that page) instead of
   leaving a filing without statement positions, which could change a figure (#55).
-- Live Massive prices with an `end` on or after 2026-12-07 are refused (`[invalid_argument]`) while the
-  installed market-data (before 0.3.0) dates them a session early; Tiingo, stored prices and earlier ranges are
-  unchanged (#55).
+- Live Massive prices from the session of 2026-12-07 on carry their own session's date (market-data 0.3.0): 0.5.0
+  gave each session the close of the next one. Tiingo, stored prices and earlier ranges are unchanged (#55).
+- Live SEC: an answer with HTTP 200 that is not the filing's file (an error page, an empty body) fails the
+  build (`[sec_unavailable]`) instead of leaving the filing without statement positions, which could change a figure;
+  the page is dropped from the disk cache, so the next build asks SEC again.
 - Resource reads are audited like tool calls (`resource=<uri> client=... outcome=... ms=...`), and the document
   resource refuses a `doc_id` over 200 characters (#54).
 
 ### Compatibility
 
-- New keys: `instrument_id` in `market_prices` inputs, `companies_without_rows` / `companies_without_results`
+- The skills `fact-check`, `filing-text` and `point-in-time` changed (`filed_to`, #62): their `metadata.version` is
+  0.6.0, so clients may ask once to approve them again.
+- New keys: `currency` on every `companies_fundamentals` row, `restated_periods` and `currency_dropped` in its
+  result (always present), `broad_definition` on the rows it concerns, `instrument_id` in `market_prices` inputs, `companies_without_rows` / `companies_without_results`
   (always present), `filed_to` and `filing_day_only` in `companies_search_filings` results (`null` when
   `filed_to` is not given) and
   `server_info.libraries`. A client that compares a whole result or an `inputs` entry must

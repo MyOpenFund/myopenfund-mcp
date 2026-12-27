@@ -31,8 +31,8 @@ cases (R25) so the TTM, derived-Q4 and prior-year inputs of the period's summari
 the store selects them. For each of those filings without positions it also needs the filing the
 selection borrows from: the latest report filing (10-K/10-Q/20-F/40-F) known no later, that has
 positions, looked for among the ``MOF_SEC_POSITIONS_DONOR_DEPTH`` latest. Only those filings'
-positions are fetched (once per issuer: ``filing_positions`` per filing, turned into
-``filing_statements`` rows by the producer's ``statement_rows``; the issuer's other tables are built
+positions are fetched (once per issuer, by company-corpus's ``statement_positions``: the
+``filing_statements`` rows the producer writes; the issuer's other tables are built
 once, and no SEC response body is kept in memory after a build) and only they are read by the
 selection, so a result is a function of the arguments and equals the selection on every position
 for the rows, values, ratios and TTM of the period (``start`` onwards). Known limit: a filing
@@ -40,9 +40,10 @@ without positions whose donor lies deeper than the depth does not read the store
 ``unknown`` where the store reads ``inferred``, or, when an older filing with positions is among
 those the call reads anyway (it filed a fact of the window, or is another filing's donor), borrows
 that older filing's positions instead of the store's donor's. A filing that has no positions files
-(404 or 410, missing FilingSummary, malformed XML: ``filing_positions`` yields none) stays blind. A
-positions fetch that fails in any other way at SEC (``SecUnavailable`` after the client's retries, a
-429/5xx included; ``SecRefused``; another HTTP error, SEC's rate-limit page being a 403) fails the
+(404 or 410, missing FilingSummary, malformed XML) stays blind. A positions fetch that fails in any
+other way at SEC (company-corpus's ``is_sec_down``: ``SecUnavailable`` after the client's retries, a
+429/5xx included; ``SecNotAFile``, a 200 answer that is not the file, which is also dropped from the
+disk cache; ``SecRefused``; another HTTP error, SEC's rate-limit page being a 403) fails the
 build with that error, remembered for ``MOF_SEC_FAILURE_TTL_S`` like any build failure; nothing of the
 failed round is kept, and the next build after the TTL fetches it again.
 
@@ -89,7 +90,7 @@ from .store import (
 
 log = logging.getLogger("myopenfund_mcp.companies")
 
-#: Requests company-corpus's ``filing_positions`` makes per filing (index.json, FilingSummary.xml,
+#: Requests company-corpus's ``statement_positions`` makes per filing (index.json, FilingSummary.xml,
 #: the presentation linkbase): a progress estimate only, for :class:`Warming`.
 REQUESTS_PER_FILING = 3
 #: Requests known before the submissions are read: companyfacts and the main submissions file.
@@ -140,14 +141,6 @@ def sec_error_code(exc: BaseException) -> str | None:
         if isinstance(exc, cls):
             return code
     return None
-
-
-def sec_down(exc: BaseException) -> bool:
-    """Whether ``exc`` says SEC itself refuses or cannot be reached, not that one file is gone: every
-    error of :func:`sec_error_code` but an HTTP 410 (a 404 has no code). An HTTP 403 counts: SEC's
-    "Request Rate Threshold Exceeded" page is one, without the words ``SecRefused`` is recognised by,
-    and it answers every request until the block ends."""
-    return sec_error_code(exc) is not None and getattr(exc, "status", None) != 410
 
 
 @dataclass(frozen=True)
@@ -579,54 +572,54 @@ class LiveSource:
 
     def _positions(self, cik: str, entry: _Entry, accessions: set, counting: _Counting) -> _Entry:
         """Fetch the positions of ``accessions`` and add them to the entry: company-corpus's
-        ``filing_positions`` per filing, then the producer's ``statement_rows``, as
-        ``issuer_tables`` does for a window, except that an SEC that refuses or cannot be reached
-        (:func:`sec_down`) fails the build instead of leaving the filing blind; a filing whose
-        positions files are gone (404, 410) or malformed has no positions. Nothing else of the
-        issuer is fetched or computed again."""
+        ``statement_positions``, the rows ``issuer_tables`` builds for a window, except that a SEC
+        that refuses or cannot be reached (``is_sec_down``) fails the build instead of leaving the
+        filing blind; a filing whose positions files are gone (404, 410) or malformed has no
+        positions. Nothing else of the issuer is fetched or computed again."""
         import pyarrow as pa
-        from company_corpus.live.filings import list_filings
-        from company_corpus.live.issuer import POSITIONS_FORMS
-        from company_corpus.live.positions import filing_positions
-        from company_corpus.live.sec import SecHttpError, SecNotFound
-        from company_corpus.opendata.statements import statement_rows
-        from company_corpus.opendata.submissions import acceptance_times
+        from company_corpus.live.issuer import select_filings, statement_positions
+        from company_corpus.live.sec import SecError, SecNotAFile
 
         with _data_faults():
-            reports = list_filings(entry.archive, forms=POSITIONS_FORMS, period_from=None, period_to=None)
-        wanted = [r for r in reports if r.accession in accessions]
+            wanted = select_filings(entry.archive, accessions=accessions)
         counting.total = counting.done + REQUESTS_PER_FILING * len(wanted)
-        statements = entry.statements
-        found: list[dict] = []
-        for ref in wanted:
-            try:
-                with _data_faults():
-                    found.extend(filing_positions(ref, counting))
-            except (SecNotFound, SecHttpError) as exc:
-                # the accession and the status, never the exception's text (it holds the URL)
-                log.warning("companies: positions of filing %s could not be read (%s, HTTP %s)", ref.accession,
-                            type(exc).__name__, getattr(exc, "status", 404))
-                if sec_down(exc):  # as SecUnavailable: a filing left blind here could change a figure
-                    raise
-                # gone (410): this filing stays blind (as company-corpus's issuer_tables counts it); a
-                # 404 is mapped to [] by filing_positions already (guard)
-                continue
-        if found:
-            found.sort(key=lambda r: (r["accn"], r["statement"], r["tag"]))  # issuer_tables' order
+        try:
             with _data_faults():
-                placed = statement_rows(
-                    cik,
-                    found,
-                    acceptance=acceptance_times(entry.archive),
-                    manifest_doc_ids=set(),
-                    config=self._config,
-                    now=self._now(),
+                found = statement_positions(
+                    entry.archive, counting, config=self._config, now=self._now(),
+                    accessions=accessions, on_sec_down="raise",
                 )
-                new = pa.Table.from_pylist(placed.rows, schema=self._statements.schema)
-            statements = new if statements is None else pa.concat_tables([statements, new])
+        except SecError as exc:
+            # the accession and the status, never the exception's text (it holds the URL)
+            accession, status = getattr(exc, "accession", None), getattr(exc, "status", None)
+            log.warning("companies: positions of %s could not be read (%s%s)",
+                        f"filing {accession}" if accession else "a filing", type(exc).__name__,
+                        f", HTTP {status}" if status else "")
+            if isinstance(exc, SecNotAFile):
+                self._forget(exc.url)
+            raise
+        for accession, why in found.blind.items():
+            # a fetch SEC answered with an error (410) is worth a warning; an old filing simply without
+            # positions files (404) is ordinary
+            level = logging.WARNING if "fetch_failed" in why else logging.INFO
+            log.log(level, "companies: filing %s has no statement positions (%s)", accession, why)
+        statements = entry.statements
+        if found.table.num_rows:
+            statements = found.table if statements is None else pa.concat_tables([statements, found.table])
         entry = replace(entry, statements=statements, fetched=entry.fetched | frozenset(accessions))
         self._store(cik, entry)
         return entry
+
+    def _forget(self, url: str) -> None:
+        """Drop ``url`` from the disk cache, when there is one: filing files are kept for ever, so a page
+        that is not the file would fail every later build. Never raises: SEC's error is the one to report."""
+        evict = getattr(self._sec, "evict", None)
+        if evict is None:
+            return
+        try:
+            evict(url)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("companies: a bad SEC answer could not be dropped from the cache (%s)", type(exc).__name__)
 
     def _build(self, cik: str, job: _Job):
         """Worker thread: the issuer's tables, then the positions ``job.need`` reads (one round

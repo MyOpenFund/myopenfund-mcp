@@ -61,7 +61,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal
 
-from .live import LiveClosed, LiveDataError, NoFacts, Warming, sec_down, sec_error_code
+from .live import LiveClosed, LiveDataError, NoFacts, Warming, sec_error_code
 from .store import StoreBadArgument, StoreUnknownDataset
 
 log = logging.getLogger("myopenfund_mcp.companies")
@@ -256,6 +256,8 @@ class SourceRouter:
 
     def _sec_filings(self, ciks: list[str]) -> dict[str, list | None]:
         """SEC's report-form filings of each CIK; None = not checked (SEC failed, slow, or down)."""
+        from company_corpus.live.sec import is_sec_down  # lazy, as the sources import company-corpus
+
         out: dict[str, list | None] = dict.fromkeys(ciks)
         with self._lock:
             down = self._sec_down_until is not None and self._clock() < self._sec_down_until
@@ -278,7 +280,7 @@ class SourceRouter:
                 log.warning(
                     "companies: SEC freshness check failed, answering from the store (%s)", type(exc).__name__
                 )
-                if sec_down(exc) or isinstance(exc, LiveClosed):  # SEC itself, not one file's answer
+                if is_sec_down(exc) or isinstance(exc, LiveClosed):  # SEC itself, not one file's answer
                     with self._lock:
                         self._sec_down_until = self._clock() + self._failure_ttl_s
                     break

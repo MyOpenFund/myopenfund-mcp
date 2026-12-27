@@ -46,7 +46,7 @@ from myopenfund_mcp.companies import resolve
 from myopenfund_mcp.companies.live import LiveClosed, LiveDataError, LiveSource, NoFacts, Warming, _own
 from myopenfund_mcp.companies.store import StoreBadArgument, StoreUnknownDataset
 from myopenfund_mcp.config import Settings
-from myopenfund_mcp.live.cache import DiskCache
+from myopenfund_mcp.live.cache import DiskCache, cache_key
 from myopenfund_mcp.live.sec import CachedSec
 
 NOW = datetime(2026, 11, 25, 12, tzinfo=UTC)
@@ -1033,6 +1033,68 @@ async def test_secs_rate_page_is_a_coded_error_of_the_tool(make, tmp_path):
     with pytest.raises(ToolError, match=r"^\[backend_unavailable\] the SEC data cannot be read right now"):
         await _fundamentals(_settings(companies_source="sec", sec_contact="test@example.invalid"), args,
                             companies_live=live)
+
+
+class _BadBodySession(_BlockingSession):
+    """The fixture's files, but HTTP 200 with ``body`` for the files of one folder, while it is set."""
+
+    def __init__(self, folder: str, suffix: str, body: bytes | None):
+        super().__init__(None)
+        self.folder, self.suffix, self.body = folder, suffix, body
+
+    def get(self, url, **kwargs):
+        if self.body is not None and url.startswith(self.folder) and url.endswith(self.suffix):
+            self.asked += 1
+            answer = requests.Response()
+            answer.url, answer.status_code, answer._content = url, 200, self.body
+            return answer
+        return super().get(url, **kwargs)
+
+
+@pytest.mark.parametrize("suffix, body", [("index.json", SEC_RATE_PAGE), ("FilingSummary.xml", SEC_RATE_PAGE),
+                                          ("FilingSummary.xml", b"")])
+def test_a_200_answer_that_is_not_the_file_fails_the_build_and_leaves_the_disk_cache(
+        make, clock, tmp_path, caplog, suffix, body):
+    """A page served with HTTP 200 in place of a positions file (company-corpus's SecNotAFile) is SEC being
+    down, not a filing without positions. Filing files are cached for ever: the page is dropped from the
+    disk cache, or the filing would fail at every later build."""
+    session = _BadBodySession(_folder(MSFT, MSFT_K24), suffix, body)
+    src = make(_client_sec(session, tmp_path / "cache"), sec_ttm_lookback_m=0)
+    with pytest.raises(SecUnavailable) as err:
+        src.concept_rows(MSFT, LATER, **_MSFT_PERIOD)
+    entry = src._entries[MSFT]
+    assert MSFT_K24 not in entry.fetched and entry.statements is None
+    (line,) = [r.getMessage() for r in caplog.records if "positions" in r.getMessage()]
+    assert MSFT_K24 in line and "SecNotAFile" in line and "://" not in line and "sec.gov" not in line
+    assert src._sec.cache.get(cache_key(err.value.url), None) is None
+    session.body = None  # SEC serves the file again
+    clock.t += 61
+    healthy = make(FakeSec(), sec_ttm_lookback_m=0).concept_rows(MSFT, LATER, **_MSFT_PERIOD)
+    assert _canon(src.concept_rows(MSFT, LATER, **_MSFT_PERIOD)) == _canon(healthy)
+
+
+def test_a_cache_that_cannot_forget_the_page_does_not_hide_secs_error(make, tmp_path, caplog, monkeypatch):
+    def broken(key):
+        raise RuntimeError("disk")
+
+    sec = _client_sec(_BadBodySession(_folder(MSFT, MSFT_K24), "index.json", SEC_RATE_PAGE), tmp_path / "cache")
+    monkeypatch.setattr(sec.cache, "drop", broken)
+    with pytest.raises(SecUnavailable):
+        make(sec, sec_ttm_lookback_m=0).concept_rows(MSFT, LATER, **_MSFT_PERIOD)
+    assert "could not be dropped from the cache (RuntimeError)" in caplog.text
+
+
+def test_a_page_cached_by_an_earlier_version_is_dropped(make, clock, tmp_path):
+    """0.5.0 kept such a page on disk and read the filing as one without positions."""
+    sec = _client_sec(_BadBodySession(_folder(MSFT, MSFT_K24), "FilingSummary.xml", None), tmp_path / "cache")
+    url = _folder(MSFT, MSFT_K24) + "/FilingSummary.xml"
+    sec.cache.put(cache_key(url), SEC_RATE_PAGE)
+    src = make(sec, sec_ttm_lookback_m=0)
+    with pytest.raises(SecUnavailable):
+        src.concept_rows(MSFT, LATER, **_MSFT_PERIOD)
+    clock.t += 61
+    healthy = make(FakeSec(), sec_ttm_lookback_m=0).concept_rows(MSFT, LATER, **_MSFT_PERIOD)
+    assert _canon(src.concept_rows(MSFT, LATER, **_MSFT_PERIOD)) == _canon(healthy)
 
 
 def test_sec_http_error_is_coded_with_the_live_message():

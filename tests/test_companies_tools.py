@@ -169,7 +169,7 @@ async def test_fundamentals_concepts_and_metrics(store):
     assert rev["value"] == 391036000000 and rev["label"] == "Revenue" and rev["unit"] == "USD"
     assert rev["known_at"] == "2025-10-31T20:00:00+00:00"
     assert set(rev) == {"cik", "name", "period_end", "frequency", "kind", "key", "label", "value", "unit",
-                        "display", "original_tag", "filing_ref", "filing_url", "source_doc_id", "known_at",
+                        "currency", "display", "original_tag", "filing_ref", "filing_url", "source_doc_id", "known_at",
                         "location", "conflict", "derived", "period_published", "period_accession", "source",
                         "reason"}
     assert rev["derived"] is None and "derived_note" not in rev  # filed: no note
@@ -180,8 +180,9 @@ async def test_fundamentals_concepts_and_metrics(store):
     assert rev["period_published"] is not None and rev["period_accession"] is not None
     nm = next(r for r in res["rows"] if r["key"] == "net_margin")
     assert set(nm) == {"cik", "name", "period_end", "frequency", "kind", "key", "label", "value", "unit",
-                       "display", "filing_url", "ttm", "sector_relevant", "derived", "source", "reason"}
+                       "currency", "display", "filing_url", "ttm", "sector_relevant", "derived", "source", "reason"}
     assert nm["derived"] is None and nm["display"] == "24.0%"
+    assert rev["currency"] == nm["currency"] == "USD" and res["restated_periods"] == res["currency_dropped"] == []
     # a metric has no filing_ref: its filing_url is the latest filing of its period's concept rows
     same_period = [r for r in res["rows"] if r["kind"] == "concept" and r["period_end"] == nm["period_end"]]
     latest = max(same_period, key=lambda r: r["known_at"])
@@ -190,8 +191,8 @@ async def test_fundamentals_concepts_and_metrics(store):
     assert (rev["source"], rev["reason"]) == (nm["source"], nm["reason"]) == ("store", "freshness_unchecked")
     assert nm["ttm"] is False and nm["unit"] == "%" and abs(nm["value"] - 23.97) < 0.01
     assert next(r for r in res["rows"] if r["key"] == "net_margin_ttm")["ttm"] is True
-    # the dictionary version company-corpus 06c619d ships
-    assert res["sector"].startswith("unknown") and res["dictionary_version"] == "2.1.0"
+    # the dictionary version company-corpus 0.7.0 ships
+    assert res["sector"].startswith("unknown") and res["dictionary_version"] == "3.1.0"
 
 
 async def test_fundamentals_sort_concepts_before_metrics_newest_first(store):
