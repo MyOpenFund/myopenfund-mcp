@@ -14,6 +14,7 @@ pytest.importorskip("macro_data", reason="the [macro] extra is not installed")
 
 from macro_fixture import (
     CAPTURED,
+    ECB_ONLY_SERIES,
     FRED_CODE,
     KEY,
     MONTHS,
@@ -240,6 +241,32 @@ async def test_no_answer_holds_the_key(store):
         assert KEY not in json.dumps(await _call(tool, store, **args))
 
 
+async def test_a_store_without_the_flash_never_passes_the_ecb_figure_for_the_first(store):
+    """The store holds the ECB's values of that series, not Eurostat's flash: its first release is not known."""
+    assert (await _call("series", store, series_id=ECB_ONLY_SERIES, mode="store"))["rows"]
+    with pytest.raises(ToolError, match=r"\[not_found\].*first releases"):
+        await _call("series", store, series_id=ECB_ONLY_SERIES, view="first_release", mode="store")
+    with pytest.raises(ToolError, match=r"\[macro_live_unsupported\]"):
+        await _call("series", store, series_id=ECB_ONLY_SERIES, view="first_release")
+
+
+@pytest.mark.parametrize("mode", ["store", "live"])
+async def test_history_older_than_the_first_version_is_marked(store, mode):
+    """The first version FRED gives (2020-08-05) carries seven months: their own release day is not known."""
+    out = await _call("series", store, series_id=SERIES, start="2020-01-01", end="2020-12-31", mode=mode)
+    marked = [r["period"] for r in out["rows"] if r.get("initial_backfill")]
+    assert "2020-01" in marked and "2020-12" not in marked
+    assert any(n.startswith("initial_backfill") for n in out["notes"])
+    first = await _call("series", store, series_id=SERIES, start="2020-01-01", view="first_release", mode=mode)
+    assert "2020-01" not in by_period(first)
+    assert "older period" in {f["code"]: f["detail"] for f in first["findings"]}["first_release_unknown"]
+
+
+async def test_before_the_first_version_the_answer_is_empty_and_says_so(store):
+    out = await _call("series", store, series_id=SERIES, as_of="2019-01-01")
+    assert out["rows"] == [] and any(n.startswith("no row") for n in out["notes"])
+
+
 # --- calendar -----------------------------------------------------------------------------------------
 FAR = {"start": "2099-01-01", "end": "2099-12-31"}
 
@@ -296,6 +323,14 @@ async def test_surprises_are_the_same_live_and_stored(store):
 async def test_surprises_known_at_as_of_only(store, mode):
     out = await _call("surprises", store, series_id=SERIES, as_of=BEFORE_REVISION, mode=mode)
     assert out["rows"] and max(r["released_at"] for r in out["rows"]) < BEFORE_REVISION
+
+
+async def test_surprises_never_computed_are_not_an_empty_store_answer(store):
+    args = {"series_id": TIER_C_SERIES, "as_of": "2025-03-01"}
+    with pytest.raises(ToolError, match=r"\[not_found\]"):
+        await _call("surprises", store, mode="store", **args)
+    with pytest.raises(ToolError, match=r"\[macro_live_unsupported\]"):  # auto goes on to the live read
+        await _call("surprises", store, **args)
 
 
 async def test_a_method_the_series_does_not_have(store):

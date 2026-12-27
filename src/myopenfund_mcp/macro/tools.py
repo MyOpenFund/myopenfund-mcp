@@ -27,6 +27,7 @@ from fastmcp import FastMCP
 from macro_data import live, read, search
 from macro_data.adapters.base import MissingKeyError
 from macro_data.standalone import UnknownSeries
+from macro_data.vocab import SURPRISE_METHOD_NOTES
 from pydantic import Field
 
 from ..asof import AS_OF_DESCRIPTION, AsOf, parse_as_of
@@ -74,11 +75,9 @@ CALENDAR_NOTE = ("only the releases of releases_covered are known here: another 
                  "time_basis rule: the calendar gives the day only, the hour is the usual one")
 MOVED_NOTE = ("a release moved to another day can still show on its first day; unconfirmed: its time has passed and "
               "the calendar was not seen to confirm it")
-EXPECTED_NOTES = {
-    "naive": "expected: a simple statistical forecast from the series' own past, not the analysts' consensus",
-    "nowcast": "expected: the last nowcast published before the release (Cleveland Fed, Atlanta Fed GDPNow)",
-    "survey": "expected: the median of the Philadelphia Fed's Survey of Professional Forecasters",
-}
+BACKFILL_NOTE = ("initial_backfill: already in the first version the source gives, so public before known_at, which "
+                 "dates that version")
+EMPTY_NOTE = "no row: nothing of this series was known at as_of (it starts later, or its first version came later)"
 _SURPRISE_KEYS = ("round", "released_at", "actual", "expected", "surprise", "surprise_std", "method_version",
                   "expectation_source", "expectation_known_at", "expectation_flag")
 _EVENT_KEYS = ("scheduled_at", "released_at", "event_status", "release_id", "release_name", "round", "time_basis")
@@ -196,7 +195,8 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
             if how == STORE and answer == NOT_IN_STORE:
                 raise _unknown(series_id)
             if how == STORE:
-                raise tool_error(NOT_FOUND, f"the store lists {series_id!r} but holds nothing of this kind for it yet")
+                raise tool_error(NOT_FOUND, f"the store lists {series_id!r} but does not hold what this call "
+                                            "needs (never loaded, or without the source of its first releases)")
             reason = answer
         got = await from_live(live_fn, series_id)
         if got.status == "error":
@@ -258,7 +258,8 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
             raise tool_error(INVALID_ARGUMENT, str(exc)) from None
         hits = [*known.values(), *(h for i, h in held.items() if i not in known)]
         rows = [{**_describe(h), "release_id": h.release_id, "surprise_methods": list(h.surprise_methods),
-                 "source_codes": list(h.source_codes), "live": h.live, "in_store": h.series_id in held}
+                 "source_codes": list(h.source_codes), "pit_tier": h.pit_tier,
+                 "live": h.live, "in_store": h.series_id in held}
                 for h in hits]
         result = {"source": "macro-data catalogue", "returned": len(rows), "series": rows}
         if failed:
@@ -291,9 +292,7 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
                 table = read.series_asof(s, about.series_id, when, allow_tier_c=allow_tier_c)
             else:
                 table = read.first_release(s, about.series_id, as_of=when)
-            # empty for a series the store holds is an answer; one it only lists was never loaded
-            held = table.num_rows > 0 or read.has_observations(s, about.series_id)
-            return table.to_pylist(), held
+            return table.to_pylist(), read.holds(s, about.series_id, view)
 
         got, origin, reason = await routed(how, pinned, series_id, stored, partial(
             live.live_series, series_id, view=view, as_of=when if pinned else None, allow_tier_c=allow_tier_c,
@@ -304,10 +303,15 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
         result["notes"].append(KIND_NOTE)
         if any(r["pit_tier"] == "C" for r in kept):
             result["notes"].append(TIER_C_NOTE)
+        if any(r["initial_backfill"] for r in kept):
+            result["notes"].append(BACKFILL_NOTE)
+        if pinned and not got.rows:
+            result["notes"].append(EMPTY_NOTE)
         result["rows"] = [{
             "period": r["period"], "value": r["value"], "known_at": r["known_at"],
             "known_at_kind": read.known_at_kind_effective(r["known_at_basis"]), "pit_tier": r["pit_tier"],
             "source_code": r["source_code"],
+            **({"initial_backfill": True} if r["initial_backfill"] else {}),
             **({"date_correction_id": r["date_correction_id"]} if r["date_correction_id"] else {}),
         } for r in kept]
         return cap_result(result, settings, hint=HINT)
@@ -398,7 +402,7 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
                 return None, True  # handed back: an error raised here would read as a store failure
             rows = read.surprises(s, series_id=about.series_id, method=method, as_of=when,
                                   latest_method_version=True).to_pylist()
-            return rows, bool(rows) or pinned
+            return rows, read.holds(s, about.series_id, "surprises", method=method)
 
         def fetched():
             if method != "naive":
@@ -414,7 +418,7 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
         result = {**head(got, origin, reason, when, pinned), "method": method,
                   "measured_as": got.about.headline_transform or "level", "returned": len(kept),
                   "earlier_periods": earlier}
-        result["notes"].append(EXPECTED_NOTES[method])
+        result["notes"].append(f"expected: {SURPRISE_METHOD_NOTES[method]}")
         result["rows"] = [{"period": r["reference_period"], **{k: r[k] for k in _SURPRISE_KEYS}} for r in kept]
         return cap_result(result, settings, hint=HINT)
 

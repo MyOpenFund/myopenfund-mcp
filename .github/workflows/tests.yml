@@ -64,6 +64,19 @@ jobs:
       - run: pip install -c constraints.txt --build-constraint build-constraints.txt -e ".[vault,companies,rag,filings,dev]"
       - run: python -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('market_data') is not None)"
       - run: python -m pytest -q
+  # The macro tools ([macro]): macro-data from git until it is on PyPI (then `locked` installs the extra and
+  # this job goes). Without the other extras' heavy dependencies.
+  macro:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13.18"
+      - run: pip install "myopenfund-macro-data @ git+https://github.com/MyOpenFund/macro-data@ce7add4e6e9ffcf51ac439a83552b19a8d19d378"
+      - run: pip install -e ".[companies,dev]"
+      - run: python -c "import macro_data"
+      - run: python -m pytest -q tests/test_macro_tools.py tests/test_docs.py
   # The same build, `twine check` and smoke install as release.yml, without the tag check and without
   # publishing.
   package:

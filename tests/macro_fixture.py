@@ -1,6 +1,8 @@
 """Synthetic macro data: a fake FRED (and calendars) on an httpx transport, and a store filled through macro-data's
 own path. Nothing here is real data. Adversarial on purpose:
 - UNRATE has five years of months, each published on the 5th of the next month; ``REVISED`` is revised a year later;
+- its first version, of ``FIRST_VERSION``, already carries the months published before it;
+- the store holds a euro-area series from the ECB only, without the Eurostat flash that gives its first releases;
 - the store also holds a euro-area series known only as tier C (today's values standing for history);
 - its calendar was read once, on ``CAPTURED``: one release of March 2025 is past its time, never seen as released.
 """
@@ -15,6 +17,8 @@ import httpx
 
 KEY = "synthetic-fred-key-0000"
 SERIES, FRED_CODE, TIER_C_SERIES = "us_unemployment_rate", "UNRATE", "ea_hicp_core_yoy"
+ECB_ONLY_SERIES = "ea_hicp_yoy"
+FIRST_VERSION = date(2020, 8, 5)  # FRED's first version, with the months before it
 MONTHS = [date(2020 + i // 12, i % 12 + 1, 1) for i in range(60)]  # 2020-01 .. 2024-12
 REVISED, REVISED_ON, REVISED_TO = date(2023, 5, 1), date(2024, 6, 20), 9.9
 CAPTURED = datetime(2025, 2, 1, tzinfo=UTC)
@@ -27,7 +31,7 @@ def value(month: date) -> float:
 
 
 def published(month: date) -> date:
-    return (month + dt.timedelta(days=32)).replace(day=5)
+    return max((month + dt.timedelta(days=32)).replace(day=5), FIRST_VERSION)
 
 
 def _observations() -> list[dict]:
@@ -103,6 +107,12 @@ def seed_macro(home):
                "value": 2.0, "status": "ok", "pit_tier": "C", "vintage_label": None, "curve_id": None,
                "tenor_months": None, "fetch_id": "f", "observed_at": None, "initial_backfill": True,
                "known_at_provider": None, "date_correction_id": None} for m in MONTHS[-3:]]
+    entry = load_catalog().entries[ECB_ONLY_SERIES]
+    ecb = [{**tier_c[0], "valid_date": m, "known_at": datetime(2025, 1, 20 + i, tzinfo=UTC), "pit_tier": "A",
+            "known_at_kind": "published", "known_at_basis": "release_rule", "source_code": "ecb_rtd",
+            "series_id": ECB_ONLY_SERIES, "period": m.isoformat()[:7], "initial_backfill": False,
+            "provider_key": next(x.provider_key for x in entry.segments if x.source_code == "ecb_rtd")}
+           for i, m in enumerate(MONTHS[-3:])]
     events = [{**base, "valid_date": d, "known_at": CAPTURED, "known_at_basis": "fetch_time",
                "source_code": "bls_calendar", "release_id": "bls.employment_situation",
                "release_name": "Employment Situation", "reference_period": "unstated", "round": "single",
@@ -112,7 +122,7 @@ def seed_macro(home):
              "source_code": "bls_calendar", "fetch_id": "c", "provider_key": None, "request": "{}", "status": "ok",
              "payload_bytes": 1, "archive_ref": None, "payload_sha256": None}
     tables = {c: pa.Table.from_pylist(rows, schema=c.schema) for c, rows in (
-        (MACRO_OBSERVATIONS, tier_c), (MACRO_RELEASES, events), (MACRO_FETCH_LOG, [fetch]))}
+        (MACRO_OBSERVATIONS, [*tier_c, *ecb]), (MACRO_RELEASES, events), (MACRO_FETCH_LOG, [fetch]))}
     with Store.open(cfg) as s:
         known = published_sources(s)
     step = publish({**tables, MACRO_SURPRISES: surprises}, landing=cfg.landing, run_id="t", write=True,

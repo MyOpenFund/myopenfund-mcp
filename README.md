@@ -213,11 +213,11 @@ The extras pick the toolsets: `[vault]` (documents and pipeline health), `[compa
 `[filings]` (the filing-text tools over a local index, with `[companies]`:
 `pip install "myopenfund-mcp[companies,filings]"`) and `[market]` (share prices: `market_prices`; ETFs: `market_etfs`)
 and `[macro]` (official statistics: `macro_*`), combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`:
-a client that installs it from there runs `uvx --with "myopenfund-mcp[vault,companies,rag,filings,market]"
+a client that installs it from there runs `uvx --with "myopenfund-mcp[vault,companies,rag,filings,market,macro]"
 myopenfund-mcp==<version>` (every extra, about 1 GB installed on the first start: allow the client's start-up
 timeout for it, or run that command once by hand; a toolset still mounts only once its variables are set) and asks for
 the variables of `server.json`: `MOF_SEC_CONTACT` (required: the company tools without any infrastructure),
-then, optionally, `TIINGO_API_KEY` / `MASSIVE_API_KEY` for live prices and the store, vault and rag variables of
+then, optionally, `TIINGO_API_KEY` / `MASSIVE_API_KEY` for live prices, `FRED_API_KEY` for live macro statistics and the store, vault and rag variables of
 [Configuration and limits](https://github.com/MyOpenFund/myopenfund-mcp#configuration-and-limits). The PyPI distribution is `myopenfund-mcp`; the
 command (`myopenfund-mcp`), the import name (`myopenfund_mcp`) and the repository name are unchanged. The
 MyOpenFund packages it builds on (`myopenfund-vault-query`, `myopenfund-open-data-store`,
