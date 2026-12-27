@@ -450,8 +450,9 @@ def build_filings_toolset(
         For what was known at a past date, pass `filed_to`: the period filters the report period, so a
         December report filed in February passes `period_to` in January. The result repeats `filed_to`;
         `[not_found]` = filings were fetched, but none was public by that day.
-        `filing_day_only` counts the filings searched whose acceptance time is not recorded (fetched by an
-        earlier version), checked on their filing day alone: above 0, call companies_fetch_filings for them.
+        `filing_day_only` counts the filings searched with no acceptance time recorded (an older
+        fetch, or EDGAR gives none), checked on their filing day alone: above 0, call companies_fetch_filings
+        for them once more; those EDGAR gives no time for stay counted.
         Each hit is a passage: company, cik, form, filed, section (e.g. 'Item 7'), url, doc_id,
         chunk_id, text. Before quoting, read it in context with companies_read_filing(doc_id,
         chunk_id); cite `url` and `filed`. `indexed` = documents fully indexed out of those searched
