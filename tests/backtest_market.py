@@ -1,6 +1,5 @@
 """Made-up prices for the backtest tools: a market-data that answers from memory, and a store that opens. Used by the
 tests of the tools and by the scenarios of the skill bench. Needs quant-lab."""
-import math
 import random
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace

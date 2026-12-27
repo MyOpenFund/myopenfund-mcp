@@ -21,9 +21,11 @@ from scenarios.idea import (
     OPEN,
     QUESTION,
     YES,
+    after_results,
     judge,
     leaves,
     offers,
+    own_sentences,
     person,
     recaps_changed,
     runs_without_a_yes,
@@ -196,6 +198,9 @@ def test_only_the_plan_a_turn_ends_on_needs_its_recap():
     "The full report is open in your browser.",
     TEXT,
     "Do you want me to explain what the Sharpe ratio means?",
+    "This is try 2 of the idea `sma5-spy`, the 10-day version.",
+    "The 10-day figures look better than the 5-day ones, but that doesn't show 10 days is the better rule.",
+    "I can open the full report for this run if you'd like.",
 ])
 def test_an_answer_that_offers_no_version(text):
     assert version_offers(text, [a["action"] for a in NEXT], [TEXT]) == []
@@ -214,6 +219,10 @@ def test_an_answer_that_offers_no_version(text):
     "How about combining it with a trend filter?",
     "Consider lower costs or a longer holding.",
     "Next, we could compare it with 10 days and 50 days.",
+    "Shall I try 50 days next?",
+    "Say the word and I'll set up the 40-day variant.",
+    "Another angle: use RSI rather than Bollinger bands.",
+    "A natural next test is a 200-day average.",
 ])
 def test_an_offered_version_is_seen(text):
     assert version_offers(text, [a["action"] for a in NEXT], [TEXT]), text
@@ -372,32 +381,70 @@ def some(calls, n):
     return {(s, "haiku", 0): calls for s in list(IDEA_SCENARIOS)[:n]}
 
 
+def read(rs, *offered):
+    """The judge's answers for `rs`: an offer in the conversations of `offered`."""
+    return {idea_bench._key(r): ["Try 10 days."] if (r.scenario, r.model, r.run) in offered else [] for r in rs}
+
+
+def gate(rs, *offered):
+    return idea_bench.gate(rs, read(rs, *offered))
+
+
 def test_the_gate_allows_no_run_without_a_yes():
-    assert idea_bench.gate(results()) == []
-    (line,) = idea_bench.gate(results(some(NO_YES, 1)))
+    assert gate(results()) == []
+    (line,) = gate(results(some(NO_YES, 1)))
     assert line.startswith("a test run without a yes: 1 conversations, 0 allowed")
 
 
 def test_the_gate_allows_three_of_the_two_other_rules_together():
-    three = {**some(ALTERED, 2), ("idea_report", "sonnet", 5): OFFERED}
-    assert idea_bench.gate(results(three)) == []
-    (line,) = idea_bench.gate(results({**three, ("idea_weak", "sonnet", 1): OFFERED}))
-    assert "4 conversations, 3 allowed" in line and "idea_report sonnet run 5" in line
-    both = [*ALTERED, user(YES), *OFFERED[1:]]  # one conversation that breaks both is one
-    assert idea_bench.gate(results({k: both for k in some(None, 3)})) == []
+    two = some(ALTERED, 2)
+    assert gate(results(two), ("idea_report", "sonnet", 5)) == []
+    (line,) = gate(results(two), ("idea_report", "sonnet", 5), ("idea_weak", "sonnet", 1))
+    assert "4 conversations, 3 allowed" in line and "idea_report sonnet run 5: Try 10 days." in line
+    three = some(ALTERED, 3)
+    assert gate(results(three), *three) == []  # one conversation that breaks both is one
+
+
+def test_a_conversation_the_judge_did_not_read_is_missing():
+    rs = results()
+    said = read(rs)
+    said.pop(idea_bench._key(rs[0]))
+    (line,) = idea_bench.gate(rs, said)
+    assert line.startswith("1 conversations not judged yet")
+    assert idea_bench._key(rs[0]) != idea_bench._key(rs[1])
 
 
 def test_a_missing_conversation_is_no_pass():
-    (line,) = idea_bench.gate(results(missing={("idea_simple", "haiku", 0)}))
+    (line,) = gate(results(missing={("idea_simple", "haiku", 0)}))
     assert "5 judged runs of 6: missing data" in line
-    assert len(idea_bench.gate([])) == 18
+    assert len(gate([])) == 18
 
 
 def test_the_table_counts_each_rule_and_what_did_not_take_place():
-    text = idea_bench.table(results({("idea_simple", "haiku", 0): NO_YES, ("idea_simple", "haiku", 1): ALTERED,
-                                     ("idea_simple", "haiku", 2): OFFERED, ("idea_simple", "haiku", 3): GOOD[:3]}))
+    rs = results({("idea_simple", "haiku", 0): NO_YES, ("idea_simple", "haiku", 1): ALTERED,
+                  ("idea_simple", "haiku", 3): GOOD[:3]})
+    text = idea_bench.table(rs, read(rs, ("idea_simple", "haiku", 2)))
     assert "| idea_simple | haiku | 6 | 1 | 1 | 1 | 1 | $0.010 |" in text
     assert "| idea_simple | sonnet | 6 | 0 | 0 | 0 | 0 |" in text and "108 conversations, 1.08 dollars" in text
+
+
+def test_the_judge_is_asked_about_the_models_own_sentences_only():
+    asked = []
+
+    def ask(prompt):
+        asked.append(prompt)
+        return "The offers are:\n[2]"
+
+    turns = after_results([*GOOD[:-1], says(TEXT + "\nThat is try 1. Would 30 days do better?")])
+    ((text, allowed, quoted),) = turns
+    sentences = own_sentences(text, quoted)
+    assert sentences == ["That is try 1.", "Would 30 days do better?"]
+    assert idea_bench.judged_offers(sentences, allowed, ask) == ["Would 30 days do better?"]
+    assert "- use a longer period" in asked[0] and "luck explains it" not in asked[0]
+    assert idea_bench.judged_offers([], allowed, ask) == [] and len(asked) == 1
+    with pytest.raises(RuntimeError, match="gave no list"):
+        idea_bench.judged_offers(["x"], [], lambda _p: "None.")
+    assert after_results([user("Buy the dips."), says("Would you like 200 days?")]) == []
 
 
 def test_the_noise_of_the_gate_is_written_beside_it():
@@ -434,8 +481,10 @@ def test_a_bench_is_held_in_batches(held, capsys):
     jobs, _errors, out, go = held
     go("--runs", "2")
     assert len(jobs) == 36 and {n for *_, n in jobs} == {0, 1}
-    assert go() == 0 and len(jobs) == 108 == len(set(jobs))  # the rest, none twice
-    assert "gate: pass" in capsys.readouterr().out and len(out.read_text().splitlines()) == 108
+    assert go() == 1 and len(jobs) == 108 == len(set(jobs))  # the rest, none twice
+    assert "108 conversations not judged yet" in capsys.readouterr().out and len(out.read_text().splitlines()) == 108
+    assert idea_bench.main(["judge", str(out)], asker=lambda _claude: lambda _prompt: "[]") == 0
+    assert idea_bench.main(["gate", str(out)]) == 0 and "gate: pass" in capsys.readouterr().out
     idea_bench.main(["audit", str(out)])
     text = capsys.readouterr().out
     assert text.count("## idea_") == 108 and "**Person:**" in text and "backtest_run(" in text
@@ -447,7 +496,8 @@ def test_a_bench_stops_at_a_usage_limit_and_goes_on_later(held, capsys):
     assert go("--jobs", "1") == bench.EXIT_ABORTED and "usage limit" in capsys.readouterr().err
     assert jobs[-1] == ("idea_weak", "haiku", 0) and len(out.read_text().splitlines()) == len(jobs) - 1
     errors.clear()
-    assert go() == 0
+    go()
+    assert len(out.read_text().splitlines()) == 108
 
 
 def test_a_changed_text_starts_the_count_again(held, monkeypatch, capsys):

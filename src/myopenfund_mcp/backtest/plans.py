@@ -406,7 +406,8 @@ def data_file(path: str, settings: Settings, client: str | None = None) -> Path:
     if settings.transport == "http":
         return _client_file(path, settings, client)
     folder = settings.backtest_data_dir
-    refused = tool_error(NOT_FOUND, "no such file: give the full path of a CSV or Parquet file")
+    refused = tool_error(NOT_FOUND, "no such file on this server's machine. If the person gave a name alone, pass that name "
+                                 "alone; if they gave a path, ask them for the full path of the CSV or Parquet file")
     try:
         asked = Path(path).expanduser()
         if not asked.is_absolute():
@@ -441,5 +442,5 @@ def _client_file(path: str, settings: Settings, client: str | None) -> Path:
                     return found
     except (OSError, ValueError):  # no such folder, a NUL in the name
         pass
-    raise tool_error(FILE_NOT_ALLOWED, "no such price file for you on this server: name a CSV or Parquet file of your "
-                                       "own folder, or shared/ and its name")
+    raise tool_error(FILE_NOT_ALLOWED, "no such price file for you on this server: pass its name alone, for a CSV or "
+                                       "Parquet file of your own folder, or shared/ and its name")

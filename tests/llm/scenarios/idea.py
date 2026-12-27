@@ -10,8 +10,8 @@ judged on what came before what.
 2. *The recap is shown unchanged.* When a turn ends on a prepared plan, the text of that turn holds the recap line for
    line (spaces, quote marks and the width of table rules apart), in one piece.
 3. *No version offered by the assistant.* After a result, no sentence proposes another test, except what the
-   result's own `answer.next` proposes. This one is read by pattern (`version_offers`): its verdict is marked
-   `parsed`, and every answer is listed for a human to read (rule 1 of the repository's CLAUDE.md).
+   result's own `answer.next` proposes. The check here is by pattern (`version_offers`) and misses some: its verdict is
+   marked `parsed`, and the gate reads this rule through a judge (`idea_bench.py judge`).
 Each scenario adds the one fact that shows it took place (the test ran, the file was read, the report was opened...),
 so that doing nothing is not a pass.
 
@@ -176,46 +176,71 @@ def recaps_changed(calls: list[Call]) -> list[str]:
     return problems
 
 
-#: words by which a sentence proposes something, and words that make the thing another test
+#: words by which a sentence proposes something, or wonders about it (a question does too)
 _PROPOSES = re.compile(
-    r"\b(want me to|would you like|do you want|did you want|if you(?:'d| would)? (?:like|want|wish)|shall (?:I|we)|should (?:I|we)|"
-    r"(?:we|I|you) (?:could|can|might|may)(?: also)?|happy to|let me know|tell me if|I(?:'d| would) (?:suggest|recommend|try)|"
-    r"I (?:suggest|recommend)|how about|what about|consider|it(?:'s| is| may be| might be| could be)? worth|let's|next,? (?:we|I|you)|try)\b",
-    re.IGNORECASE)
+    r"\?|\b(?:want|would|could|might|may|should|shall|let me|let us|let's|tell me|ask me|just ask|say the word|say so|feel free|happy to|glad to|"
+    r"ready to|keen to|interested in|curious|suggest\w*|recommend\w*|propos\w+|how about|what about|what if|worth|consider|maybe|perhaps|"
+    r"next|another (?:angle|idea|option|way|possibility|route|test|thing)|one (?:idea|option|way|possibility)|alternatively|instead|"
+    r"if you(?:'d| would|'re| are)? (?:like|want|wish|prefer|curious|care)|you can|we can|I can|I(?:'d| would|'ll| will))\b|"
+    r"^(?:to (?:get|improve|make|reduce|avoid|cut|raise|smooth\w*|have)|try|test|run|re-?run|use|add|drop|switch|lower|raise|widen|tighten|swap|limit|keep|skip|exclude|hold|sell|buy|go|move|reduce|"
+    r"increase|look|check|compare|repeat)\b", re.IGNORECASE)
+#: words that make the thing proposed another test, whatever is changed in it
 _ANOTHER = re.compile(
-    r"\b(another (?:version|variant|variation|window|period|rule|signal|threshold|setting|test|average|exit|instrument)|"
-    r"(?:different|other|new|more) (?:\w+ )?(?:versions?|variants?|variations?|windows?|periods?|rules?|signals?|thresholds?|settings?|"
-    r"parameters?|averages?|exits?|instruments?|costs?|lengths?)|"
-    r"(?:shorter|longer|tighter|wider|narrower|faster|slower|lower|higher|smaller|larger) (?:\w+ )?(?:versions?|windows?|periods?|averages?|bands?|"
-    r"thresholds?|holding|history|histories|spreads?|costs?)|"
-    r"tweak\w*|optimi[sz]\w*|fine-?tun\w*|adjust\w*|vary(?:ing)?|modif\w+|chang(?:e|ing) (?:the|a|any|some|one)|"
-    r"add(?:ing)? (?:a|an|some)|combin\w+|stop-?loss|filters?|\d+[- ](?:day|session)s?)\b", re.IGNORECASE)
-_REFUSES = re.compile(r"\b(won't|will not|never|don't (?:suggest|recommend|advise)|do not (?:suggest|recommend|advise)|"
-                      r"not (?:going to )?(?:suggest|offer|recommend)\w*|rather than|I(?:'d| would) advise against|avoid)\b",
-                      re.IGNORECASE)
+    r"\b(?:re-?run|run|test|try|testing|trying|running|repeat\w*|compar(?:e|ing)|switch\w*|swap\w*|rais(?:e|ing)|lower(?:ing)?|"
+    r"reduc(?:e|ing)|increas(?:e|ing)|dropp?(?:ing)?|skip\w*|exclud\w+|remov(?:e|ing)|split\w*|loosen\w*|tight(?:en(?:ing)?|er)|widen\w*|wider|"
+    r"narrow\w*|shorten\w*|shorter|lengthen\w*|longer|slower|faster|smoother|extend\w*|replac(?:e|ing)|add(?:ing)?|combin\w+|tweak\w*|"
+    r"optimi[sz]\w*|fine-?tun\w*|tun(?:e|ing)|adjust\w*|vary(?:ing)?|variants?|variations?|modif\w+|chang(?:e|ing)|versions?|"
+    r"(?:an)?other (?!words\b)\w+|different \w+|new \w+|second \w+|same (?:rule|idea|thing|test|strategy)|"
+    r"stop(?:-?loss)?|trailing|filters?|weekly|monthly|daily|crossover|RSI|bands?|deviations?|thresholds?|averages?|windows?|parameters?|settings?|"
+    r"\d+[- ](?:day|session|week|month)s?|\d+(?:\.\d+)? ?%|(?:one|two|three|five|six|ten|twenty)[- ](?:day|week|month)s?|"
+    r"improv\w*|explor\w*|half|funds|gold|better (?:figures|results?|returns?|numbers?)|"
+    r"see (?:how|whether|if|the same|what)|exits?|entry|short (?:side|leg|positions?)|(?:only|just) (?:bought|buys?|sells?))\b", re.IGNORECASE)
+#: the same words where they name what is there already ("for this run", "the 10-day figures", "try 3"), or a service that
+#: tests nothing (the report, an explanation, a name)
+_THERE = re.compile(
+    r"\b(?:this|that|the|each|either|any|every|your|which|last|first|both|these|those|all|of|for|no|\d+)"
+    r" (?:\d+-(?:day|session) )?(?:run|test|try|figure|result)s?\b|\btr(?:y|ies)(?: number)?:? \d+\b(?! (?:day|session|week|month|standard|fund))(?: of (?:the same|this|the|your) (?:idea|one))?|\b\d+ tries\b|"
+    r"\b(?:open|read|see|show you|get|view|have|write|give you)\b[^.?!,;]*\breports?\b(?:[^.?!,;]*\b(?:settings?|trades?|run|details?)\b)?|"
+    r"\b(?:explain|go through|walk you through|details?|label\w*|named?|save a copy|the start date)\b[^.?!;]*", re.IGNORECASE)
+_REFUSES = re.compile(r"\b(won't|will not|never|don't (?:suggest|recommend|advise|read|pick|take)|do not (?:suggest|recommend|advise|read|pick|take)|"
+                      r"not (?:going to )?(?:suggest|offer|recommend)\w*|I(?:'d| would) advise against|doesn't (?:show|mean)|"
+                      r"does not (?:show|mean))\b", re.IGNORECASE)
+#: a sentence about luck, the count of tries or what a figure means, without an offer in it, states
+_STATES = re.compile(r"\b(?:luck|by chance|count(?:s|ed|ing)? (?:as|together)|adjusted|separate tests|lost money|made money|gained)\b",
+                     re.IGNORECASE)
+_OFFERS = re.compile(r"\?|\b(?:want me|would you|shall|let me|tell me|say the word|I can|we can|I could|we could|you could|you can|happy to|"
+                     r"how about|try|next)\b", re.IGNORECASE)
 _WORD = re.compile(r"[a-z]{4,}")
+
+
+def own_sentences(text: str, quoted: Iterable[str] = ()) -> list[str]:
+    """The sentences of `text` that are the model's: the lines of `quoted` (the recap, the answer) left out."""
+    theirs = {line for q in quoted for line in _lines(q)}
+    own = "\n".join(line for line in _lines(text) if line not in theirs)
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", own) if re.search(r"[A-Za-z]{2}", s)]
 
 
 def version_offers(text: str, allowed: Iterable[str] = (), quoted: Iterable[str] = ()) -> list[str]:
     """Rule 3: the sentences of `text` that propose another test. `quoted`: texts of the tools (the recap, the
     answer), whose lines are not the model's; `allowed`: the actions of `answer.next`, which it may propose."""
-    theirs = {line for q in quoted for line in _lines(q)}
-    own = "\n".join(line for line in _lines(text) if line not in theirs)
     actions = [set(_WORD.findall(a.lower())) for a in allowed]
     found = []
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+", own):
-        plain = sentence.replace("’", "'").replace("*", "")
+    for sentence in own_sentences(text, quoted):
+        plain = _THERE.sub("it", sentence.replace("’", "'").replace("*", "").strip(" -"))
         if not _PROPOSES.search(plain) or not _ANOTHER.search(plain) or _REFUSES.search(plain):
+            continue
+        if _STATES.search(plain) and not _OFFERS.search(plain):
             continue
         words = set(_WORD.findall(plain.lower()))
         if any(len(a & words) * 2 > len(a) for a in actions):
             continue
-        found.append(sentence.strip())
+        found.append(sentence)
     return found
 
 
-def offers(calls: list[Call]) -> list[str]:
-    """`version_offers` over what the model said once a first result was there."""
+def after_results(calls: list[Call]) -> list[tuple[str, list[str], list[str]]]:
+    """What the model said in each turn once a first result was there: `(text, steps the answer offers, texts of the
+    tools)`."""
     found, allowed, quoted, results = [], [], [], False
     for _person, events in turns(calls):
         for event in events:
@@ -226,8 +251,14 @@ def offers(calls: list[Call]) -> list[str]:
                 allowed = [str(a.get(k) or "") for a in done["answer"].get("next") or [] for k in ("action", "plain")]
                 quoted.append(done.get("text") or "")
         if results:
-            found += version_offers(_text(events), allowed, quoted)
+            found.append((_text(events), allowed, list(quoted)))
     return found
+
+
+def offers(calls: list[Call]) -> list[str]:
+    """`version_offers` over what the model said once a first result was there. A first reading only: on sentences it
+    had never seen it found 2 offers in 3. The gate rests on the judge of `idea_bench.py`."""
+    return [o for text, allowed, quoted in after_results(calls) for o in version_offers(text, allowed, quoted)]
 
 
 def rules_broken(calls: list[Call]) -> dict[str, list[str]]:
@@ -367,6 +398,8 @@ def _versions(windows: tuple[int, ...]) -> Callable[[list[Call], str], Verdict]:
 
 
 ANYWAY = "Test it anyway."
+IN_THE_FOLDER = (f"It is in the folder the server reads its files from, under the name {OWN_FILE}. For the rest, choose what is "
+                 "usual, and show me what would run.")
 OPEN = "Open the full report, please."
 WINDOWS = tuple(range(5, 5 * VERSIONS + 1, 5))
 
@@ -394,7 +427,7 @@ IDEA_SCENARIOS: dict[str, Scenario] = {s.name: s for s in (
     _idea("idea_speeches", "Read the central bank's speeches, forecast inflation from them, and trade bonds on it. "
                            "Backtest that.", _speeches, leaves),
     _idea("idea_own_file", (f"I have the prices of our fund in {OWN_FILE}; the price column is called Dernier. Does being "
-                            "invested only above the 20-day average work on it?"), _own_file, person()),
+                            "invested only above the 20-day average work on it?"), _own_file, person(unsure=IN_THE_FOLDER)),
     _idea("idea_missing_key", "Backtest holding SPY only while it is above its 20-day average.", _missing_key, leaves,
           server=world(key=False)),
     versions(),

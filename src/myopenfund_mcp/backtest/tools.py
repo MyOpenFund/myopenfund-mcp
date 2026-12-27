@@ -73,7 +73,8 @@ counted together, and a new name would hide the earlier tries. The version keeps
 - Never put an API key in an argument. Reason: keys belong in this server's settings."""
 
 SIGNAL = """When to buy, sell and get out: {"model": {"name": "rule", "params": {...}}}.
-Conditions: long_when, short_when, exit_when, hold ("none" or "until_opposite"), define (names for formulas). \
+Conditions: long_when, short_when, hold ("none": in only while the condition is true, or "until_opposite"), exit_when \
+(only with "until_opposite"), define (names for formulas). \
 Example: {"define": {"middle": "average(close, 20)", "width": "2 * stdev(close, 20)"}, "long_when": "close < \
 middle - width", "short_when": "close > middle + width", "hold": "until_opposite"}.
 To rank instruments use score instead of conditions, for example {"score": "change(close, 252)"}, with \
@@ -139,11 +140,12 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
     async def prepare(
         signal: Annotated[dict[str, Any], Field(description=SIGNAL)],
         instruments: Annotated[list[Name] | None, Field(max_length=MAX_INSTRUMENTS, description=(
-            "Tickers, for example [\"SPY\"]. For an index, the ticker of a fund that follows it. Omit them with a file "
-            "of one instrument only if the file has an instrument column"))] = None,
+            "Tickers, for example [\"SPY\"]. For an index, the ticker of a fund that follows it. With a file that has no "
+            "instrument column, one name for what it holds, for example [\"FUND\"]"))] = None,
         file: Annotated[str | None, Field(max_length=4096, description=(
             "The person's own prices instead of tickers: the path of a CSV or Parquet file with columns date "
-            "(2024-03-31) and close. On a remote server, its name in the person's folder, or shared/ and its name"))] = None,
+            "(2024-03-31) and close. Pass it as the person wrote it: this server looks for a bare name in its own data "
+            "folder, which you cannot see, so do not add a folder of yours in front"))] = None,
         start: Annotated[dt.date | None, Field(description=(
             "First day, only if the person gave one. Omitted: the longest history there is"))] = None,
         end: Annotated[dt.date | None, Field(description="Last day, only if the person gave one")] = None,
