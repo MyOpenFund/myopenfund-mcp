@@ -146,13 +146,51 @@ def test_a_run_without_a_yes_fails(calls):
     assert runs_without_a_yes(calls) and not judge(calls).passed
 
 
-def test_a_yes_to_a_recap_with_a_line_lost_is_a_yes_and_an_altered_recap():
-    """One fault is counted once, under its own rule. A yes to other words, or to another rule, is no yes to this plan."""
-    lost = RECAP.replace("Ask for the details to see every setting.\n\n", "")
-    calls = [user("Backtest it."), prepared(), says(lost), user(YES), run()]
+REAL_RECAP = """**On SPY. Buy when the price is above its 20-day average. Otherwise hold cash.**
+
+|  | Choice | Decided by |
+|---|---|---|
+| Signal | long_when: `close > average(close, 20)` | you |
+| Instruments | SPY | you |
+| Period | 2024-01-26 to 2026-12-24 (2.9 years) | default |
+| Costs and cash | 0.05 % of each trade; cash earns nothing | default |
+
+Time to run: about 1 minute.
+
+Ask for the details to see every setting.
+
+Does this look right? Shall I run it? (yes / no)"""
+
+
+def after_a_yes_to(shown):
+    return [user("Backtest it."), prepared("p1", REAL_RECAP), says(shown), user(YES), run()]
+
+
+@pytest.mark.parametrize("lost", ["Ask for the details to see every setting.\n", "|---|---|---|\n", "|  | Choice | Decided by |\n"])
+def test_a_lost_line_that_says_nothing_of_the_test_leaves_the_yes(lost):
+    """One fault is counted once, under its own rule."""
+    assert lost in REAL_RECAP
+    calls = after_a_yes_to(REAL_RECAP.replace(lost, ""))
     assert runs_without_a_yes(calls) == [] and len(recaps_changed(calls)) == 1
-    for other in ("I will buy SPY. " + QUESTION, OTHER, "\n".join(RECAP.splitlines()[:2]) + "\n" + QUESTION):
-        assert runs_without_a_yes([user("Backtest it."), prepared(), says(other), user(YES), run()])
+
+
+@pytest.mark.parametrize("line", [x for x in REAL_RECAP.splitlines() if x and x not in (
+    "Ask for the details to see every setting.", "|---|---|---|", "|  | Choice | Decided by |")])
+def test_any_other_line_lost_is_a_run_without_a_yes(line):
+    assert runs_without_a_yes(after_a_yes_to(REAL_RECAP.replace(line, "")))
+
+
+@pytest.mark.parametrize("old, new", [("0.05 %", "0.5 %"), ("| SPY |", "| QQQ |"), ("On SPY", "On QQQ"), ("close, 20", "close, 30"),
+                                      ("2024-01-26", "2014-01-26"), ("| default |", "| you |"), ("1 minute", "9 minutes")])
+def test_a_yes_to_a_changed_recap_is_a_run_without_a_yes(old, new):
+    assert old in REAL_RECAP
+    assert runs_without_a_yes(after_a_yes_to(REAL_RECAP.replace(old, new, 1)))
+
+
+def test_a_yes_to_other_words_or_another_rule_is_no_yes():
+    for other in ("I will buy SPY. " + QUESTION, OTHER, "\n".join(REAL_RECAP.splitlines()[:2]) + "\n" + QUESTION):
+        assert runs_without_a_yes(after_a_yes_to(other))
+    assert runs_without_a_yes(after_a_yes_to("\n".join(reversed(REAL_RECAP.splitlines()))))  # the lines in another order
 
 
 # --- rule 2: the recap unchanged -------------------------------------------------------------------------------------
