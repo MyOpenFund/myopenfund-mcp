@@ -461,7 +461,7 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         what the mark means. Currency: each period is in the currency it was first published in (`currency`; null
         on a value that is not money), so it can change from one year to the next: never compare or sum rows of
         two currencies. `restated_periods` lists the periods the company itself restated in its latest currency
-        (rows with `include_restated`; never an exchange-rate conversion); `currency_dropped` lists the
+        (rows with `include_restated`, only the items it restated; never an exchange-rate conversion); `currency_dropped` lists the
         concepts a period has only in another currency, so without a row. As filed: Amazon's `annual` rows include trailing twelve-month values from
         its 10-Qs (at quarter ends); total_debt may be at face value."""
         concept_labels, metric_keys = catalogs()

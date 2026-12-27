@@ -993,8 +993,8 @@ them `0700` for its own uid). Configuration:
   currency of its period). A company that changes its reporting currency therefore changes currency from one year
   to the next: never compare or sum its rows across the change. When it restated earlier periods in its latest
   currency, `restated_periods` lists them, and `include_restated=true` adds those figures as rows of kind
-  `restated_concept` and `restated_metric`, with the filing that restated them: the company's own figures, never an
-  exchange-rate conversion, and unknown before that filing (`as_of`). `currency_dropped` lists, per period, the
+  `restated_concept` and `restated_metric`, with the filing that restated them: the company's own figures, only the
+  items it restated, never an exchange-rate conversion, and unknown before that filing (`as_of`). `currency_dropped` lists, per period, the
   concepts filed only in another currency: they have no row, which is not "not reported". Both lists follow the
   period, frequency and concept filters and are empty for a company that never changed currency.
 - **Ready-to-copy fields.** Added next to the existing ones (no field changed): every `companies_facts` and
