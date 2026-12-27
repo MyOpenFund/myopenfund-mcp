@@ -56,6 +56,7 @@ from checks import (
 )
 from company_corpus.live.documents import FilingDocument, find_sections
 from company_corpus.live.filings import FilingRef
+from extras import MARKET_INSTALLED
 from fastmcp import Client
 from scenario_live import (
     CAPEX_TAG,
@@ -464,7 +465,7 @@ async def test_scripted_good_model_passes_on_the_offline_server(tmp_path, route,
 
 @pytest.mark.anyio
 async def test_run_session_sends_instructions_as_system_message(tmp_path):
-    from myopenfund_mcp.server import INSTRUCTIONS
+    from myopenfund_mcp.server import instructions
 
     indexer, make_client = await warm_server(tmp_path)
     seen = []
@@ -477,7 +478,7 @@ async def test_run_session_sends_instructions_as_system_message(tmp_path):
         await run_once(make_client, chat)
     finally:
         indexer.close()
-    assert seen[0][0] == {"role": "system", "content": INSTRUCTIONS}
+    assert seen[0][0] == {"role": "system", "content": instructions(skills_enabled=True, market=MARKET_INSTALLED)}
     assert seen[0][1]["role"] == "user"
 
 

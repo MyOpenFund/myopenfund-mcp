@@ -16,7 +16,7 @@ async def test_the_server_starts_and_mounts_market_prices_only_with_the_extra():
     async with Client(build_server(Settings())) as c:
         names = {t.name for t in await c.list_tools()}
         info = (await c.call_tool("server_info", {})).data
-    assert {"market_prices"} & names == MARKET_TOOLS
+    assert {"market_prices", "market_etfs"} & names == MARKET_TOOLS
     assert info["toolsets"]["market"] == MARKET_STATUS
 
 

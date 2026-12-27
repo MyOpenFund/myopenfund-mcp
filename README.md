@@ -211,7 +211,7 @@ python -m venv .venv
 The extras pick the toolsets: `[vault]` (documents and pipeline health), `[companies]` (company data:
 `pip install "myopenfund-mcp[companies]"`), `[rag]` (passage search: `pip install "myopenfund-mcp[rag]"`)
 `[filings]` (the filing-text tools over a local index, with `[companies]`:
-`pip install "myopenfund-mcp[companies,filings]"`) and `[market]` (share prices: `market_prices`),
+`pip install "myopenfund-mcp[companies,filings]"`) and `[market]` (share prices: `market_prices`; ETFs: `market_etfs`),
 combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`:
 a client that installs it from there runs `uvx --with "myopenfund-mcp[vault,companies,rag,filings,market]"
 myopenfund-mcp==<version>` (every extra, about 1 GB installed on the first start: allow the client's start-up
@@ -1073,9 +1073,9 @@ them `0700` for its own uid). Configuration:
 
 ### Market prices
 
-`market_prices` (namespace `market`) is mounted whenever the `[market]` extra is installed, with no setting
-needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` 0.3 and
-`myopenfund-open-data-store` 0.6, from PyPI). Without the extra the server starts without the tool
+`market_prices` and `market_etfs` (namespace `market`) are mounted whenever the `[market]` extra is installed, with no setting
+needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` 0.4 and
+`myopenfund-open-data-store` 0.6, from PyPI). Without the extra the server starts without them
 (`server_info` reports `"market": "not installed"`), unless `MOF_MARKET_SOURCE` asks for `store` or `live`,
 which refuses to start. Reading the store (mode `store`, or `auto` with a store) also needs the `[companies]`
 extra and `MOF_COMPANIES_CATALOG`: the market datasets live in the same store as the datasets tools. The
@@ -1085,7 +1085,16 @@ computed here.
 | Tool | What it does |
 |---|---|
 | `market_prices` | Daily prices of up to `MOF_MARKET_MAX_INSTRUMENTS` instruments from `start` to `end` (ISO dates, inclusive), `adjust` `raw` (close, volume, currency) or `total_return` (an index based 1.0 on the first session of the range with a price). `instruments`: tickers, live or from the store, plain or qualified by their exchange (`"SAP GY"`); ISINs, FIGIs, CIKs and `mof:` instrument ids resolve through the store only; in the store a ticker names whoever held it over the requested range (its end, then its start, then today), a delisted company included (a live source takes tickers: a CIK, a `mof:` id or a `source:symbol` is never sent to it, `[market_unknown_instrument]`; a FIGI goes as typed and the provider answers). `source`: one source code to read alone (`tiingo`, `massive`, one of your own file sources, ...: the `sources` dataset lists them); live fetches take `tiingo` (default) or `massive`. `mode`: `auto`, `store` or `live` (omitted = `MOF_MARKET_SOURCE`). `as_of`: a point in time (ISO 8601, UTC without an offset; omitted = now), see below. |
+| `market_etfs` | Which ETFs are available, among the 120 US-listed ETFs of market-data's catalogue `mof_etf_v1`. `query`: what the ETF should hold, in English words ("long US Treasuries", "iShares gold", "Japan"); every word must match, and what a fund leaves out ("ex US") does not count. `asset_class`: `equity`, `fixed_income`, `commodity`, `currency`, `real_estate` or `multi_asset`. Without either, the whole list in short (`available`: each exposure and its tickers); it also comes when nothing matches. See below. |
 
+- **ETFs (`market_etfs`).** Needs no store and no key: the list is data of the market-data package. Each ETF gives its
+  exposure in plain words, class, region, issuer, `index` (the one tracked today; null = not verified), legal form,
+  `futures_based`, and `prices`: `from` `store` with, per source, the first and last session it holds
+  (`first_session` is the first day with a price there, not the ETF's launch), or `from` `live` with the default live
+  source, whose first session is known only once fetched (null), or `from` null (mode `store`, not held).
+  `live_key_configured` says whether that source's key is set. It follows `MOF_MARKET_SOURCE`; a store that cannot be
+  read never hides the list (`store_error`: the code). `chosen_on` and `selection_note` state that the list was chosen
+  after the fact: a backtest over it carries that bias.
 - **One owner per install.** Every row of the store is served to every caller of the deployment, whatever
   its source: the store's `sources` dataset describes each source's licence (see the datasets tools above)
   and never gates. What may be shared, and with whom, is the owner's call: a deployment that serves other
@@ -1414,7 +1423,7 @@ schema, to help models call them correctly.
 - `rag_search`: cited passage search over the embedded corpus.
 - `companies_*`: identity resolution, reported fundamentals and raw XBRL facts (point in time with
   `as_of`), filings fetched, indexed and searched on demand; `datasets_*` over the MyOpenFund data library.
-- `market_prices`: daily prices, raw or total return.
+- `market_prices`: daily prices, raw or total return; `market_etfs`: which ETFs are available, in ordinary words.
 - Agent Skills (`skill://` resources): base skills and recipes for common analyst questions.
 
 **Later**:
