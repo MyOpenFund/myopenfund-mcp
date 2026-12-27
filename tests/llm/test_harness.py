@@ -11,7 +11,7 @@ import urllib.error
 
 import harness  # sibling module: pytest puts this directory on sys.path
 import pytest
-from extras import MARKET_INSTALLED  # tests/, put on sys.path by its conftest
+from extras import MACRO_INSTALLED, MARKET_INSTALLED  # tests/, put on sys.path by its conftest
 from fastmcp import Client
 from fastmcp.server.middleware import Middleware
 from scenarios import SCENARIOS
@@ -83,7 +83,7 @@ async def test_with_arm_offers_load_skill_and_records_it(tmp_path, spy):
     result = await harness.run_ollama(CAPEX, model="scripted", arm="with", run=3, tmp_path=tmp_path, chat=chat)
 
     messages, tools = chat.seen[0]
-    assert messages[0] == {"role": "system", "content": instructions(skills_enabled=True, market=MARKET_INSTALLED)}
+    assert messages[0] == {"role": "system", "content": instructions(skills_enabled=True, market=MARKET_INSTALLED, macro=MACRO_INSTALLED)}
     assert messages[1] == {"role": "user", "content": CAPEX.question}
     assert names(tools)[0] == "load_skill" and "companies_fundamentals" in names(tools)
     load = tools[0]["function"]
@@ -114,7 +114,7 @@ async def test_without_arm_has_no_skill_tool_and_no_skill_resources(tmp_path, sp
     result = await harness.run_ollama(CAPEX, model="scripted", arm="without", run=1, tmp_path=tmp_path, chat=chat)
 
     messages, tools = chat.seen[0]
-    assert messages[0] == {"role": "system", "content": instructions(skills_enabled=False, market=MARKET_INSTALLED)}
+    assert messages[0] == {"role": "system", "content": instructions(skills_enabled=False, market=MARKET_INSTALLED, macro=MACRO_INSTALLED)}
     assert "load_skill" not in names(tools) and "companies_fundamentals" in names(tools)
     assert spy[0]["skills"] is False
     async with Client(spy[0]["server"]) as client:

@@ -13,6 +13,12 @@ to its version and date. The upgrade notes of each release, with the commands to
   the 120 US-listed ETFs of market-data's catalogue. Works without a store and without a key. Each ETF says what it
   holds, its issuer, the index it tracks, and where `market_prices` reads its prices (the store and since when, or
   live). Every answer states when the list was chosen and its selection bias.
+- The `[macro]` extra and four tools over official US and euro-area statistics, from the store or live (a free
+  `FRED_API_KEY`): `macro_catalog` finds a series in ordinary words, `macro_series` gives its values with the time
+  each became public (`as_of`: as known then, before later revisions), `macro_calendar` the release dates,
+  `macro_surprises` whether a release came out above or below what was expected. Values that were not captured in
+  their time are withheld and counted unless `allow_tier_c` is set; a live read that would mislead is refused with
+  its reason. New settings `MOF_MACRO_*`.
 
 ### Changed
 

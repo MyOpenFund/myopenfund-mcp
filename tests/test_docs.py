@@ -99,6 +99,9 @@ FIELDS = {
     "MOF_MARKET_SOURCE": "market_source",
     "MOF_MARKET_MAX_INSTRUMENTS": "market_max_instruments", "MOF_MARKET_MAX_ROWS": "market_max_rows",
     "MOF_MARKET_LIVE_TIMEOUT_S": "market_live_timeout_s", "MOF_MARKET_LIVE_CONCURRENCY": "market_live_concurrency",
+    "MOF_MACRO_SOURCE": "macro_source", "MOF_MACRO_DEFAULT_PERIODS": "macro_default_periods",
+    "MOF_MACRO_MAX_ROWS": "macro_max_rows", "MOF_MACRO_LIVE_TIMEOUT_S": "macro_live_timeout_s",
+    "MOF_MACRO_LIVE_CONCURRENCY": "macro_live_concurrency",
     "MOF_MARKET_PRECEDENCE": "market_precedence",
     "MOF_MCP_REDACT_KEEP_QUERY": "redact_keep_query",
 }

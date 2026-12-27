@@ -167,7 +167,7 @@ def test_sibling_dependencies_are_capped():
     siblings = [r for r in reqs if r.name.startswith("myopenfund-")]
     assert {r.name for r in siblings} == {
         "myopenfund-vault-query", "myopenfund-open-data-store", "myopenfund-company-corpus",
-        "myopenfund-rag-engine", "myopenfund-market-data",
+        "myopenfund-rag-engine", "myopenfund-market-data", "myopenfund-macro-data",
     }
     for r in siblings:
         _assert_floor_and_cap(r)
@@ -356,7 +356,7 @@ def test_smoke_installs_the_extras_and_runs_the_cli():
     # and compares the installed distribution's version with the package's __version__.
     for path in (RELEASE, TESTS):
         text = path.read_text(encoding="utf-8")
-        assert 'dist/*.whl)[vault,companies,rag,filings,market]"' in text, path
+        assert 'dist/*.whl)[vault,companies,rag,filings,market,macro]"' in text, path
         # no-vault mode as the README installs it, and market_prices
         assert "from company_corpus.live.documents import filing_document" in text, path
         assert "from markitdown.converters import HtmlConverter" in text, path

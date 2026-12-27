@@ -36,6 +36,12 @@ MARKET_BUSY = "market_busy"
 TOO_MANY_INSTRUMENTS = "too_many_instruments"
 UNKNOWN_SOURCE = "unknown_source"  # a source code (source=, MOF_MARKET_PRECEDENCE) the store does not know
 AMBIGUOUS_SOURCE = "ambiguous_source"  # two file sources on one instrument, none ordered
+# the macro toolset
+MACRO_KEY_MISSING = "macro_key_missing"
+MACRO_UNKNOWN_SERIES = "macro_unknown_series"
+MACRO_LIVE_UNSUPPORTED = "macro_live_unsupported"  # a live read would be impossible or misleading
+MACRO_NO_SURPRISE = "macro_no_surprise"
+MACRO_BUSY = "macro_busy"
 
 
 #: Codes that mean "call again later", not a failure: FastMCP logs them at INFO, not ERROR, so a

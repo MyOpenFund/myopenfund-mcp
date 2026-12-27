@@ -45,6 +45,11 @@ market = [
   "myopenfund-market-data>=0.4.0,<0.5",
   "myopenfund-open-data-store[reader]>=0.6.0,<0.7",
 ]
+# [macro]: the macro_* tools (macro-data's Python API: search, read, live).
+macro = [
+  "myopenfund-macro-data>=0.1.0,<0.2",
+  "myopenfund-open-data-store[reader]>=0.6.0,<0.7",
+]
 dev = ["pytest>=8.3", "ruff>=0.6", "pyyaml>=6"]
 
 [project.urls]

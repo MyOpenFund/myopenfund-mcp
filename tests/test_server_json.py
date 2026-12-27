@@ -16,15 +16,16 @@ ROOT = Path(__file__).resolve().parent.parent
 SERVER = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
 (PACKAGE,) = SERVER["packages"]
 DECLARED = {v["name"]: v for v in PACKAGE.get("environmentVariables", [])}
-#: read by market-data's live adapters from the server's environment, not by Settings
-PROVIDER_KEYS = {"TIINGO_API_KEY", "MASSIVE_API_KEY"}
+#: read by market-data's and macro-data's live adapters from the server's environment, not by Settings
+PROVIDER_KEYS = {"TIINGO_API_KEY", "MASSIVE_API_KEY", "FRED_API_KEY"}
 #: the variables that turn a toolset on (config.py and the README's "Configuration and limits")
 TOOLSET_GATES = {"MOF_VAULT_DATABASE_URL", "MOF_COMPANIES_CATALOG", "MOF_COMPANIES_DATA_ROOT", "MOF_SEC_CONTACT",
                  "MOF_RAG_QDRANT_HOST", "MOF_RAG_COLLECTION", "MOF_RAG_MODEL_CACHE"}
 #: secret Settings fields a registry (stdio) install never needs: the HTTP transport's client tokens
 HTTP_ONLY = {"MOF_MCP_TOKENS"}
 FIELD_OF = {f.name: f for f in dataclasses.fields(Settings)}
-CHOICES = {"MOF_COMPANIES_SOURCE": config.COMPANIES_SOURCES, "MOF_MARKET_SOURCE": config.MARKET_SOURCES}
+CHOICES = {"MOF_COMPANIES_SOURCE": config.COMPANIES_SOURCES, "MOF_MARKET_SOURCE": config.MARKET_SOURCES,
+           "MOF_MACRO_SOURCE": config.MACRO_SOURCES}
 
 
 def _secret_vars() -> set[str]:

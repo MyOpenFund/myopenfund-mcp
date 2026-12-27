@@ -72,13 +72,11 @@ import datetime as dt
 import logging
 import os
 import re
-import threading
 import time
 from collections.abc import Callable
 from functools import partial
 from typing import Annotated, Literal
 
-import anyio
 import market_data
 from fastmcp import FastMCP
 from market_data import api
@@ -106,6 +104,7 @@ from ..errors import (
     tool_error,
 )
 from ..inputs import MAX_INSTRUMENTS
+from ..offload import LiveSlots, off_loop
 from ..paging import cap_result
 
 log = logging.getLogger("myopenfund_mcp.market")
@@ -180,12 +179,7 @@ def _listed(labels) -> list[str]:
 
 
 async def _off_loop(fn, seconds: float):
-    """`fn()` in a worker thread within `seconds` (`[timeout]` after it; the thread is abandoned)."""
-    try:
-        with anyio.fail_after(seconds):
-            return await anyio.to_thread.run_sync(fn, abandon_on_cancel=True)
-    except TimeoutError:
-        raise tool_error(TIMEOUT, f"the market data did not come within {seconds} s; {SIZE_HINT}") from None
+    return await off_loop(fn, seconds, what="the market data", hint=SIZE_HINT)
 
 
 # --- the store (market-data's server profile) ---------------------------------------------------------
@@ -451,40 +445,6 @@ def _fetch_live(labels, start, end, code, adjust, factory: AdapterFactory, budge
             adapter.close()
 
 
-class _LiveSlots:
-    """MOF_MARKET_LIVE_CONCURRENCY slots for live fetches. A slot is taken before the worker thread is asked
-    and released when the fetch itself ends, so an abandoned (timed-out) fetch keeps it: no new fetch runs
-    beside one still spending the key. A fetch cancelled before its thread started never runs."""
-
-    def __init__(self, n: int):
-        self._slots = threading.BoundedSemaphore(n)
-
-    def take(self) -> bool:
-        return self._slots.acquire(blocking=False)
-
-    async def run(self, fn, seconds: float):
-        """``fn()`` off the event loop within ``seconds``, in a slot taken by :meth:`take`."""
-        lock, state = threading.Lock(), {"started": False, "skipped": False}
-
-        def guarded():
-            with lock:
-                if state["skipped"]:
-                    return None
-                state["started"] = True
-            try:
-                return fn()
-            finally:
-                self._slots.release()
-
-        try:
-            return await _off_loop(guarded, seconds)
-        finally:
-            with lock:
-                if not state["started"]:  # cancelled before its thread ran: it never will
-                    state["skipped"] = True
-                    self._slots.release()
-
-
 def _wait_error(code: str, seconds: float, budget: _Budget):
     return tool_error(LIMIT_EXCEEDED, f"{code} asks to wait about {round(seconds)} s before its next request "
                                       f"(its request budget), beyond this call's {budget.seconds:g} s "
@@ -539,7 +499,7 @@ def build_market_toolset(store, settings: Settings, *, auth_enabled: bool,
     ``adapter_factory``: tests only. Reads no source registry: source codes are checked per call, against
     the store's declarations (market-data)."""
     factory = adapter_factory or _live_adapter
-    slots = _LiveSlots(settings.market_live_concurrency)
+    slots = LiveSlots(settings.market_live_concurrency, _off_loop)
     mk = FastMCP("market", mask_error_details=True)
     read = tier_check("read", auth_enabled=auth_enabled)
 

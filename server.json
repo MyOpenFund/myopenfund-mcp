@@ -18,7 +18,7 @@
         {
           "type": "named",
           "name": "--with",
-          "value": "myopenfund-mcp[vault,companies,rag,filings,market]",
+          "value": "myopenfund-mcp[vault,companies,rag,filings,market,macro]",
           "description": "Installs every toolset's extra in the server's environment; a toolset mounts only once its variables are set."
         }
       ],
@@ -71,6 +71,21 @@
         {
           "name": "MOF_MARKET_SOURCE",
           "description": "Where market_prices reads when a call gives no mode: auto (the store when it holds the rows, else live), store or live.",
+          "choices": [
+            "auto",
+            "store",
+            "live"
+          ],
+          "default": "auto"
+        },
+        {
+          "name": "FRED_API_KEY",
+          "description": "Your own free FRED API key, for live US macro statistics (macro_series, macro_surprises). Never a tool argument, never shown.",
+          "isSecret": true
+        },
+        {
+          "name": "MOF_MACRO_SOURCE",
+          "description": "Where the macro tools read when a call gives no mode: auto (the store when it holds the series, else live), store or live.",
           "choices": [
             "auto",
             "store",

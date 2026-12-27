@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
-from extras import MARKET_INSTALLED
+from extras import MACRO_INSTALLED, MARKET_INSTALLED
 from fakes import FakeVaultReader
 from fastmcp import Client
 from fastmcp.skills import SkillsClientExtension
@@ -214,5 +214,5 @@ def test_the_server_sends_the_instructions_its_settings_call_for():
     on = build_server(Settings(skills_enabled=True), companies_store=_ListingOnlyStore())
     off = build_server(Settings(skills_enabled=False), companies_store=_ListingOnlyStore())
     # A store without SEC access mounts no filing tools, nor a missing extra its own: the instructions do not name them.
-    assert on.instructions == instructions(skills_enabled=True, filings=False, market=MARKET_INSTALLED)
-    assert off.instructions == instructions(skills_enabled=False, filings=False, market=MARKET_INSTALLED)
+    assert on.instructions == instructions(skills_enabled=True, filings=False, market=MARKET_INSTALLED, macro=MACRO_INSTALLED)
+    assert off.instructions == instructions(skills_enabled=False, filings=False, market=MARKET_INSTALLED, macro=MACRO_INSTALLED)
