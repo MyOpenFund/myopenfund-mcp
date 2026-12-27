@@ -262,6 +262,14 @@ def test_a_failed_run_may_be_run_again(bench):
     finish(runner, second)
 
 
+def test_a_plan_saved_again_with_another_brief_is_not_the_one_shown(bench):
+    runner = bench.runner(bench.pool())
+    shown = bench.plan("ok")
+    bench.plan("ok", note="label: other\n")
+    assert error(runner.start, shown).startswith("[plan_changed]")
+    assert not runner.store.runs.exists()
+
+
 def test_a_changed_plan_starts_nothing(bench):
     runner = bench.runner(bench.pool())
     plan = bench.plan("ok")

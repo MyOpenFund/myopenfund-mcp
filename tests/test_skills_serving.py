@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from extras import BACKTEST_INSTALLED
 from fakes import FakeVaultReader
 from fastmcp import Client
 from fastmcp.skills import SkillsClientExtension
@@ -213,5 +214,7 @@ def test_the_server_sends_the_instructions_its_settings_call_for():
     on = build_server(Settings(skills_enabled=True), companies_store=_ListingOnlyStore())
     off = build_server(Settings(skills_enabled=False), companies_store=_ListingOnlyStore())
     # A store without SEC access mounts no filing tools: the instructions do not name them.
-    assert on.instructions == instructions(skills_enabled=True, filings=False)
-    assert off.instructions == instructions(skills_enabled=False, filings=False)
+    assert on.instructions == instructions(skills_enabled=True, filings=False,
+                                           backtest=BACKTEST_INSTALLED)
+    assert off.instructions == instructions(skills_enabled=False, filings=False,
+                                            backtest=BACKTEST_INSTALLED)

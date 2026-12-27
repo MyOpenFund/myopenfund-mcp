@@ -4,7 +4,7 @@ import logging
 import sys
 
 import pytest
-from extras import MARKET_STATUS, MARKET_TOOLS
+from extras import BACKTEST_STATUS, BACKTEST_TEMPLATES, BACKTEST_TOOLS, MARKET_STATUS, MARKET_TOOLS
 from fakes import (
     DOC_TYPE_NEEDS_CORPUS,
     DOCS,
@@ -35,7 +35,7 @@ def _client(reader=None, **settings):
 async def test_tools_are_namespaced_and_read_only():
     async with _client() as c:
         tools = {t.name: t for t in await c.list_tools()}
-    assert set(tools) == VAULT_TOOLS | {"server_info"} | MARKET_TOOLS
+    assert set(tools) == VAULT_TOOLS | {"server_info"} | MARKET_TOOLS | BACKTEST_TOOLS
     for name in VAULT_TOOLS | {"server_info"}:
         assert tools[name].annotations.read_only_hint is True, name
 
@@ -256,7 +256,7 @@ async def test_document_resource_is_on_the_root_uri():
     async with _client() as c:
         templates = [t.uri_template for t in await c.list_resource_templates()]
         contents = await c.read_resource("vault://documents/us1")
-        assert templates == ["vault://documents/{doc_id}"]
+        assert sorted(templates) == sorted(["vault://documents/{doc_id}", *BACKTEST_TEMPLATES])
         with pytest.raises(Exception, match=r"^\[not_found\] "):
             await c.read_resource("vault://documents/nope")
     docs = json.loads(contents[0].text)
@@ -355,7 +355,7 @@ async def test_server_info_reports_toolsets_tier_and_freshness():
     async with _client() as c:
         info = (await c.call_tool("server_info", {})).data
     assert info["toolsets"] == {"vault": "enabled", "rag": "not configured", "companies": "not configured",
-                                "datasets": "not configured", "market": MARKET_STATUS}
+                                "datasets": "not configured", "market": MARKET_STATUS, "backtest": BACKTEST_STATUS}
     assert info["tier"] == "act"  # stdio: local user
     assert info["version"]
     assert info["freshness"]["live_documents"] == 4
@@ -365,10 +365,10 @@ async def test_server_info_reports_toolsets_tier_and_freshness():
 async def test_without_a_vault_only_server_info_is_mounted():
     async with Client(build_server(Settings(), vault_reader=None)) as c:
         names = [t.name for t in await c.list_tools()]
-        templates = await c.list_resource_templates()
+        templates = [t.uri_template for t in await c.list_resource_templates()]
         info = (await c.call_tool("server_info", {})).data
-    assert sorted(names) == sorted(["server_info", *MARKET_TOOLS])
-    assert templates == []
+    assert sorted(names) == sorted(["server_info", *MARKET_TOOLS, *BACKTEST_TOOLS])
+    assert templates == BACKTEST_TEMPLATES
     assert info["toolsets"]["vault"] == "not configured" and info["freshness"] is None
 
 

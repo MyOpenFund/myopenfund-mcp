@@ -41,8 +41,8 @@ filings = ["myopenfund-rag-engine[local,graph]>=0.2.1,<0.3"]
 # [market]: the market_prices tool (market-data's Python API: prices, effective_precedence). The reader
 # extra of open-data-store reads the store (server profile). Same open-data-store range as [companies].
 market = [
-  # 0.3.0: the first market-data that accepts open-data-store 0.6.
-  "myopenfund-market-data>=0.3.0,<0.4",
+  # 0.4.0: price_history, which the [backtest] extra reads through quant-lab.
+  "myopenfund-market-data>=0.4.0,<0.5",
   "myopenfund-open-data-store[reader]>=0.6.0,<0.7",
 ]
 # [backtest]: test a trading idea (quant-lab runs the test; its [market] extra reads the prices).

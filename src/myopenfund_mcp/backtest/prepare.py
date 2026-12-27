@@ -1,0 +1,661 @@
+"""From what a client asks to a plan: check the draft, find the prices, freeze them, write the sheet, make the recap.
+
+Nothing here runs a test or writes to the count of tries. quant-lab does the work: ``connect`` freezes prices,
+``brief`` completes the draft and writes the recap.
+
+**The server builds the sheet's data blocks itself.** quant-lab replaces ``${NAME}`` in a sheet's sources with a
+variable of the environment, where the keys are: a draft that names a source, a path or a config is refused, so
+no text of a client is ever read there.
+
+**One idea keeps its prices.** A new version of an idea (same ``idea_id``) uses the prices frozen for it, so only
+what the person changed is a new try. Prices are read again when asked (``refresh_data``), when the version needs
+an instrument or years that were not read, and when the person's own file changed.
+
+**A read may be long** (a free key gives 50 instruments an hour). It runs in a thread; the call waits for it
+``PREPARE_WAIT_S`` seconds, then answers with an id to follow. What was read is kept in ``reads/<id>/``, so a read
+that stopped goes on where it was."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import tempfile
+import threading
+import time
+from collections.abc import Iterator, Mapping
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from fastmcp.exceptions import ToolError
+
+from ..config import Settings
+from ..errors import BACKEND_UNAVAILABLE, BACKTEST_BUSY, INVALID_ARGUMENT, tool_error
+from .jobs import lock_held
+from .plans import (
+    PlanStore,
+    data_file,
+    file_sha256,
+    make_dir,
+    real_dir,
+    unknown_plan,
+    write_json,
+)
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
+log = logging.getLogger("myopenfund_mcp.backtest")
+
+#: the first day asked when the person gives no start: the longest history there is (quant-lab's calendars start
+#: in 1980)
+EARLIEST = date(1980, 1, 3)
+#: years of prices read before the start asked: more than the longest window of a formula (1,260 sessions), so a
+#: signal is ready on the first day and a longer window needs no new read
+YEARS_BEFORE = 6
+#: days a store's prices may start after they are needed, or end before today, and still do without a live read
+STORE_EDGE_DAYS = 10
+#: seconds a call waits for the prices before it answers with an id to follow
+PREPARE_WAIT_S = 20.0
+#: reads going on at once on this server
+READS_AT_ONCE = 4
+#: seconds between two tries when the provider's limit is reached, and the longest a read goes on
+LIMIT_RETRY_S = 600.0
+READ_MAX_S = 48 * 3600.0
+#: characters of the person's draft, as JSON
+DRAFT_MAX_CHARS = 20_000
+
+IDEA_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}")
+READ_ID = re.compile(r"prep-[0-9a-f]{16}")
+READ_FILE, READ_LOCK, DATA = "read.json", ".reading", "data"
+#: the blocks of a sheet that ``other_settings`` may hold (the others have an argument of their own)
+OTHER_BLOCKS = ("evaluation", "hypothesis", "cash", "execution", "universe")
+#: fields of a sheet that say where data are read
+DATA_FIELDS = frozenset({"source", "sources", "config", "path", "members"})
+#: what each argument is called in ``brief.decided``
+ARGUMENTS = {"start": "period.start", "end": "period.end", "instruments": "universe.static.entities"}
+
+SHOW = ("Show the person `recap` word for word, as it says exactly what will run. Then wait for their answer. Call "
+        "backtest_run with this plan_id and confirmed=true only after they say yes to this recap. If they change "
+        "anything, call backtest_prepare again with the same idea_id.")
+ASK = "Ask the person the `questions`, then call backtest_prepare again with the same idea_id. No plan is ready yet."
+READING = ("The prices are being read. Tell the person how far it is, and call backtest_status with this plan_id "
+           "later: it gives the recap once they are read. Nothing runs meanwhile.")
+
+
+@dataclass(frozen=True)
+class Request:
+    """What a call of backtest_prepare asks, once checked. ``file``: the resolved path."""
+
+    idea_id: str
+    signal: dict[str, Any]
+    portfolio: dict[str, Any] | None = None
+    schedule: dict[str, Any] | None = None
+    other: dict[str, Any] | None = None
+    brief: dict[str, Any] | None = None
+    instruments: tuple[str, ...] | None = None
+    file: str | None = None
+    columns: dict[str, str] | None = None
+    currency: str | None = None
+    trust_splits: bool = False
+    start: str | None = None
+    end: str | None = None
+    period_by: tuple[str, str] = ("person", "person")
+    costs_bp: float | None = None
+    accept_slow: bool = False
+
+
+@dataclass(frozen=True)
+class Origin:
+    """What a frozen folder was read from: whether a later version of the idea can use it again. ``since`` is the
+    first day asked, ``until`` the day of the read."""
+
+    instruments: tuple[str, ...] | None
+    file_sha256: str | None
+    options: str
+    since: str
+    until: str
+
+    @classmethod
+    def of(cls, body: Mapping[str, Any]) -> Origin:
+        names = body["instruments"]
+        return cls(**{**body, "instruments": None if names is None else tuple(names)})
+
+    def what(self) -> list[Any]:
+        """What is read, whatever the day and the order of the instruments."""
+        names = None if self.instruments is None else sorted(self.instruments)
+        return [names, self.file_sha256, self.options, self.since]
+
+
+class _Ask(Exception):
+    """A question only the person can settle, met while reading."""
+
+    def __init__(self, question: str):
+        super().__init__(question)
+        self.question = question
+
+
+class _Stopping(Exception):
+    """The server is shutting down: the read stops between two instruments."""
+
+
+@contextlib.contextmanager
+def coded(root: Path) -> Iterator[None]:
+    """quant-lab's errors as tool errors: its code, its message, and the fix of each problem. The server's own
+    folder and its provider keys are cut out, whatever the text."""
+    from quant_lab.errors import QuantLabError
+
+    try:
+        yield
+    except QuantLabError as exc:
+        text = exc.message
+        fixes = [f"{p.path}: {p.fix}" for p in getattr(exc, "problems", ()) if getattr(p, "fix", None)]
+        fixes += [exc.fix] if isinstance(getattr(exc, "fix", None), str) else []
+        if fixes:
+            text += ". To fix it: " + "; ".join(dict.fromkeys(fixes))
+        text = text.replace(str(root), "<folder>")
+        for name, value in os.environ.items():
+            if name.endswith(("_KEY", "_TOKEN")) and value.strip():
+                text = text.replace(value.strip(), "<redacted>")
+        raise tool_error(exc.code, text) from None
+
+
+def check_draft(signal, portfolio, schedule, other, brief) -> None:
+    """Refuse a draft that is too long, holds a block of another argument, or names where data are read."""
+    draft = {"signal": signal, "portfolio": portfolio, "schedule": schedule, "other_settings": other, "brief": brief}
+    if len(json.dumps(draft, default=str)) > DRAFT_MAX_CHARS:
+        raise tool_error(INVALID_ARGUMENT, f"the draft is longer than {DRAFT_MAX_CHARS} characters")
+    unknown = sorted(set(other or {}) - set(OTHER_BLOCKS))
+    if unknown:
+        raise tool_error(INVALID_ARGUMENT, f"other_settings takes {', '.join(OTHER_BLOCKS)}, not "
+                                           f"{', '.join(unknown[:5])}. Costs go in costs_bp, the period in start "
+                                           "and end, the prices in instruments or file")
+
+    def walk(node: Any, path: str) -> None:
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                here = f"{path}.{key}"
+                named_by_the_person = path.endswith((".define", ".decided"))
+                if key in DATA_FIELDS and not named_by_the_person:
+                    raise tool_error(INVALID_ARGUMENT, f"{here}: a draft does not say where data are read. Give "
+                                                       "tickers in instruments, or the person's own prices in file")
+                walk(value, here)
+        elif isinstance(node, list | tuple):
+            for value in node:
+                walk(value, path)
+
+    for block, value in draft.items():
+        walk(value, block)
+
+
+def signal_lookback(signal: Mapping[str, Any]) -> int:
+    """The sessions of prices the signal needs; quant-lab's refusal of a signal it cannot read, so before any
+    price is asked for. 0 for a signal without a model: ``complete`` says what is missing."""
+    from quant_lab.backtest.models.base import build_model
+
+    model = signal.get("model")
+    if isinstance(model, Mapping) and isinstance(model.get("name"), str):
+        params = model.get("params") or {}
+        given = {k: v for k, v in params.items() if v is not None} if isinstance(params, Mapping) else params
+        return int(build_model(model["name"], str(model.get("version", "1")), given).info.lookback)
+    return 0
+
+
+def new_idea_id(*parts: Any) -> str:
+    """The id of an idea nobody named: the same request gets the same one, so asking twice is one idea."""
+    return "idea-" + hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:8]
+
+
+def _years_before(start: str | None) -> date:
+    if start is None:
+        return EARLIEST
+    return max(EARLIEST, date.fromisoformat(start) - timedelta(days=round(365.25 * YEARS_BEFORE)))
+
+
+def _today() -> date:
+    return datetime.now(UTC).date()
+
+
+class _Read:
+    """A read this server is doing."""
+
+    def __init__(self, store: PlanStore, folder: Path, request: Request, origin: Origin, fresh: bool):
+        self.store, self.folder, self.request, self.origin, self.fresh = store, folder, request, origin, fresh
+        self.finished = threading.Event()
+        self.left: Request | None = None  # the request whose caller stopped waiting: the thread answers it
+        self.done, self.total, self.note = 0, 0, None
+        self.error: Exception | None = None
+
+    def write(self, state: str, **more: Any) -> None:
+        write_json(self.folder / READ_FILE, {
+            "read_id": self.folder.name, "idea_id": self.request.idea_id, "origin": asdict(self.origin),
+            "state": state, "done": self.done, "total": self.total, "note": self.note, **more})
+
+
+class Preparer:
+    """The plans being prepared, every client's. One per server, closed with it."""
+
+    def __init__(self, settings: Settings, companies_store=None, adapter=None):
+        self.settings = settings
+        self._prices = companies_store if hasattr(companies_store, "open") else None
+        self._adapter = adapter
+        self._reads: dict[tuple[str, str], _Read] = {}
+        self._lock = threading.Lock()
+        self._closing = threading.Event()
+
+    def close(self) -> None:
+        self._closing.set()
+
+    # --- the call -----------------------------------------------------------------------------------------
+
+    def prepare(self, store: PlanStore, request: Request, *, refresh: bool = False) -> dict[str, Any]:
+        """The plan, or the questions left, or the id of a read that goes on."""
+        with coded(store.root):
+            signal_lookback(request.signal)
+        request, folder, origin = self._settle(store, request, refresh)
+        if folder is not None:
+            return self._finish(store, request, folder, origin)
+        read = self._start(store, request, origin, refresh)
+        read.finished.wait(PREPARE_WAIT_S)
+        with self._lock:
+            if not read.finished.is_set():
+                read.left = request
+                return self._reading(read)
+        if isinstance(read.error, _Ask):
+            return self._questions(request, [read.error.question])
+        if read.error is not None:
+            raise read.error
+        return self._finish(store, request, read.folder / DATA, read.origin, fresh=refresh)
+
+    def _settle(self, store: PlanStore, request: Request, refresh: bool) -> tuple[Request, Path | None, Origin]:
+        """The request with what an earlier version of the idea gives, and the frozen prices to use again."""
+        earlier = store.latest(request.idea_id)
+        asked = dict(earlier.details.get("asked") or {}) if earlier is not None else {}
+        if request.file is not None:
+            path = data_file(request.file, self.settings)
+            origin = Origin(request.instruments, file_sha256(path), self._options(request), EARLIEST.isoformat(),
+                            _today().isoformat())
+            request = replace(request, file=str(path))
+        elif asked and (request.instruments is None or asked["origin"]["file_sha256"] is not None):
+            origin = Origin.of(asked["origin"])
+            if request.instruments is None:
+                names = asked.get("instruments")
+                request = replace(request, instruments=None if names is None else tuple(names))
+            if origin.file_sha256 is not None:
+                # never the provider's prices in place of the person's own, for a name both may know
+                if refresh:
+                    raise tool_error(INVALID_ARGUMENT, "this idea is tested on the person's file: give file to read "
+                                                       "it again")
+                if not self._holds(origin, earlier.data, request, replace(origin, instruments=request.instruments)):
+                    raise tool_error(INVALID_ARGUMENT, "this idea is tested on the person's file, which does not hold "
+                                                       "all these instruments: give file, or another idea_id to "
+                                                       "use market prices")
+                origin = replace(origin, instruments=request.instruments)
+            elif refresh:
+                origin = replace(origin, until=_today().isoformat())
+        elif request.instruments:
+            origin = Origin(request.instruments, None, "", "", _today().isoformat())
+        else:
+            raise tool_error(INVALID_ARGUMENT, "say on what: instruments (tickers) or file (the person's prices)")
+        if asked:
+            kept = [(value, by) if value is not None else (asked.get(what), asked.get(f"{what}_by", "person"))
+                    for what, value, by in zip(("start", "end"), (request.start, request.end), request.period_by,
+                                               strict=True)]
+            request = replace(request, start=kept[0][0], end=kept[1][0], period_by=(kept[0][1], kept[1][1]))
+        if origin.file_sha256 is None:
+            origin = replace(origin, since=_years_before(request.start).isoformat())
+        if refresh:
+            return request, None, origin
+        if earlier is not None and self._holds(Origin.of(asked["origin"]), earlier.data, request, origin):
+            return request, earlier.data, Origin.of(asked["origin"])
+        for body, folder in self._saved(store, request.idea_id):
+            if body["state"] == "done" and self._holds(Origin.of(body["origin"]), folder / DATA, request, origin):
+                return request, folder / DATA, Origin.of(body["origin"])
+        return request, None, origin
+
+    @staticmethod
+    def _options(request: Request) -> str:
+        return json.dumps([request.columns, request.currency, request.trust_splits], sort_keys=True)
+
+    @staticmethod
+    def _holds(have: Origin, folder: Path, request: Request, want: Origin) -> bool:
+        """Whether frozen prices answer a request: the same file read the same way, or at least the instruments and
+        the years asked."""
+        from quant_lab.connect import load_frozen
+        from quant_lab.errors import QuantLabError
+
+        if (have.file_sha256, have.options) != (want.file_sha256, want.options):
+            return False
+        if have.since > want.since or (request.end or "") > have.until:
+            return False
+        try:
+            found = {c.asked for c in load_frozen(folder).coverage if c.found}
+        except QuantLabError:  # damaged: read again
+            return False
+        return set(want.instruments or ()) <= found if want.instruments is not None else bool(found)
+
+    @staticmethod
+    def _saved(store: PlanStore, idea_id: str) -> list[tuple[dict[str, Any], Path]]:
+        """The reads kept for an idea, newest first."""
+        reads = store.base / "reads"
+        found = []
+        for folder in reads.iterdir() if real_dir(store.root, reads) else ():
+            if READ_ID.fullmatch(folder.name) and real_dir(store.root, folder):
+                with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                    file = folder / READ_FILE
+                    body = json.loads(file.read_text(encoding="utf-8"))
+                    if body["idea_id"] == idea_id:
+                        found.append((file.stat().st_mtime_ns, body, folder))
+        return [(body, folder) for _, body, folder in sorted(found, key=lambda f: f[0], reverse=True)]
+
+    # --- reading ------------------------------------------------------------------------------------------
+
+    def _start(self, store: PlanStore, request: Request, origin: Origin, refresh: bool) -> _Read:
+        """The read of these prices: the one going on, one that stopped (what it has is kept), or a new one."""
+        if self._closing.is_set():
+            raise tool_error(BACKTEST_BUSY, "the server is shutting down: call again once it is back")
+        stopped = next((folder.name for body, folder in self._saved(store, request.idea_id)
+                        if body["state"] != "done" and Origin.of(body["origin"]).what() == origin.what()), None)
+        stamp = datetime.now(UTC).isoformat() if refresh else ""
+        name = stopped or "prep-" + hashlib.sha256(
+            json.dumps([request.idea_id, origin.what(), origin.until, stamp]).encode()).hexdigest()[:16]
+        with self._lock:
+            going = self._reads.get((store.key, name))
+            if going is not None:
+                return going
+            if len(self._reads) >= READS_AT_ONCE:
+                raise tool_error(BACKTEST_BUSY, "this server is already reading the prices of other backtests: call "
+                                                "again in a few minutes")
+            folder = make_dir(store.root, store.base / "reads" / name)
+            lock = _take_lock(folder / READ_LOCK)
+            if lock is False:
+                raise tool_error(BACKTEST_BUSY, "these prices are being read by another server on the same folder: "
+                                                "call again in a few minutes")
+            read = self._reads[(store.key, name)] = _Read(
+                store, folder, request, origin, refresh)
+        threading.Thread(target=self._run, args=(read, lock), daemon=True, name="backtest-read").start()
+        return read
+
+    def _run(self, read: _Read, lock: int | None) -> None:
+        """The thread of one read: the prices, then the plan when its caller no longer waits."""
+        try:
+            try:
+                read.write("reading")
+                self._freeze(read)
+            except _Ask as exc:
+                read.error = exc
+            except _Stopping:
+                read.error = tool_error(BACKTEST_BUSY, "the server is shutting down: call again once it is back")
+            except ToolError as exc:
+                read.error = exc
+            except Exception as exc:  # noqa: BLE001 -- the class only: a text may hold a path or a host
+                log.error("backtest: reading prices failed (%s)", type(exc).__name__)
+                read.error = tool_error(BACKEND_UNAVAILABLE, "the prices could not be read on this server")
+            with self._lock:
+                read.finished.set()
+                left = read.left
+            state, more = "failed" if read.error is not None else "done", {}
+            if isinstance(read.error, _Ask):
+                more["result"] = self._questions(read.request, [read.error.question])
+            elif read.error is not None:
+                more["error"] = str(read.error)
+            elif left is not None:
+                try:
+                    more["result"] = self._finish(read.store, left, read.folder / DATA, read.origin,
+                                                  fresh=read.fresh)
+                except ToolError as exc:
+                    more["error"] = str(exc)
+                except Exception as exc:  # noqa: BLE001
+                    log.error("backtest: preparing a plan failed (%s)", type(exc).__name__)
+                    more["error"] = f"[{BACKEND_UNAVAILABLE}] the plan could not be prepared on this server"
+            with contextlib.suppress(OSError):
+                read.write(state, **more)
+        finally:
+            with self._lock:
+                self._reads.pop((read.store.key, read.folder.name), None)
+            if lock is not None:
+                os.close(lock)
+
+    def _freeze(self, read: _Read) -> None:
+        from quant_lab import connect
+        from quant_lab.errors import QuantLabError
+
+        request, out = read.request, read.folder / DATA
+        if read.origin.file_sha256 is not None:
+            with coded(read.store.root):
+                names = request.instruments
+                connect.freeze_file(request.file, out, columns=request.columns, trust_splits=request.trust_splits,
+                                    instruments=None if names is None else list(names),
+                                    **({"currency": request.currency} if request.currency else {}))
+            return
+        until = time.monotonic() + READ_MAX_S
+        while True:
+            with self._own_store() as prices, coded(read.store.root):
+                try:
+                    self._freeze_market(read, connect, prices)
+                    return
+                except QuantLabError as exc:
+                    if exc.code != "provider_limit" or not request.accept_slow or time.monotonic() > until:
+                        raise
+            read.note = "the provider's limit is reached: the read goes on by itself when it allows more"
+            read.write("reading")
+            if self._closing.wait(LIMIT_RETRY_S):
+                raise _Stopping
+
+    @contextlib.contextmanager
+    def _own_store(self) -> Iterator[Any]:
+        """The prices' store, opened for one read; None when the server has none or reads live only."""
+        if self._prices is None or self.settings.market_source == "live":
+            yield None
+            return
+        try:
+            opened = self._prices.open()
+        except Exception as exc:  # noqa: BLE001 -- its text may hold the catalogue's address
+            log.warning("backtest: the store could not be opened (%s)", type(exc).__name__)
+            raise tool_error(BACKEND_UNAVAILABLE, "the store of prices cannot be opened") from None
+        try:
+            yield opened
+        finally:
+            with contextlib.suppress(Exception):
+                opened.close()
+
+    def _freeze_market(self, read: _Read, connect, prices) -> None:
+        """The store first. When it holds every instrument over the years needed, nothing is read live."""
+        request, out = read.request, read.folder / DATA
+        names, warn = list(read.origin.instruments), self.settings.backtest_live_warn
+        since, today = date.fromisoformat(read.origin.since), date.fromisoformat(read.origin.until)
+
+        def freeze(mode: str):
+            read.done, read.total = 0, len(names)
+            return connect.freeze_market(names, since, today, out, mode=mode, store=prices, adapter=self._adapter,
+                                         progress=lambda done, total: self._progress(read, done, total))
+
+        if self.settings.market_source == "store":
+            freeze("store")
+            return
+        live = len(names)
+        if prices is not None:
+            found = {c.asked: c for c in freeze("store").coverage}
+            lacking = [n for n in names if not found[n].found]
+            short = [n for n in names if n not in lacking and not self._enough(found[n], request, today)]
+            if not lacking and (not short or len(names) > warn):
+                return
+            live = len(lacking) + len(short)
+        if live > warn and not request.accept_slow:
+            raise _Ask(_slow_question(connect.live_estimate(live), live))
+        freeze("live" if prices is None else "auto")
+
+    @staticmethod
+    def _enough(row, request: Request, today: date) -> bool:
+        edge = timedelta(days=STORE_EDGE_DAYS)
+        needed = date.fromisoformat(request.end) if request.end else today
+        before = timedelta(days=math.ceil(signal_lookback(request.signal) * 365.25 / 252))
+        starts = request.start is None or row.first <= date.fromisoformat(request.start) - before + edge
+        return starts and row.last >= min(needed, today) - edge
+
+    def _progress(self, read: _Read, done: int, total: int) -> None:
+        if self._closing.is_set():
+            raise _Stopping
+        read.done, read.total, read.note = done, total, None
+        read.write("reading")
+
+    # --- the answers --------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _questions(request: Request, questions: list[str], coverage: list | None = None) -> dict[str, Any]:
+        return {"state": "questions", "plan_id": None, "idea_id": request.idea_id, "questions": questions,
+                **({"coverage": coverage} if coverage else {}), "next": ASK}
+
+    @staticmethod
+    def _reading(read: _Read) -> dict[str, Any]:
+        return {"state": "reading_prices", "plan_id": read.folder.name, "idea_id": read.request.idea_id,
+                "read": read.done, "of": read.total, "note": read.note, "questions": [], "next": READING}
+
+    def status(self, store: PlanStore, read_id: str) -> dict[str, Any]:
+        """How a read of this client is going, then what backtest_prepare would have answered."""
+        folder = store.base / "reads" / read_id
+        if READ_ID.fullmatch(read_id) is None or not real_dir(store.root, folder):
+            raise unknown_plan()
+        with self._lock:
+            going = self._reads.get((store.key, read_id))
+            if going is not None:
+                return self._reading(going)
+        going_elsewhere = lock_held(folder / READ_LOCK)
+        try:
+            body = json.loads((folder / READ_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise unknown_plan() from None
+        if body["state"] == "reading" and going_elsewhere:
+            return {"state": "reading_prices", "plan_id": read_id, "idea_id": body["idea_id"], "read": body["done"],
+                    "of": body["total"], "note": body["note"], "questions": [], "next": READING}
+        if body.get("result"):
+            return body["result"]
+        again = "Call backtest_prepare again with the same arguments: what was read is kept."
+        if body.get("error"):
+            return {"state": "failed", "plan_id": None, "idea_id": body["idea_id"], "error": body["error"],
+                    "next": f"Tell the person the error. {again}"}
+        return {"state": "prices_read" if body["state"] == "done" else "stopped", "plan_id": None,
+                "idea_id": body["idea_id"], "next": again}
+
+    def _finish(self, store: PlanStore, request: Request, data: Path, origin: Origin, *,
+                fresh: bool = False) -> dict[str, Any]:
+        """The plan and its recap from frozen prices, or the question a missing instrument raises."""
+        from quant_lab import brief
+        from quant_lab.connect import load_frozen
+
+        with coded(store.root):
+            frozen = load_frozen(data)
+            rows = {c.asked: c for c in frozen.coverage}
+            names = list(request.instruments) if request.instruments is not None else list(rows)
+            missing = [n for n in names if n not in rows or not rows[n].found]
+            if missing or not names:
+                return self._questions(request, _missing_questions(missing, len(names), rows, origin), [
+                    {"asked": n, "found": n not in missing, "why": rows[n].note if n in rows else None} for n in names])
+            draft, decided = self._draft(request, frozen, list(dict.fromkeys(rows[n].entity for n in names)))
+            make_dir(store.root, store.base)
+            with tempfile.TemporaryDirectory(dir=store.base, prefix=".draft-") as tmp:
+                for name in ("prices.parquet", "freeze.json"):
+                    shutil.copyfile(data / name, Path(tmp) / name)
+                own = load_frozen(tmp)
+                sheet = brief.complete(draft, own, idea_id=request.idea_id)
+                said = brief.recap(sheet, own, ledger=store.ledger)
+                written = brief.write_sheet(sheet, own)
+                text = written.read_text(encoding="utf-8")
+                written.unlink()
+                plan = store.save(text, said.sheet_hash, tmp, said.frozen_sha256, idea_id=request.idea_id, details={
+                    "asked": {"instruments": None if request.instruments is None else names,
+                              "start": request.start, "start_by": request.period_by[0],
+                              "end": request.end, "end_by": request.period_by[1], "origin": asdict(origin)}})
+        warnings = []
+        lost = sorted(p for p in decided if p not in sheet.brief.decided)
+        if lost:
+            warnings.append(f"brief.decided names {', '.join(lost[:5])}, which is nothing in this draft: check that "
+                            "the recap says \"default\" beside each choice that is yours")
+        if fresh:
+            warnings.append("The prices were read again: this counts as a new try, even with the same rule")
+        if said.minutes * 60 > self.settings.backtest_timeout_s:
+            warnings.append(f"This test may take longer than this server allows "
+                            f"({self.settings.backtest_timeout_s} s): a shorter period would fit")
+        told = said.to_dict()
+        return {"state": "ready", "plan_id": plan.plan_id, "idea_id": request.idea_id, "recap": said.to_markdown(),
+                "coverage": told["data"], "try_number": said.try_number, "new_try": said.new_try,
+                "minutes": round(said.minutes, 1), "warnings": warnings, "questions": [], "next": SHOW}
+
+    @staticmethod
+    def _draft(request: Request, frozen, entities: list[str]) -> tuple[dict[str, Any], dict[str, str]]:
+        """The draft quant-lab completes, and the choices the client marked, by sheet path."""
+        given = {"signal": request.signal, "portfolio": request.portfolio, "schedule": request.schedule,
+                 **(request.other or {})}
+        draft: dict[str, Any] = {k: json.loads(json.dumps(v)) for k, v in given.items() if v is not None}
+        said = dict(request.brief or {})
+        marks = said.pop("decided", None) or {}
+        if not isinstance(marks, Mapping):
+            raise tool_error(INVALID_ARGUMENT, 'brief.decided is a mapping, such as {"start": "default"}')
+        costs = [f"instruments.{name}.cost_bp" for name in frozen.instruments]
+        by = {}
+        for what, value, who in zip(("start", "end"), (request.start, request.end), request.period_by, strict=True):
+            if value is not None:
+                draft.setdefault("period", {})[what] = value
+                by[f"period.{what}"] = who
+        if request.costs_bp is not None:
+            draft["instruments"] = {name: {"cost_bp": request.costs_bp} for name in frozen.instruments}
+        if entities != list(frozen.entities):
+            draft.setdefault("universe", {}).setdefault("static", {})["entities"] = entities
+        leaves = list(_leaves(draft))
+        for path, who in marks.items():
+            paths = costs if path == "costs_bp" else [ARGUMENTS.get(path, str(path))]
+            for p in paths:  # a mark on a block is a mark on what it holds
+                by |= dict.fromkeys([leaf for leaf in leaves if leaf.startswith(p + ".")] or [p], who)
+        draft["brief"] = {**said, "decided": by}
+        return draft, by
+
+
+def _leaves(node: Any, prefix: str = "") -> Iterator[str]:
+    if isinstance(node, Mapping) and node:
+        for key, value in node.items():
+            yield from _leaves(value, f"{prefix}.{key}" if prefix else str(key))
+    elif prefix:
+        yield prefix
+
+
+def _slow_question(estimate, n: int) -> str:
+    beyond = (f" {estimate.beyond_month} of them go beyond what a free key gives in a month." if estimate.beyond_month
+              else "")
+    return (f"{n} instruments would be read live. With a free key {estimate.fits_now} fit now and the rest takes about "
+            f"{estimate.minutes} minutes in all; a paid key is faster.{beyond} Go on (accept_slow=true), or shorten "
+            "the list?")
+
+
+def _missing_questions(missing: list[str], asked: int, rows: Mapping[str, Any], origin: Origin) -> list[str]:
+    if not missing:
+        return ["The data hold no instrument. On what should the idea be tested?"]
+    why = "; ".join(f"{n}: {rows[n].note or 'no reason given'}" if n in rows else f"{n}: not read"
+                    for n in missing[:10])
+    more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
+    left = f"go on without {'it' if len(missing) == 1 else 'them'}, " if len(missing) < asked else ""
+    add = "correct the file" if origin.file_sha256 else "add a key or a store that has the prices"
+    return [f"No prices for {why}{more}. Choose: {left}test the closest instrument that has prices, {add}, or stop?"]
+
+
+def _take_lock(path: Path) -> int | None | bool:
+    """The lock of a read, held while it goes on; False when another server holds it, None without locks."""
+    if fcntl is None:
+        return None
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return False
+    except OSError:
+        os.close(fd)
+        return None
+    return fd

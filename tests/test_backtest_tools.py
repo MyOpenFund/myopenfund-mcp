@@ -1,0 +1,645 @@
+"""The backtest tools with the real quant-lab, on made-up prices: nothing runs without a yes, what runs is what was
+shown, one client never sees another's, and no key goes anywhere."""
+import csv
+import io
+import json
+import logging
+import subprocess
+import time
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import anyio
+import pytest
+from fastmcp import Client
+from fastmcp.client.elicitation import ElicitResult
+from fastmcp.exceptions import ToolError
+from mcp.shared.exceptions import MCPError
+
+pytest.importorskip("quant_lab", reason="the [backtest] extra is not installed")
+import pyarrow as pa
+from quant_lab.connect import market as quant_market
+from quant_lab.pit.calendar import TradingCalendar
+
+from myopenfund_mcp import server as server_module
+from myopenfund_mcp.auth import hash_token
+from myopenfund_mcp.backtest import prepare as prepare_module
+from myopenfund_mcp.backtest import tools as tools_module
+from myopenfund_mcp.backtest.jobs import JobPool
+from myopenfund_mcp.backtest.plans import PlanStore
+from myopenfund_mcp.config import Settings
+from myopenfund_mcp.server import build_server
+
+pytestmark = pytest.mark.anyio
+
+KEY = "synthetic-key-4711"
+CAL = TradingCalendar("XNYS")
+TODAY = datetime.now(UTC).date()
+DAYS = CAL.sessions_in_range(date(2023, 1, 3), date(2023, 9, 29))
+RULE = {"model": {"name": "rule", "params": {"long_when": "close > average(close, 5)"}}}
+
+
+def closes(n, step=0.01):
+    """A price that goes up for ten days, then down for ten."""
+    out = [100.0]
+    for i in range(1, n):
+        out.append(out[-1] * (1 + (step if (i // 10) % 2 == 0 else -step)))
+    return out
+
+
+def price_file(folder, name="prices.csv", days=DAYS, step=0.01):
+    text = io.StringIO()
+    writer = csv.writer(text)
+    writer.writerow(["date", "close"])
+    writer.writerows(zip([d.isoformat() for d in days], closes(len(days), step), strict=True))
+    path = Path(folder) / name
+    path.write_text(text.getvalue())
+    return str(path)
+
+
+# --- a market-data that answers from memory ------------------------------------------------------------------
+
+_MONEY = [("currency", pa.string()), ("source_code", pa.string()), ("known_at", pa.timestamp("us", tz="UTC"))]
+_ID = [("instrument_id", pa.string()), ("input", pa.string())]
+
+
+class ApiError(ValueError): ...
+
+
+class MissingKeyError(ApiError): ...
+
+
+class Absent(ApiError): ...
+
+
+class QuotaError(RuntimeError): ...
+
+
+class Market:
+    """``price_history`` over names; ``calls`` lists each read, (live or store, name)."""
+
+    def __init__(self):
+        self.live, self.held = set(), set()
+        self.key, self.calls, self.gate = True, [], None
+        self.first, self.limit = DAYS[0], None
+        self.ApiError, self.MissingKeyError, self.absent = ApiError, MissingKeyError, (Absent,)
+
+    def price_history(self, instruments, start, end, *, profile="none", store=None, api_key=None, adapter=None):
+        (name,) = instruments
+        live = profile == "none"
+        if live and not self.key:
+            raise MissingKeyError("no Tiingo key: pass api_key= or set TIINGO_API_KEY to your own token")
+        if live and self.limit is not None:
+            if self.limit == 0:
+                raise QuotaError("the hourly budget is spent")
+            self.limit -= 1
+        self.calls.append(("live" if live else "store", name))
+        if live and self.gate is not None:
+            assert self.gate(), "the test opened no gate"
+        if name not in (self.live if live else self.held):
+            raise Absent(f"1 unknown instrument(s): ['{name}']")
+        days = CAL.sessions_in_range(max(start, TODAY - timedelta(days=300)), end - timedelta(days=1))
+        rows = [{"instrument_id": f"id:{name}", "input": name, "session_date": d, "close": c, "currency": "USD",
+                 "source_code": "feed", "known_at": CAL.close_utc(d)}
+                for d, c in zip(days, closes(len(days), 0.01 + len(name) / 1000), strict=True)]
+        return SimpleNamespace(
+            prices=pa.Table.from_pylist(rows, schema=pa.schema([*_ID, ("session_date", pa.date32()),
+                                                                ("close", pa.float64()), *_MONEY])),
+            actions=pa.schema([*_ID, ("ex_date", pa.date32()), ("kind", pa.string()), ("value", pa.float64()),
+                               *_MONEY, ("amount_basis", pa.string())]).empty_table(),
+            left_out=pa.schema([*_ID, ("ex_date", pa.date32()), ("action_type", pa.string()),
+                                ("source_code", pa.string()), ("reason", pa.string())]).empty_table(), missing=())
+
+
+class PriceStore:
+    """The parts of CompaniesStore the server and the preparation read."""
+
+    def freshness(self):
+        return {"batches": 0, "last_published_at": None}
+
+    def open(self):
+        return SimpleNamespace(close=lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def market(monkeypatch, tmp_path):
+    """Every test reads this market: none can reach a provider, whatever it asks."""
+    monkeypatch.setenv("MOF_MARKET_STATE_DIR", str(tmp_path / "quota"))
+    fake = Market()
+    monkeypatch.setattr(quant_market, "_api", lambda: fake)
+    return fake
+
+
+@pytest.fixture(autouse=True)
+def _keys(monkeypatch):
+    monkeypatch.setenv("TIINGO_API_KEY", KEY)
+    monkeypatch.setenv("QUANT_LAB_LEDGER", "/nowhere/ledger")  # the server's own is used, never this one
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return Settings(backtest_dir=str(tmp_path / "root"), backtest_open=False)
+
+
+@pytest.fixture(autouse=True)
+def nothing_left(tmp_path):
+    yield
+    root = str(tmp_path / "root")
+    left = [line for line in subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True,
+                                            check=True).stdout.splitlines() if root in line]
+    assert left == []
+
+
+def files(root, pattern):
+    return sorted(Path(root).glob(pattern))
+
+
+def nothing_ran(settings):
+    return not files(settings.backtest_dir, "**/runs/*") and not files(settings.backtest_dir, "**/ledger/*")
+
+
+async def call(client, tool, **args):
+    return (await client.call_tool(f"backtest_{tool}", args)).data
+
+
+async def refused(client, tool, **args):
+    with pytest.raises(ToolError) as exc:
+        await call(client, tool, **args)
+    return str(exc.value)
+
+
+async def finished(client, run_id, seconds=100):
+    until = time.monotonic() + seconds
+    while (status := await call(client, "status", run_id=run_id))["state"] == "running":
+        assert time.monotonic() < until, status
+        await anyio.sleep(0.3)
+    return status
+
+
+# --- from the idea to the report -------------------------------------------------------------------------------
+
+
+async def test_from_a_file_to_a_report(settings, tmp_path, caplog, monkeypatch):
+    caplog.set_level(logging.DEBUG)
+    opened = []
+    monkeypatch.setattr(tools_module, "open_in_browser", lambda page: opened.append(page) or True)
+    settings = Settings(backtest_dir=settings.backtest_dir)
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"],
+                          idea_id="dips", costs_bp=10, brief={"decided": {"costs_bp": "default"}})
+        assert (plan["state"], plan["questions"], plan["idea_id"], plan["try_number"]) == ("ready", [], "dips", 1)
+        assert plan["recap"].rstrip().endswith("Shall I run it? (yes / no)")
+        assert plan["coverage"][0]["found"] is True
+        assert (await call(c, "status", plan_id=plan["plan_id"]))["state"] == "ready"
+        assert (await refused(c, "run", plan_id=plan["plan_id"])).startswith("[not_confirmed]")
+        assert (await refused(c, "run", plan_id=plan["plan_id"], confirmed=False)).startswith("[not_confirmed]")
+        assert nothing_ran(settings)
+        run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+        if (await call(c, "status", run_id=run_id))["state"] == "running":
+            assert (await refused(c, "report", run_id=run_id)).startswith("[run_not_completed]")
+        status = await finished(c, run_id)
+        assert status["state"] == "completed", status
+        answer = status["answer"]
+        assert [m["metric"] for m in answer["asked"]] == ["cagr", "volatility"]
+        assert answer["gain"] and answer["conclusion"] and answer["try_number"] == 1
+        report = await call(c, "report", run_id=run_id)
+        assert report["opened"] is True and opened == [Path(report["path"])]
+        assert "<html" in opened[0].read_text().lower()
+        # the same test asked again is the same plan, and adds no try
+        again = await call(c, "prepare", signal=RULE, instruments=["FUND"], idea_id="dips", costs_bp=10)
+        assert (again["try_number"], again["new_try"]) == (1, False)
+        # a new version keeps the prices, and is a try more
+        other = {"model": {"name": "rule", "params": {"long_when": "close > average(close, 10)"}}}
+        version = await call(c, "prepare", signal=other, idea_id="dips")
+        assert (version["try_number"], version["new_try"]) == (2, True)
+        assert (await call(c, "status", plan_id=plan["plan_id"]))["runs"] == [run_id]
+    # what ran is the sheet of the plan, and the key is nowhere
+    ran = files(settings.backtest_dir, "local/runs/*/out/sheet.yaml")[0].read_text()
+    assert "cost_bp: 10" in ran and "average(close, 5" in ran
+    texts = [p.read_bytes() for p in files(settings.backtest_dir, "**/*") if p.is_file()] + [caplog.text.encode()]
+    assert not [t for t in texts if KEY.encode() in t]
+
+
+async def test_the_answer_is_there_after_the_server_restarts(settings, tmp_path):
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
+        run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+        assert (await finished(c, run_id))["state"] == "completed"
+    async with Client(build_server(settings)) as c:
+        assert (await call(c, "status", run_id=run_id))["answer"]["asked"]
+        assert (await call(c, "report", run_id=run_id))["opened"] is False
+
+
+async def test_closing_the_server_stops_its_tests(settings, tmp_path):
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
+        run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+    async with Client(build_server(settings)) as c:
+        status = await call(c, "status", run_id=run_id)
+    assert (status["state"], status["reason"]) == ("failed", "stopped")
+
+
+# --- the yes ----------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def starts(monkeypatch):
+    """The runs started, with a process that ends at once in place of a test."""
+    started = []
+    real = JobPool.launch
+
+    def launch(self, name, arguments, folder, job):
+        started.append(arguments)
+        self.command = ("true",)
+        real(self, name, arguments, folder, job)
+
+    monkeypatch.setattr(JobPool, "launch", launch)
+    return started
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+@pytest.mark.parametrize("answer", [
+    ElicitResult(action="decline"), ElicitResult(action="cancel"),
+    ElicitResult(action="accept", content={"no": True}), "no", "yes"])
+async def test_the_person_is_asked_when_the_client_can(settings, tmp_path, starts, answer, mode):
+    asked = []
+
+    async def person(message, response_type, params, context):
+        asked.append(message)
+        if isinstance(answer, str):
+            name = next(iter(params.requested_schema["properties"]))
+            return ElicitResult(action="accept", content={name: answer})
+        return answer
+
+    async with Client(build_server(settings), elicitation_handler=person, mode=mode) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
+        assert (await refused(c, "run", plan_id=plan["plan_id"])).startswith("[not_confirmed]")
+        assert asked == []
+        if answer == "yes":
+            assert (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+            assert len(starts) == 1
+        else:
+            with pytest.raises((ToolError, MCPError)):
+                await call(c, "run", plan_id=plan["plan_id"], confirmed=True)
+            assert starts == [] and nothing_ran(settings)
+    assert asked == [plan["recap"]]
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+async def test_a_plan_changed_while_the_person_reads_does_not_run(settings, tmp_path, starts, mode):
+    file = price_file(tmp_path)
+
+    async def person(message, response_type, params, context):
+        # the same rule and prices, so the same plan_id, with another reason
+        again = await call(other, "prepare", signal=RULE, file=file, instruments=["FUND"], idea_id="a",
+                           brief={"reason": "another one"})
+        assert again["plan_id"] == plan["plan_id"]
+        return ElicitResult(action="accept", content={next(iter(params.requested_schema["properties"])): "yes"})
+
+    async with Client(build_server(settings)) as other, Client(build_server(settings), elicitation_handler=person,
+                                                               mode=mode) as c:
+        plan = await call(c, "prepare", signal=RULE, file=file, instruments=["FUND"], idea_id="a")
+        assert (await refused(c, "run", plan_id=plan["plan_id"], confirmed=True)).startswith("[plan_changed]")
+    assert starts == [] and nothing_ran(settings)
+
+
+async def test_a_plan_whose_files_changed_does_not_run(settings, tmp_path, starts):
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
+        stored = PlanStore(settings.backtest_dir, None).get(plan["plan_id"])
+        stored.sheet.write_text(stored.sheet.read_text().replace("cost_bp: 5", "cost_bp: 0"))
+        assert (await refused(c, "run", plan_id=plan["plan_id"], confirmed=True)).startswith("[plan_changed]")
+    assert starts == [] and nothing_ran(settings)
+
+
+async def test_run_takes_no_rule_and_no_price(settings):
+    async with Client(build_server(settings)) as c:
+        tools = {t.name: t for t in await c.list_tools()}
+    assert set(tools["backtest_run"].input_schema["properties"]) == {"plan_id", "confirmed"}
+    assert tools["backtest_run"].input_schema["required"] == ["plan_id"]
+
+
+# --- what a draft may not say -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("draft", [
+    {"other_settings": {"sources": {"prices": {"config": {"path": "${TIINGO_API_KEY}"}}}}},
+    {"other_settings": {"instruments": {"asset": {"source": "x"}}}},
+    {"other_settings": {"universe": {"delisting": {"exits": {"source": "x"}}}}},
+    {"other_settings": {"cash": {"rate": {"source": "x", "series_id": "y"}}}},
+    {"other_settings": {"universe": {"members": {"series_id": "y"}}}},
+    {"portfolio": {"slots": {}, "path": "/etc/passwd"}},
+    {"signal": {"model": {"name": "rule", "params": {"long_when": "close > 1", "config": {}}}}},
+    {"brief": {"reason": "x" * 30_000}},
+    {"idea_id": "../../other"}, {"idea_id": "*"}, {"idea_id": ""},
+    {"columns": {"close": "Dernier"}}, {"instruments": [" "]}, {"instruments": []},
+])
+async def test_a_draft_that_names_its_data_is_refused_before_any_read(settings, market, draft):
+    async with Client(build_server(settings)) as c:
+        text = await refused(c, "prepare", **{"signal": RULE, "instruments": ["SPY"], **draft})
+    assert text.startswith("[invalid_argument]") and KEY not in text
+    assert market.calls == [] and not files(settings.backtest_dir, "**/*.json")
+
+
+async def test_a_placeholder_is_never_replaced_by_a_variable(settings, tmp_path, caplog):
+    name = "${TIINGO_API_KEY}"
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=[name],
+                          brief={"reason": name}, other_settings={"evaluation": {"useful_gain": 0.02}})
+        assert name in plan["recap"]
+        run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+        status = await finished(c, run_id)
+        page = await call(c, "report", run_id=run_id)
+    said = json.dumps([plan, status, page]) + Path(page["path"]).read_text() + caplog.text
+    said += "".join(p.read_text(errors="replace") for p in files(settings.backtest_dir, "**/*") if p.is_file())
+    assert KEY not in said
+
+
+@pytest.mark.parametrize(("signal", "code", "says"), [
+    ({"model": {"name": "rule", "params": {"long_when": "close < 400"}}}, "", "not a price in dollars"),
+    ({"model": {"name": "rule", "params": {"long_when": "avrage(close, 20) > close"}}}, "", "average"),
+    ({"model": {"name": "nothing", "params": {}}}, "", "nothing"),
+    ({}, "draft_incomplete", "what makes you buy or sell"),
+])
+async def test_quant_labs_refusals_come_with_their_reason(settings, tmp_path, signal, code, says):
+    async with Client(build_server(settings)) as c:
+        text = await refused(c, "prepare", signal=signal, file=price_file(tmp_path), instruments=["FUND"])
+    assert text.startswith(f"[{code}") and says in text and str(tmp_path) not in text
+
+
+async def test_a_bad_file_says_the_line(settings, tmp_path):
+    path = tmp_path / "euro.csv"
+    path.write_text("date;close\n03/04/2024;12,5\n")
+    async with Client(build_server(settings)) as c:
+        text = await refused(c, "prepare", signal=RULE, file=str(path), instruments=["FUND"])
+        assert text.startswith("[bad_price_file]") and str(tmp_path) not in text
+        price_file(tmp_path, "euro.csv")  # corrected under the same name: read again without being asked
+        assert (await call(c, "prepare", signal=RULE, file=str(path), instruments=["FUND"]))["state"] == "ready"
+
+
+# --- who chose what, and the versions of an idea ------------------------------------------------------------------
+
+
+def stored_brief(settings, plan):
+    import yaml
+
+    return yaml.safe_load(PlanStore(settings.backtest_dir, None).get(plan["plan_id"]).sheet.read_text())["brief"]
+
+
+async def test_the_choices_of_the_client_are_not_lent_to_the_person(settings, tmp_path):
+    signal = {"model": {"name": "rule", "params": {"define": {"middle": "average(close, 5)"},
+                                                   "long_when": "close > middle"}}}
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=signal, file=price_file(tmp_path), instruments=["FUND"],
+                          start=DAYS[20].isoformat(), costs_bp=7,
+                          brief={"decided": {"signal.model.params.define": "default", "start": "default",
+                                             "costs_bp": "default", "typing_error": "default"}})
+    decided = stored_brief(settings, plan)["decided"]
+    assert decided["signal.model.params.define.middle"] == "default"
+    assert decided["period.start"] == decided["instruments.asset.cost_bp"] == "default"
+    assert decided["signal.model.params.long_when"] == decided["universe.static.entities"] == "person"
+    assert len(plan["warnings"]) == 1 and "typing_error" in plan["warnings"][0]
+
+
+async def test_a_version_keeps_the_period_and_the_prices(settings, market):
+    market.live = {"SPY", "QQQ"}
+    first_day = (TODAY - timedelta(days=200)).isoformat()
+    async with Client(build_server(settings)) as c:
+        first = await call(c, "prepare", signal=RULE, instruments=["SPY", "QQQ"], idea_id="trend", start=first_day)
+        reads = list(market.calls)
+        other = {"model": {"name": "rule", "params": {"long_when": "close > average(close, 9)"}}}
+        second = await call(c, "prepare", signal=other, idea_id="trend")
+        fewer = await call(c, "prepare", signal=other, idea_id="trend", instruments=["QQQ"])
+        assert market.calls == reads and sorted(reads) == [("live", "QQQ"), ("live", "SPY")]
+        assert first_day in second["recap"] and second["plan_id"] != first["plan_id"]
+        assert [r["asked"] for r in fewer["coverage"]] == ["QQQ"]
+        again = await call(c, "prepare", signal=other, idea_id="trend", instruments=["QQQ"], refresh_data=True)
+        assert len(market.calls) == len(reads) + 1 and "new try" in " ".join(again["warnings"])
+        await call(c, "prepare", signal=other, idea_id="trend", instruments=["IWM"])
+        assert market.calls[-1] == ("live", "IWM")  # not in the prices kept
+
+
+async def test_the_persons_file_is_never_replaced_by_a_providers_prices(settings, tmp_path, market):
+    market.live = {"FUND", "SPY"}
+    async with Client(build_server(settings)) as c:
+        await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"], idea_id="own")
+        same = await call(c, "prepare", signal=RULE, instruments=["FUND"], idea_id="own")
+        assert same["coverage"][0]["from"] == "your file"
+        text = await refused(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="own")
+        assert text.startswith("[invalid_argument]") and "another idea_id" in text
+        text = await refused(c, "prepare", signal=RULE, idea_id="own", refresh_data=True)
+        assert "give file" in text
+    assert market.calls == []
+
+
+async def test_an_instrument_without_prices_is_a_question(settings, market):
+    market.live = {"SPY"}
+    async with Client(build_server(settings)) as c:
+        asked = await call(c, "prepare", signal=RULE, instruments=["SPY", "XXXX"], idea_id="i")
+        assert (asked["state"], asked["plan_id"]) == ("questions", None)
+        assert "XXXX" in asked["questions"][0] and "without it" in asked["questions"][0]
+        reads = len(market.calls)
+        ready = await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="i")
+        assert ready["state"] == "ready" and len(market.calls) == reads  # what was read is used
+        none = await call(c, "prepare", signal=RULE, instruments=["XXXX"], idea_id="j")
+        assert none["plan_id"] is None and "without" not in none["questions"][0]
+        assert (await refused(c, "prepare", signal=RULE, idea_id="new")).startswith("[invalid_argument]")
+    assert nothing_ran(settings)
+
+
+async def test_a_missing_key_names_the_variable(settings, market):
+    market.key = False
+    async with Client(build_server(settings)) as c:
+        text = await refused(c, "prepare", signal=RULE, instruments=["SPY"])
+    assert text.startswith("[missing_key]") and "TIINGO_API_KEY" in text and KEY not in text
+
+
+# --- the store first, and long reads ------------------------------------------------------------------------------
+
+
+async def test_the_store_is_enough_when_it_holds_the_prices(settings, market):
+    market.held = {"SPY", "QQQ"}
+    market.key = False
+    async with Client(build_server(settings, companies_store=PriceStore())) as c:
+        plan = await call(c, "prepare", signal=RULE, instruments=["SPY", "QQQ"])
+    assert plan["state"] == "ready" and {where for where, _ in market.calls} == {"store"}
+
+
+async def test_many_live_instruments_ask_before_any_request(settings, market):
+    names = [f"T{i}" for i in range(6)]
+    market.live = set(names)
+    settings = Settings(backtest_dir=settings.backtest_dir, backtest_live_warn=5)
+    async with Client(build_server(settings)) as c:
+        asked = await call(c, "prepare", signal=RULE, instruments=names, idea_id="many")
+        assert asked["state"] == "questions" and asked["plan_id"] is None and market.calls == []
+        assert "6 instruments" in asked["questions"][0] and "accept_slow" in asked["questions"][0]
+        ready = await call(c, "prepare", signal=RULE, instruments=names, idea_id="many", accept_slow=True)
+        assert ready["state"] == "ready" and len(market.calls) == 6
+
+
+async def test_a_long_read_goes_on_and_status_gives_the_recap(settings, market, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 0.2)
+    market.live, opened = {"SPY"}, threading.Event()
+    market.gate = lambda: opened.wait(20)
+    async with Client(build_server(settings)) as c:
+        reading = await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="slow")
+        assert reading["state"] == "reading_prices" and reading["plan_id"].startswith("prep-")
+        assert (await call(c, "status", plan_id=reading["plan_id"]))["state"] == "reading_prices"
+        text = await refused(c, "run", plan_id=reading["plan_id"], confirmed=True)
+        assert text.startswith("[not_confirmed]")
+        opened.set()
+        with anyio.fail_after(30):
+            while (ready := await call(c, "status", plan_id=reading["plan_id"]))["state"] == "reading_prices":
+                await anyio.sleep(0.05)
+        assert ready["state"] == "ready" and ready["recap"]
+        assert (await call(c, "status", plan_id=ready["plan_id"]))["state"] == "ready"
+        assert (await refused(c, "status", plan_id="prep-" + "0" * 16)).startswith("[unknown_plan]")
+    assert nothing_ran(settings)
+
+
+async def test_a_read_at_the_providers_limit_goes_on_by_itself_once_accepted(settings, market, monkeypatch):
+    names = ["A", "B", "C"]
+    market.live, market.limit = set(names), 2
+    monkeypatch.setattr(prepare_module, "LIMIT_RETRY_S", 0.3)
+    async with Client(build_server(settings)) as c:
+        text = await refused(c, "prepare", signal=RULE, instruments=names, idea_id="limit")
+        assert text.startswith("[provider_limit]") and market.calls == [("live", "A"), ("live", "B")]
+        monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 0.1)
+        reading = await call(c, "prepare", signal=RULE, instruments=names, idea_id="limit", accept_slow=True)
+        with anyio.fail_after(20):
+            while not (now := await call(c, "status", plan_id=reading["plan_id"]))["note"]:
+                await anyio.sleep(0.05)
+        assert "limit" in now["note"]
+        market.limit = 1
+        with anyio.fail_after(30):
+            while (now := await call(c, "status", plan_id=reading["plan_id"]))["state"] == "reading_prices":
+                await anyio.sleep(0.05)
+    assert now["state"] == "ready" and [n for _, n in market.calls] == names  # nothing was asked twice
+
+
+# --- over HTTP ---------------------------------------------------------------------------------------------------
+
+TOKENS = {who: f"t-{who}-" + "c" * 40 for who in ("alice", "bob", "reader")}
+
+
+@pytest.fixture
+def http(tmp_path, monkeypatch):
+    """A server over HTTP rules, called as one client or another: the token is what the tools read."""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    settings = Settings(
+        transport="http", backtest_dir=str(tmp_path / "root"), backtest_data_dir=str(shared),
+        tokens=",".join(f"{w}:{hash_token(t)}:{'read' if w == 'reader' else 'act'}" for w, t in TOKENS.items()))
+    return SimpleNamespace(settings=settings, shared=shared, tmp=tmp_path)
+
+
+async def test_one_client_never_sees_anothers(http):
+    import socket
+    import threading
+
+    import uvicorn
+
+    price_file(http.shared)
+    price_file(http.tmp, "private.csv")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    app = build_server(http.settings).http_app(path="/mcp")
+    uv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=uv.run, daemon=True)
+    thread.start()
+    try:
+        while not uv.started:
+            assert thread.is_alive()
+            await anyio.sleep(0.02)
+        url = f"http://127.0.0.1:{port}/mcp"
+        async with (Client(url, auth=TOKENS["alice"]) as alice, Client(url, auth=TOKENS["bob"]) as bob,
+                    Client(url, auth=TOKENS["reader"]) as reader):
+            text = await refused(alice, "prepare", signal=RULE, file=str(http.tmp / "private.csv"), instruments=["F"])
+            assert text.startswith("[file_not_allowed]")
+            idea = {"signal": RULE, "file": "prices.csv", "instruments": ["F"], "idea_id": "same"}
+            plan = await call(alice, "prepare", **idea)
+            for client in (bob, reader):
+                text = await refused(client, "status", plan_id=plan["plan_id"])
+                assert text.startswith("[unknown_plan]")
+            assert (await refused(bob, "run", plan_id=plan["plan_id"], confirmed=True)).startswith("[unknown_plan]")
+            assert {t.name for t in await reader.list_tools()} & {"backtest_prepare", "backtest_run"} == set()
+            run_id = (await call(alice, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+            assert (await finished(alice, run_id))["state"] == "completed"
+            report = await call(alice, "report", run_id=run_id)
+            assert report["uri"] == f"backtest://{run_id}/report.html" and "path" not in report
+            page = (await alice.read_resource(report["uri"]))[0]
+            assert "<html" in page.text.lower() and str(http.tmp) not in page.text
+            for client in (bob, reader):
+                assert (await refused(client, "status", run_id=run_id)).startswith("[unknown_run]")
+                assert (await refused(client, "report", run_id=run_id)).startswith("[unknown_run]")
+                with pytest.raises(MCPError):
+                    await client.read_resource(report["uri"])
+            theirs = await call(bob, "prepare", **idea)  # the same idea of another client: no try of alice's counts
+            assert (theirs["try_number"], theirs["new_try"]) == (1, True)
+            assert (await call(alice, "prepare", **idea))["new_try"] is False
+    finally:
+        uv.should_exit = True
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(thread.join, 10)
+
+
+# --- the server ----------------------------------------------------------------------------------------------------
+
+
+async def test_without_the_extra_the_server_runs_without_the_tools(settings, monkeypatch):
+    find = server_module.importlib.util.find_spec
+    monkeypatch.setattr(server_module.importlib.util, "find_spec",
+                        lambda name, *a: None if name == "quant_lab" else find(name, *a))
+    async with Client(build_server(settings)) as c:
+        info = (await c.call_tool("server_info", {})).data
+        names = {t.name for t in await c.list_tools()}
+    assert info["toolsets"]["backtest"] == "not installed" and not [n for n in names if n.startswith("backtest_")]
+
+
+async def test_an_unexpected_failure_says_nothing_of_the_server(settings, tmp_path, monkeypatch):
+    def broken(*a, **kw):
+        raise RuntimeError(f"{KEY} at {tmp_path}")
+
+    monkeypatch.setattr(prepare_module.Preparer, "_settle", broken)
+    async with Client(build_server(settings)) as c:
+        text = await refused(c, "prepare", signal=RULE, instruments=["SPY"])
+    assert KEY not in text and str(tmp_path) not in text
+
+
+async def test_the_descriptions_say_the_rules_in_plain_words(settings):
+    server = build_server(settings)
+    async with Client(server) as c:
+        tools = {t.name: t for t in await c.list_tools() if t.name.startswith("backtest_")}
+        assert (await c.call_tool("server_info", {})).data["toolsets"]["backtest"] == "enabled"
+    assert set(tools) == {"backtest_prepare", "backtest_run", "backtest_status", "backtest_report"}
+    for tool in tools.values():
+        assert not [w for w in tool.description.split() if w.isupper() and len(w) > 3], tool.name  # no emphasis
+    prepare = tools["backtest_prepare"].description
+    for needle in ("recap` word for word", "brief.decided", '"default"', "Reason:", "idea_id", "API key"):
+        assert needle in prepare, needle
+    assert "said yes" in tools["backtest_run"].description
+    assert "backtest_run" in server.instructions
+
+
+def test_the_browser_gets_no_key_and_prints_nothing(monkeypatch, tmp_path):
+    seen = {}
+
+    def popen(command, **kw):
+        seen.update(kw, command=command)
+        return SimpleNamespace(wait=lambda: 0)
+
+    def broken(*a, **kw):
+        raise FileNotFoundError
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    with monkeypatch.context() as patched:
+        patched.setattr(tools_module.subprocess, "Popen", popen)
+        assert tools_module.open_in_browser(tmp_path / "report.html") is True
+        patched.setattr(tools_module.subprocess, "Popen", broken)
+        assert tools_module.open_in_browser(tmp_path / "report.html") is False
+    assert seen["stdout"] == subprocess.DEVNULL and seen["env"]["DISPLAY"] == ":0"
+    assert KEY not in str(seen)

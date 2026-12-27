@@ -5,7 +5,8 @@
     <MOF_BACKTEST_DIR>/
       local/                    over stdio: the local user
       clients/<hash of the id>/ over HTTP: one tree per client, never named after what a client sent
-        plans/<plan_id>/        plan.json, sheet.yaml, data/ (the frozen prices)
+        reads/<read_id>/        prices being read, or read (prepare.py)
+        plans/<plan_id>/        plan.json, data/ (the frozen prices, and the sheet that names them)
         runs/<run_id>/          one folder per run (jobs.py)
         ledger/                 the count of tries of this client
       active/                   the runs going on, all clients together (jobs.py)
@@ -153,10 +154,9 @@ def _files(folder: Path, prefix: str = "") -> Iterator[tuple[str, Path]]:
 
 def _hashes(folder: Path) -> dict[str, str]:
     """The sha256 of the sheet and of every data file of a plan's folder."""
-    if not stat.S_ISREG((folder / SHEET_FILE).lstat().st_mode) or not real_dir(folder, folder / DATA_DIR):
+    if not real_dir(folder, folder / DATA_DIR):
         raise ValueError("not a plan's folder")
-    return {SHEET_FILE: file_sha256(folder / SHEET_FILE),
-            **{f"{DATA_DIR}/{name}": file_sha256(path) for name, path in _files(folder / DATA_DIR)}}
+    return {f"{DATA_DIR}/{name}": file_sha256(path) for name, path in _files(folder / DATA_DIR)}
 
 
 @dataclass(frozen=True)
@@ -174,22 +174,28 @@ class Plan:
 
     @property
     def sheet(self) -> Path:
-        return self.folder / SHEET_FILE
+        """Beside the prices: a sheet names its files relative to its own folder."""
+        return self.data / SHEET_FILE
+
+    @property
+    def files_hash(self) -> str:
+        """What the plan holds, in one value: the sheet with its label and ``brief``, and the prices."""
+        return hashlib.sha256(json.dumps(dict(self.files), sort_keys=True).encode("utf-8")).hexdigest()
 
     @property
     def data(self) -> Path:
-        """The frozen prices; a sheet names its files relative to its own folder: ``data/prices.parquet``."""
+        """The folder quant-lab froze the prices in, with the sheet."""
         return self.folder / DATA_DIR
+
+
+def plan_changed() -> ToolError:
+    return tool_error(PLAN_CHANGED, "this plan is not the one that was shown: prepare the backtest again and show "
+                                    "the new recap")
 
 
 def unknown_plan() -> ToolError:
     return tool_error(UNKNOWN_PLAN, "no plan with this plan_id: prepare the backtest again and use the plan_id "
                                     "it returns")
-
-
-def _changed() -> ToolError:
-    return tool_error(PLAN_CHANGED, "the files of this plan are not the ones it was prepared with, so it is not "
-                                    "what was agreed to: prepare the backtest again and show the new recap")
 
 
 class PlanStore:
@@ -217,14 +223,16 @@ class PlanStore:
              details: Mapping[str, Any] | None = None) -> Plan:
         """Copy the sheet and the folder ``frozen`` into a plan. The same content is the same plan, returned as
         it is; the same ``plan_id`` with another label, ``brief`` or ``details``, or with damaged files, is
-        written again. ``frozen`` may be an earlier plan's ``data``."""
+        written again. ``frozen`` may be an earlier plan's ``data``: the sheet there is left out."""
         plan_id = plan_id_of(sheet_hash, frozen_sha256)
         plans = make_dir(self.root, self._plans)
         new = Path(tempfile.mkdtemp(dir=plans, prefix=".new-"))
         try:
-            (new / SHEET_FILE).write_text(sheet_text, encoding="utf-8", newline="\n")
             (new / DATA_DIR).mkdir(mode=DIR_MODE)
+            (new / DATA_DIR / SHEET_FILE).write_text(sheet_text, encoding="utf-8", newline="\n")
             for name, path in _files(Path(frozen)):
+                if name == SHEET_FILE:
+                    continue
                 target = new / DATA_DIR / name
                 target.parent.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
                 shutil.copyfile(path, target, follow_symlinks=False)
@@ -265,13 +273,13 @@ class PlanStore:
             raise unknown_plan()
         plan = self._read(folder)
         if plan is None:
-            raise _changed()
+            raise plan_changed()
         try:
             same = _hashes(folder) == plan.files
         except (OSError, ValueError):
             same = False
         if not same:
-            raise _changed()
+            raise plan_changed()
         return plan
 
     def latest(self, idea_id: str) -> Plan | None:

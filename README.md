@@ -1074,7 +1074,7 @@ them `0700` for its own uid). Configuration:
 ### Market prices
 
 `market_prices` (namespace `market`) is mounted whenever the `[market]` extra is installed, with no setting
-needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` 0.3 and
+needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` 0.4 and
 `myopenfund-open-data-store` 0.6, from PyPI). Without the extra the server starts without the tool
 (`server_info` reports `"market": "not installed"`), unless `MOF_MARKET_SOURCE` asks for `store` or `live`,
 which refuses to start. Reading the store (mode `store`, or `auto` with a store) also needs the `[companies]`
@@ -1256,6 +1256,11 @@ branch on the code and show the message.
 | `unknown_run` | No backtest run of yours has that id (another client's run gets the same answer). | Use the `run_id` the run was started with. |
 | `backtest_busy` | `MOF_BACKTEST_CONCURRENCY` backtests are already running on this server, or it is shutting down. | Wait for a run to end, then call again. |
 | `file_not_allowed` | A price file this server may not read: over HTTP, any file outside `MOF_BACKTEST_DATA_DIR` or missing there. | Name a file of that folder. |
+| `not_confirmed` | `backtest_run` was called without `confirmed=true`, or the person asked by the server did not say yes. Nothing ran. | Show the recap and wait for a yes. |
+| `run_not_completed` | `backtest_report` on a backtest still running, or that failed. | Follow it with `backtest_status`. |
+
+The backtest tools also pass on the codes of quant-lab (`bad_price_file`, `missing_key`, `provider_limit`,
+`history_too_short`, `bad_sheet`...), with its message and how to fix it.
 
 Arguments that do not match a tool's input schema (wrong type, string too long, e.g. an over-long company
 id) are rejected by the MCP framework before a tool runs, without a `[code]`. An unexpected internal failure reaches the client as a generic error

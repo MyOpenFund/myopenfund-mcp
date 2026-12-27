@@ -5,7 +5,7 @@ import pytest
 from fastmcp import Client
 from test_filings_tools import FakeIndexer, _server
 
-from myopenfund_mcp.server import INSTRUCTIONS
+from myopenfund_mcp.server import INSTRUCTIONS, instructions
 
 pytestmark = pytest.mark.anyio
 
@@ -22,3 +22,9 @@ async def test_filings_descriptions_name_fundamentals_first():
     for name in ("companies_fetch_filings", "companies_search_filings"):
         text = tools[name].description
         assert text.index("companies_fundamentals") < text.index("companies_facts"), (name, text)
+
+
+def test_the_backtest_sentence_comes_with_its_tools_only():
+    assert "backtest_" not in INSTRUCTIONS
+    text = instructions(skills_enabled=True, backtest=True)
+    assert text.index("backtest_prepare") < text.index("yes") < text.index("backtest_run")

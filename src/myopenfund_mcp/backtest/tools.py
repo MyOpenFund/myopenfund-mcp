@@ -1,0 +1,326 @@
+"""The backtest toolset: prepare a plan, run it after a yes, follow it, read its report.
+
+The descriptions are read by small models: short sentences, one rule at a time, each with its reason.
+
+**The yes.** ``backtest_run`` refuses without ``confirmed=true``. When the client can put a question to the person
+(MCP elicitation), the server asks it itself, with the recap of the stored plan, and runs only on "yes". Without
+elicitation the server cannot know whether a person answered: the descriptions tell the model to wait."""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import os
+import subprocess
+import sys
+import threading
+from functools import partial
+from pathlib import Path
+from typing import Annotated, Any
+
+import anyio
+from fastmcp import Context, FastMCP
+from fastmcp.exceptions import ResourceError, ToolError
+from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.elicitation import AcceptedElicitation
+from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+from pydantic import Field
+
+from ..auth import tier_check
+from ..config import Settings
+from ..errors import INVALID_ARGUMENT, NOT_CONFIRMED, RUN_NOT_COMPLETED, tool_error
+from ..inputs import MAX_INSTRUMENTS, Name
+from ..paging import cap_result, jsonable
+from .jobs import JobPool, JobRunner, child_env
+from .plans import Plan, PlanStore, plan_changed, store_for
+from .prepare import IDEA_ID, READ_ID, Preparer, Request, check_draft, coded, new_idea_id
+
+log = logging.getLogger("myopenfund_mcp.backtest")
+
+#: what a browser needs beside ``CHILD_ENV``: the desktop it opens on, and the person's choice of browser
+BROWSER_ENV = frozenset({"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
+                         "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS", "BROWSER",
+                         "DESKTOP_SESSION", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA"})
+YES, NO = "yes", "no"
+_ANSWER = {"type": "object", "required": ["answer"], "properties": {"answer": {
+    "type": "string", "title": "Run this test?", "enum": [YES, NO]}}}
+
+PREPARE = """Prepare a test of a trading idea on past prices. It runs nothing: it finds the prices and returns a recap.
+
+Steps:
+1. Call this tool with the person's idea.
+2. If `questions` is not empty, ask the person. There is no plan yet.
+3. Show the person `recap` word for word. Reason: it is written from what will run, so other words would describe \
+another test.
+4. Wait for their answer. Call backtest_run only after they say yes. Reason: a test they did not see or did not \
+agree to is the error to avoid. "Just run it", said before the recap, is not a yes to it.
+
+Rules:
+- For every choice you made yourself, write "default" in brief.decided. Example: the person said "Bollinger bands" \
+and you chose 20 days: {"signal.model.params.define.middle": "default"}. Reason: the recap says who chose what, \
+and without this mark it tells the person that they chose it.
+- For a new version of an idea, pass the idea_id you got and send all the choices again. Reason: the versions are \
+counted together, and a new name would hide the earlier tries. The version keeps the period and the prices.
+- Never put an API key in an argument. Reason: keys belong in this server's settings."""
+
+SIGNAL = """When to buy, sell and get out: {"model": {"name": "rule", "params": {...}}}.
+Conditions: long_when, short_when, exit_when, hold ("none" or "until_opposite"), define (names for formulas). \
+Example: {"define": {"middle": "average(close, 20)", "width": "2 * stdev(close, 20)"}, "long_when": "close < \
+middle - width", "short_when": "close > middle + width", "hold": "until_opposite"}.
+To rank instruments use score instead of conditions, for example {"score": "change(close, 252)"}, with \
+portfolio {"top_k": {"k": 10}}.
+Formulas: average, stdev, highest, lowest, change, previous (x, days); volatility(days); rsi(days); \
+crosses_above(a, b), crosses_below(a, b); + - * / < <= > >= and or not abs min max. close is an adjusted level, not \
+a price in dollars: "close < 400" is refused."""
+
+RUN = """Run a prepared test. Call it only after the person saw the recap of this plan_id and said yes to it. Reason: \
+nothing may run that the person did not agree to; a question, a change or silence is not a yes.
+
+It starts the test and returns a run_id at once. Follow it with backtest_status. It takes no rule and no price: what \
+runs is the plan that was shown. This server may also ask the person itself."""
+
+STATUS = """How a test is going, then its short answer. Give the run_id of backtest_run, or the plan_id of a \
+backtest_prepare that is still reading prices.
+
+When state is "completed", tell the person, in this order: the figures of answer.asked, answer.worst_fall, \
+answer.gain and answer.conclusion word for word, and the try number. Reason: these sentences say what the figures \
+can and cannot show. If answer.never_traded is true, say answer.sentence instead. Offer only what answer.next \
+offers. Reason: trying versions until one looks good is how a backtest finds luck."""
+
+REPORT = """The full report of a completed test, as a page. Call it when the person asks to open or see the report. \
+On the person's own computer it opens in their browser and `path` is the file. On a remote server `uri` is the \
+page to read."""
+
+
+def open_in_browser(page: Path) -> bool:
+    """Open a page in the person's browser, from a process of its own: a browser may print, and over stdio this
+    server's output is the protocol. False when it cannot be started. It gets no key of the server."""
+    env = {**child_env(os.environ), **{k: v for k, v in os.environ.items() if k.upper() in BROWSER_ENV}}
+    try:
+        process = subprocess.Popen([sys.executable, "-m", "webbrowser", page.as_uri()], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, cwd=page.parent,
+                                   start_new_session=True)
+    except OSError as exc:
+        log.info("backtest: no browser could be started (%s)", type(exc).__name__)
+        return False
+    threading.Thread(target=process.wait, daemon=True, name="backtest-browser").start()  # collected when it ends
+    return True
+
+
+def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer, *,
+                           auth_enabled: bool) -> FastMCP:
+    """The four tools (mounted under the namespace ``backtest``)."""
+    act, read = (tier_check(t, auth_enabled=auth_enabled) for t in ("act", "read"))
+    tools = FastMCP("backtest", mask_error_details=True)
+
+    def mine() -> PlanStore:
+        return store_for(settings, get_access_token())
+
+    async def off_loop(fn, *args, **kw):
+        return await anyio.to_thread.run_sync(partial(fn, *args, **kw))
+
+    @tools.tool(auth=act, description=PREPARE, annotations={
+        "readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+    async def prepare(
+        signal: Annotated[dict[str, Any], Field(description=SIGNAL)],
+        instruments: Annotated[list[Name] | None, Field(max_length=MAX_INSTRUMENTS, description=(
+            "Tickers, for example [\"SPY\"]. For an index, the ticker of a fund that follows it. Omit them with a file "
+            "of one instrument only if the file has an instrument column"))] = None,
+        file: Annotated[str | None, Field(max_length=4096, description=(
+            "The person's own prices instead of tickers: the path of a CSV or Parquet file with columns date "
+            "(2024-03-31) and close"))] = None,
+        start: Annotated[dt.date | None, Field(description=(
+            "First day, only if the person gave one. Omitted: the longest history there is"))] = None,
+        end: Annotated[dt.date | None, Field(description="Last day, only if the person gave one")] = None,
+        brief: Annotated[dict[str, Any] | None, Field(description=(
+            "reason: why it would work, in the person's words, or omitted. asked_for: what they want to see first, among "
+            "cagr, volatility, max_drawdown, sharpe_naive, sortino, calmar, hit_rate, turnover_annual, costs. decided: "
+            "\"default\" for each choice that is yours, by its place: {\"start\": \"default\", \"costs_bp\": "
+            "\"default\"}"))] = None,
+        portfolio: Annotated[dict[str, Any] | None, Field(description=(
+            "How the money is shared. Omit it with conditions: equal shares. With a score: "
+            "{\"top_k\": {\"k\": 10}}"))] = None,
+        schedule: Annotated[dict[str, Any] | None, Field(description=(
+            "How often it decides. Omitted: every day. {\"weekly\": \"fri\"} or {\"monthly\": \"last\"}"))] = None,
+        costs_bp: Annotated[float | None, Field(ge=0, le=1000, description=(
+            "Cost of each trade in basis points, only if the person gave one. Omitted: 5"))] = None,
+        other_settings: Annotated[dict[str, Any] | None, Field(description=(
+            "Rarely needed, other blocks of the sheet: evaluation, hypothesis, cash, execution, universe. Example: "
+            "{\"evaluation\": {\"useful_gain\": 0.02}}"))] = None,
+        idea_id: Annotated[str | None, Field(max_length=60, description=(
+            "The idea_id of the earlier version of the same idea. For a new idea, a short name such as "
+            "\"bollinger-spy\""))] = None,
+        columns: Annotated[dict[str, str] | None, Field(description=(
+            "With file: the file's own column names, for example {\"close\": \"Dernier\"}"))] = None,
+        currency: Annotated[str | None, Field(max_length=10, description="With file: its currency. Omitted: USD")] = None,
+        trust_splits: Annotated[bool, Field(description=(
+            "With file: true only after the person confirmed the splits that were refused"))] = False,
+        refresh_data: Annotated[bool, Field(description=(
+            "true only if the person asks for newer prices. It counts as a new try"))] = False,
+        accept_slow: Annotated[bool, Field(description=(
+            "true only after the person accepted the waiting time given in questions"))] = False,
+    ) -> dict:
+        check_draft(signal, portfolio, schedule, other_settings, brief)
+        if instruments == [] or any(not name.strip() for name in instruments or ()):
+            raise tool_error(INVALID_ARGUMENT, "an instrument is empty: give tickers, or omit instruments")
+        if file is None and (columns or currency or trust_splits):
+            raise tool_error(INVALID_ARGUMENT, "columns, currency and trust_splits go with file")
+        names = None if instruments is None else tuple(dict.fromkeys(name.strip() for name in instruments))
+        if idea_id is not None and IDEA_ID.fullmatch(idea_id) is None:
+            raise tool_error(INVALID_ARGUMENT, "idea_id takes letters, digits, - and _ (60 at most), for example "
+                                               "bollinger-spy")
+        request = Request(
+            idea_id=idea_id or new_idea_id(signal, portfolio, names, file), signal=signal, portfolio=portfolio,
+            schedule=schedule, other=other_settings, brief=brief, instruments=names, file=file, columns=columns,
+            currency=currency, trust_splits=trust_splits, start=start and start.isoformat(),
+            end=end and end.isoformat(), costs_bp=costs_bp, accept_slow=accept_slow)
+        result = await off_loop(preparer.prepare, mine(), request, refresh=refresh_data)
+        return cap_result(jsonable(result), settings, hint="test fewer instruments")
+
+    @tools.tool(auth=act, description=RUN, annotations={
+        "readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+    async def run(
+        ctx: Context,
+        plan_id: Annotated[str, Field(max_length=64, description="The plan_id returned with the recap")],
+        confirmed: Annotated[bool, Field(description=(
+            "true only if the person said yes to the recap of this plan_id"))] = False,
+    ) -> dict | InputRequiredResult:
+        store = mine()
+        if READ_ID.fullmatch(plan_id):
+            raise tool_error(NOT_CONFIRMED, "the prices of this plan are still to be read, so there is no recap to "
+                                            "say yes to: call backtest_status with this plan_id")
+        plan = await off_loop(store.get, plan_id)
+        if confirmed is not True:
+            raise tool_error(NOT_CONFIRMED, "nothing was run. Show the person the recap, wait for their yes, then call "
+                                            "again with confirmed=true")
+        asked = await _ask_person(ctx, store, plan, off_loop)
+        if asked is not None:
+            return asked
+        run_id = await off_loop(JobRunner(store, pool).start, plan)
+        return {"run_id": run_id, "plan_id": plan_id, "state": "started", "next": (
+            "Tell the person the test is running. Call backtest_status with this run_id for its progress and its answer.")}
+
+    @tools.tool(auth=read, description=STATUS, annotations={
+        "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False})
+    async def status(
+        run_id: Annotated[str | None, Field(max_length=64, description="The run_id of backtest_run")] = None,
+        plan_id: Annotated[str | None, Field(max_length=64, description=(
+            "Only while prices are being read: the plan_id of backtest_prepare"))] = None,
+    ) -> dict:
+        if (run_id is None) == (plan_id is None):
+            raise tool_error(INVALID_ARGUMENT, "give run_id, or plan_id while the prices are being read, not both")
+        store = mine()
+        if plan_id is not None:
+            result = await off_loop(_plan_status, store, plan_id, preparer, pool)
+        else:
+            result = await off_loop(_run_status, store, run_id, pool)
+        return cap_result(jsonable(result), settings)
+
+    @tools.tool(auth=read, description=REPORT, annotations={
+        "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False})
+    async def report(
+        run_id: Annotated[str, Field(max_length=64, description="The run_id of a completed test")],
+    ) -> dict:
+        page = await off_loop(_write_report, mine(), run_id, pool)
+        if settings.transport == "http":
+            return {"run_id": run_id, "uri": report_uri(run_id), "next": "Give the person this page."}
+        opened = settings.backtest_open and await off_loop(open_in_browser, page)
+        return {"run_id": run_id, "path": str(page), "opened": bool(opened), "next": (
+            "Tell the person the report is open in their browser, and where the file is." if opened
+            else "Give the person the path of the file: they can open it in a browser.")}
+
+    return tools
+
+
+def report_uri(run_id: str) -> str:
+    return f"backtest://{run_id}/report.html"
+
+
+def register_backtest_resources(root: FastMCP, settings: Settings, pool: JobPool, *, auth_enabled: bool) -> None:
+    """On the root server: a mounted namespace would rewrite the URI."""
+
+    @root.resource("backtest://{run_id}/report.html", mime_type="text/html",
+                   auth=tier_check("read", auth_enabled=auth_enabled))
+    async def report_page(run_id: str) -> str:
+        """The report of a completed backtest of the caller (see backtest_report)."""
+        try:
+            store = store_for(settings, get_access_token())
+            page = await anyio.to_thread.run_sync(partial(_write_report, store, run_id, pool))
+            return await anyio.to_thread.run_sync(partial(page.read_text, encoding="utf-8"))
+        except ToolError as exc:
+            raise ResourceError(str(exc)) from None
+
+
+async def _ask_person(ctx: Context, store: PlanStore, plan: Plan, off_loop) -> InputRequiredResult | None:
+    """Put the recap of the stored plan to the person when the client can: None once they said yes (or when the
+    client cannot ask), the question to send back on a connection that asks between two calls."""
+    capabilities = ctx.session.client_capabilities
+    asks = getattr(capabilities, "elicitation", None)
+    if asks is None or (asks.form is None and asks.url is not None):  # none declared, or by web page only
+        return None
+    question = await off_loop(_recap_of, store, plan)
+    refusal = tool_error(NOT_CONFIRMED, "the person did not say yes: nothing was run. Ask them what they want to change")
+    if ctx.request_context.protocol_version not in MODERN_PROTOCOL_VERSIONS:
+        answer = await ctx.elicit(question, [YES, NO], response_title="Run this test?")
+        if not isinstance(answer, AcceptedElicitation) or answer.data != YES:
+            raise refusal
+        return None
+    shown = plan.files_hash
+    answers = ctx.input_responses
+    if answers is None or "confirm" not in answers:
+        return InputRequiredResult(request_state=shown, input_requests={"confirm": ElicitRequest(
+            params=ElicitRequestFormParams(message=question, requested_schema=_ANSWER))})
+    if ctx.request_state != shown:  # another version of the plan was saved between the question and the answer
+        raise plan_changed()
+    answer = answers["confirm"]
+    if getattr(answer, "action", None) != "accept" or (answer.content or {}).get("answer") != YES:
+        raise refusal
+    return None
+
+
+def _recap_of(store: PlanStore, plan: Plan) -> str:
+    """The recap of a plan as stored, with today's number of tries."""
+    from quant_lab.backtest.sheet import load_sheet
+    from quant_lab.brief import recap
+    from quant_lab.connect import load_frozen
+
+    with coded(store.root):
+        return recap(load_sheet(plan.sheet), load_frozen(plan.data), ledger=store.ledger).to_markdown()
+
+
+def _plan_status(store: PlanStore, plan_id: str, preparer: Preparer, pool: JobPool) -> dict[str, Any]:
+    if READ_ID.fullmatch(plan_id):
+        return preparer.status(store, plan_id)
+    plan = store.get(plan_id)
+    runs = JobRunner(store, pool).runs_of(plan_id)
+    return {"state": "ready", "plan_id": plan_id, "idea_id": plan.idea_id, "runs": runs, "next": (
+        "Call backtest_status with the last run_id of `runs`." if runs else
+        "Nothing has run. Show the person the recap and wait for their yes before backtest_run.")}
+
+
+def _run_status(store: PlanStore, run_id: str, pool: JobPool) -> dict[str, Any]:
+    from quant_lab.brief import short_answer
+
+    runner = JobRunner(store, pool)
+    result = runner.status(run_id)
+    if result["state"] == "running":
+        return {**result, "next": "Call backtest_status again in half a minute."}
+    if result["state"] == "failed":
+        return {**result, "next": "Tell the person the error. The test gave no result."}
+    with coded(store.root):
+        return {**result, "answer": short_answer(runner.out_dir(run_id)),
+                "next": "Give the answer, then offer to open the full report (backtest_report)."}
+
+
+def _write_report(store: PlanStore, run_id: str, pool: JobPool) -> Path:
+    """The page of a completed run, written beside its results."""
+    from quant_lab.report.backtest import write_backtest_report
+
+    runner = JobRunner(store, pool)
+    state = runner.status(run_id)["state"]
+    if state != "completed":
+        raise tool_error(RUN_NOT_COMPLETED, f"this test is {state}: it has no report"
+                         + (" yet, call backtest_status" if state == "running" else ""))
+    with coded(store.root):
+        (page,) = write_backtest_report(runner.out_dir(run_id), formats=("html",))
+    return page

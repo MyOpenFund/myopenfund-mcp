@@ -41,7 +41,7 @@ def main():
     if mode in ("hangs", "workers"):
         time.sleep(120)
     if mode == "waits":
-        while not (sheet.parent.parent.parent / "go").exists():
+        while not (sheet.parent.parent.parent.parent / "go").exists():
             time.sleep(0.02)
     if mode == "crashes":
         os.kill(os.getpid(), 9)

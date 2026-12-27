@@ -417,6 +417,12 @@ class CompaniesStore:
     def datasets(self) -> list[dict]:
         return self._run(lambda s: s.datasets())
 
+    def open(self):
+        """A Store of the caller's own on the same configuration, which the caller closes: for a long read (the
+        prices of a backtest), which must not hold a place of the tool calls. An error opening it may name the
+        catalogue: never forward its text."""
+        return self._factory(self._cfg)
+
     def call(self, fn):
         """``fn(store)`` on the open-data-store ``Store``, with this adapter's slots, lifecycle and error
         masking: for another brick's reader binding (market-data's ``prices``, server profile). ``fn``

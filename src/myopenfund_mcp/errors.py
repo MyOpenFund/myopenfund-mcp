@@ -42,6 +42,8 @@ PLAN_CHANGED = "plan_changed"
 UNKNOWN_RUN = "unknown_run"
 BACKTEST_BUSY = "backtest_busy"
 FILE_NOT_ALLOWED = "file_not_allowed"
+NOT_CONFIRMED = "not_confirmed"
+RUN_NOT_COMPLETED = "run_not_completed"
 
 
 #: Codes that mean "call again later", not a failure: FastMCP logs them at INFO, not ERROR, so a

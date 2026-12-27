@@ -52,6 +52,7 @@ from .plans import (
     file_sha256,
     folder_lock,
     make_dir,
+    plan_changed,
     real_dir,
     write_json,
 )
@@ -110,7 +111,7 @@ def quant_lab_status(folder: Path) -> dict[str, Any]:
     return observed_status(folder)
 
 
-def _lock_held(path: Path) -> bool | None:
+def lock_held(path: Path) -> bool | None:
     """Whether a live process holds the lock of an ``active`` file; None when this system cannot tell."""
     if fcntl is None:
         return None
@@ -190,7 +191,7 @@ class JobPool:
         if name in self._jobs:
             return True
         path = self.active / name
-        held = _lock_held(path)
+        held = lock_held(path)
         return time.time() < _deadline(_read_json(path)) if held is None else held
 
     def going_on(self) -> list[str]:
@@ -295,9 +296,9 @@ class JobPool:
         if sys.platform == "win32":
             return
         until = time.monotonic() + LEFTOVER_GRACE_S
-        while _lock_held(self.active / job.name) and time.monotonic() < until and not job.stop.is_set():
+        while lock_held(self.active / job.name) and time.monotonic() < until and not job.stop.is_set():
             time.sleep(POLL_S / 4)
-        if job.process.returncode is None or _lock_held(self.active / job.name):
+        if job.process.returncode is None or lock_held(self.active / job.name):
             _kill_group(job.process.pid)
 
     @staticmethod
@@ -315,13 +316,13 @@ class JobPool:
         key, run_id = _ACTIVE.fullmatch(name).group(1, 2)
         folder = client_base(self.root, key) / "runs" / run_id
         while not self._closed.wait(POLL_S * 5):
-            if not _lock_held(path):
+            if not lock_held(path):
                 break
             entry = _read_json(path)
             if time.time() >= _deadline(entry):
                 self._note_end(folder, "timeout", None)
                 pid = entry.get("pid")
-                if type(pid) is int and _lock_held(path):
+                if type(pid) is int and lock_held(path):
                     _kill_group(pid)
         self._followed.discard(name)
 
@@ -380,7 +381,10 @@ class JobRunner:
     def start(self, plan: Plan) -> str:
         """Start the plan and return its ``run_id``. A plan already running, or already completed from the same
         sheet, is that run: its result would be the same. ``[backtest_busy]`` when every place is taken."""
-        plan = self.store.get(plan.plan_id)  # this client's own, and its files as agreed to
+        shown = plan
+        plan = self.store.get(plan.plan_id)  # this client's own, its files checked
+        if plan.files != shown.files:  # another ``brief`` or label was saved under the same id meanwhile
+            raise plan_changed()
         sheet = file_sha256(plan.sheet)
         patience = time.monotonic() + BUSY_WAIT_S
         while True:
@@ -426,6 +430,10 @@ class JobRunner:
                 "phase": engine.get("phase", "starting"), "done": engine.get("done", 0),
                 "total": engine.get("total", 0), "reason": reason, "error": error,
                 "started_at": job.get("started_at")}
+
+    def runs_of(self, plan_id: str) -> list[str]:
+        """The runs of a plan of this client, oldest first."""
+        return [f"{plan_id}-{number}" for number in self._numbers(plan_id)]
 
     def out_dir(self, run_id: str) -> Path:
         """quant-lab's run directory of this client's run (the short answer and the report read it)."""
