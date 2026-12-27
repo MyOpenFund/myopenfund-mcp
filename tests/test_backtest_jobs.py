@@ -395,6 +395,61 @@ def test_a_number_used_again_by_another_program_is_never_killed(bench):
         other.wait()
 
 
+# --- what is removed -----------------------------------------------------------------------------------------
+
+
+def age(folder, days):
+    for file in folder.glob("*.json"):
+        os.utime(file, (time.time() - days * 86_400,) * 2)
+
+
+def test_old_plans_and_runs_are_removed_and_never_the_tries(bench):
+    pool = bench.pool(keep_days=30, concurrency=3)
+    alice, bob = bench.runner(pool, "alice"), bench.runner(pool, "bob")
+    plans = {mode: bench.plan(mode, "alice") for mode in ("ok", "fails", "hangs", "crashes")}
+    old, recent, going = (alice.start(plans[m]) for m in ("ok", "fails", "hangs"))
+    finish(alice, old), finish(alice, recent)
+    theirs = bench.plan("ok", "bob")
+    alice.store.ledger.mkdir(exist_ok=True)
+    (alice.store.ledger / "entries.jsonl").write_text("tries")
+    age(alice.store.ledger, 400)
+    for plan in (*plans.values(), theirs):
+        age(plan.folder, 40)
+    for run_id in (old, going):
+        age(alice.store.runs / run_id, 40)
+    prices = alice.store.base / "prices"
+    kept = len(list(prices.iterdir()))
+    pool.prune()
+    assert error(alice.status, old).startswith("[unknown_run]")
+    assert error(alice.store.get, plans["ok"].plan_id).startswith("[unknown_plan]")
+    assert error(alice.store.get, plans["crashes"].plan_id).startswith("[unknown_plan]")
+    assert error(bob.store.get, theirs.plan_id).startswith("[unknown_plan]")
+    assert alice.status(recent)["state"] == "failed" and alice.store.get(plans["fails"].plan_id)  # its run is recent
+    assert alice.status(going)["state"] == "running" and alice.store.get(plans["hangs"].plan_id)
+    assert (alice.store.ledger / "entries.jsonl").read_text() == "tries"
+    assert len(list(prices.iterdir())) == kept  # still held by the plans kept
+    assert [p.name for p in (bob.store.base / "prices").iterdir()] == [".lock"]
+
+
+def test_nothing_is_removed_by_default(bench):
+    pool = bench.pool()
+    runner = bench.runner(pool)
+    run_id = runner.start(bench.plan("ok"))
+    finish(runner, run_id)
+    age(runner.store.runs / run_id, 4000)
+    pool.prune()
+    assert runner.status(run_id)["state"] == "completed"
+
+
+def test_a_plan_asked_again_is_not_old(bench):
+    pool = bench.pool(keep_days=30)
+    plan = bench.plan("ok")
+    age(plan.folder, 40)
+    bench.plan("ok")
+    pool.prune()
+    assert PlanStore(bench.root, None).get(plan.plan_id)
+
+
 # --- with the real quant-lab ---------------------------------------------------------------------------------
 
 

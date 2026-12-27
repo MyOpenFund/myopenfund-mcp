@@ -653,3 +653,22 @@ def test_no_home_asks_for_the_backtest_folder(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ConfigError, match="MOF_BACKTEST_DIR"):
         Settings().backtest_path()
+
+
+def test_backtest_limits_of_a_shared_server():
+    local, shared = Settings(), Settings(transport="http")
+    assert (local.backtest_read_max_h, local.backtest_live_per_day, local.backtest_keep_days) == (48, 100, 0)
+    assert (local.backtest_instruments_limit(), shared.backtest_instruments_limit()) == (1000, 100)
+    s = Settings.from_env({"MOF_BACKTEST_MAX_INSTRUMENTS": "7", "MOF_BACKTEST_READ_MAX_H": "2",
+                           "MOF_BACKTEST_LIVE_PER_DAY": "0", "MOF_BACKTEST_KEEP_DAYS": "30"})
+    assert (s.backtest_instruments_limit(), s.backtest_read_max_h, s.backtest_live_per_day,
+            s.backtest_keep_days) == (7, 2, 0, 30)
+
+
+@pytest.mark.parametrize("env", [
+    {"MOF_BACKTEST_MAX_INSTRUMENTS": "0"}, {"MOF_BACKTEST_MAX_INSTRUMENTS": "1001"},
+    {"MOF_BACKTEST_READ_MAX_H": "0"}, {"MOF_BACKTEST_LIVE_PER_DAY": "-1"}, {"MOF_BACKTEST_KEEP_DAYS": "-1"},
+])
+def test_bad_backtest_limits_name_the_variable(env):
+    with pytest.raises(ConfigError, match=next(iter(env))):
+        Settings.from_env(env)

@@ -561,7 +561,10 @@ async def test_one_client_never_sees_anothers(http):
 
     import uvicorn
 
-    price_file(http.shared)
+    for who in ("alice", "bob"):
+        (http.shared / who).mkdir()
+        price_file(http.shared / who)
+    price_file(http.shared / "bob", "bobs.csv")
     price_file(http.tmp, "private.csv")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -579,6 +582,7 @@ async def test_one_client_never_sees_anothers(http):
                     Client(url, auth=TOKENS["reader"]) as reader):
             text = await refused(alice, "prepare", signal=RULE, file=str(http.tmp / "private.csv"), instruments=["F"])
             assert text.startswith("[file_not_allowed]")
+            assert await refused(alice, "prepare", signal=RULE, file="../bob/bobs.csv", instruments=["F"]) == text
             idea = {"signal": RULE, "file": "prices.csv", "instruments": ["F"], "idea_id": "same"}
             plan = await call(alice, "prepare", **idea)
             for client in (bob, reader):
@@ -691,7 +695,7 @@ async def test_a_damaged_plan_does_not_block_its_idea(settings, market):
             f.write(b"x")
         assert (await refused(c, "status", plan_id=first["plan_id"])).startswith("[plan_changed]")
         again = await call(c, "prepare", signal=RULE, idea_id="t", costs_bp=5)  # the instruments are still known
-        assert (again["state"], again["plan_id"]) == ("ready", first["plan_id"])
+        assert (again["state"], again["plan_id"], len(market.calls)) == ("ready", first["plan_id"], 2)
         assert again["try_number"] == first["try_number"] == 1
         assert (await call(c, "status", plan_id=first["plan_id"]))["state"] == "ready"
 
@@ -793,3 +797,183 @@ async def test_what_quant_lab_refuses_reaches_the_client_with_its_code(settings,
     async with Client(build_server(settings)) as c:
         text = await refused(c, "prepare", file=price_file(tmp_path), instruments=["FUND"], **ask)
     assert text.startswith(f"[{code}]") and nothing_ran(settings)
+
+
+# --- a server for several clients ----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def shared_server(http, market, monkeypatch):
+    """``ask(client, idea, names, **request)`` on one HTTP server's preparation, without the network."""
+    import threading
+
+    made, opened = [], threading.Event()
+
+    def server(prices=None, **settings):
+        preparer = prepare_module.Preparer(Settings(**{**vars(http.settings), **settings}), prices)
+        made.append(preparer)
+
+        def ask(client, idea, names=("SPY",), refresh=False, **request):
+            return preparer.prepare(PlanStore(http.settings.backtest_dir, client), prepare_module.Request(
+                idea_id=idea, signal=RULE, instruments=tuple(names), **request), refresh=refresh)
+
+        ask.status = lambda client, read_id: preparer.status(PlanStore(http.settings.backtest_dir, client), read_id)
+        return ask
+
+    server.opened = opened
+    market.live = {"SPY", "QQQ", "IWM"}
+    monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 0.3)
+    yield server
+    opened.set()
+    for preparer in made:
+        preparer.close()
+
+
+def said(call, *args, **kw):
+    with pytest.raises(ToolError) as exc:
+        call(*args, **kw)
+    return str(exc.value)
+
+
+def settle(ask, client, read_id):
+    until = time.monotonic() + 20
+    while (now := ask.status(client, read_id))["state"] == "reading_prices":
+        assert time.monotonic() < until
+        time.sleep(0.05)
+    return now
+
+
+def test_one_client_does_not_take_every_read(shared_server, http, market):
+    market.gate = lambda: shared_server.opened.wait(20)
+    ask = shared_server()
+    first = ask("alice", "a")
+    assert first["state"] == "reading_prices"
+    text = said(ask, "alice", "b", ["QQQ"])
+    assert text.startswith("[backtest_busy]") and "backtest_status" in text
+    for who in ("bob", "carol", "dave"):
+        assert ask(who, "a")["state"] == "reading_prices"
+    assert said(ask, "erin", "a").startswith("[backtest_busy]")  # four in all
+    (http.shared / "erin").mkdir()
+    price_file(http.shared / "erin")
+    prepare_module.PREPARE_WAIT_S = 20  # restored by the fixture
+    assert ask("erin", "own", ["F"], file="prices.csv")["state"] == "ready"  # a file asks nothing of the provider
+    shared_server.opened.set()
+    assert settle(ask, "alice", first["plan_id"])["state"] == "ready"
+    assert ask("alice", "b", ["QQQ"])["state"] == "ready"
+
+
+def test_a_read_from_the_store_takes_no_place(shared_server, http, market):
+    market.gate = lambda: shared_server.opened.wait(20)
+    market.held = {"IWM"}
+    ask = shared_server(PriceStore())
+    assert ask("alice", "a", ["SPY"])["state"] == "reading_prices"
+    prepare_module.PREPARE_WAIT_S = 20
+    assert ask("alice", "b", ["IWM"])["state"] == "ready"
+
+
+def test_two_preparations_at_once_for_one_client(shared_server, monkeypatch):
+    import threading
+
+    ask, go, inside = shared_server(), threading.Event(), threading.Semaphore(0)
+    real = prepare_module.Preparer._settle
+
+    def slow(self, *args):
+        inside.release()
+        assert go.wait(20)
+        return real(self, *args)
+
+    monkeypatch.setattr(prepare_module.Preparer, "_settle", slow)
+    def attempt(idea):
+        try:
+            ask("alice", idea)
+        except ToolError as exc:  # one read live at a time for a client: the other is told so
+            assert str(exc).startswith("[backtest_busy]")
+
+    threads = [threading.Thread(target=attempt, args=(f"i{i}",)) for i in range(2)]
+    for t in threads:
+        t.start()
+        assert inside.acquire(timeout=10)
+    assert said(ask, "alice", "third").startswith("[backtest_busy]")
+    go.set()
+    assert ask("bob", "first")["idea_id"] == "first"
+    for t in threads:
+        t.join(20)
+
+
+def test_a_client_reads_so_many_instruments_live_a_day(shared_server, market, monkeypatch):
+    monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 20)
+    ask = shared_server(backtest_live_per_day=3)
+    assert ask("alice", "a", ["SPY", "QQQ"])["state"] == "ready"
+    text = said(ask, "alice", "b", ["IWM", "SPY"])
+    assert text.startswith("[limit_exceeded]") and "3" in text and len(market.calls) == 2
+    assert ask("alice", "b", ["IWM"])["state"] == "ready"
+    assert said(ask, "alice", "a", ["SPY"], refresh=True).startswith("[limit_exceeded]")
+    assert ask("bob", "a", ["SPY"])["state"] == "ready"
+    later = datetime.now(UTC).date() + timedelta(days=1)
+    monkeypatch.setattr(prepare_module, "_today", lambda: later)
+    assert ask("alice", "c", ["SPY"])["state"] == "ready"
+
+
+def test_a_read_that_goes_on_is_not_counted_twice(shared_server, market, monkeypatch):
+    monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 20)
+    ask = shared_server(backtest_live_per_day=3)
+    market.limit = 1
+    assert said(ask, "alice", "a", ["SPY", "QQQ", "IWM"]).startswith("[provider_limit]")
+    market.limit = None
+    assert ask("alice", "a", ["SPY", "QQQ", "IWM"])["state"] == "ready"
+    assert [n for _, n in market.calls] == ["SPY", "QQQ", "IWM"]
+
+
+@pytest.mark.parametrize("name", ["../../etc/passwd", "SPY\n\n**Warning**", "${TIINGO_API_KEY}", "a/b?token=1", "<b>",
+                                  "A" * 70, ".SPY"])
+def test_a_name_that_is_no_ticker_is_never_sent(shared_server, market, name):
+    assert said(shared_server(), "alice", "a", ["SPY", name]).startswith("[invalid_argument]")
+    assert market.calls == []
+
+
+def test_a_list_too_long_is_refused(shared_server, http, market):
+    ask = shared_server(backtest_max_instruments=2)
+    assert said(ask, "alice", "a", ["SPY", "QQQ", "IWM"]).startswith("[too_many_instruments]")
+    assert market.calls == []
+    (http.shared / "alice").mkdir()
+    rows = [f"{d},{n},{100 + i}" for n in "ABC" for i, d in enumerate(DAYS[:30])]
+    (http.shared / "alice" / "many.csv").write_text("date,instrument,close\n" + "\n".join(rows) + "\n")
+    text = said(lambda: prepare_module.Preparer(Settings(**{**vars(http.settings), "backtest_max_instruments": 2})).prepare(
+        PlanStore(http.settings.backtest_dir, "alice"),
+        prepare_module.Request(idea_id="f", signal=RULE, file="many.csv")))
+    assert text.startswith("[too_many_instruments]")
+
+
+async def test_the_prices_read_are_kept_once_and_the_read_removed(settings, market):
+    market.live = {"SPY", "QQQ"}
+    other = {"model": {"name": "rule", "params": {"long_when": "close > average(close, 9)"}}}
+    async with Client(build_server(settings)) as c:
+        for signal in (RULE, other):
+            assert (await call(c, "prepare", signal=signal, instruments=["SPY"], idea_id="i"))["state"] == "ready"
+        assert files(settings.backtest_dir, "local/reads/*") == []
+        kept = files(settings.backtest_dir, "local/plans/*/data/prices.parquet")
+        assert len(kept) == 2 and len({p.stat().st_ino for p in kept}) == 1
+        missing = await call(c, "prepare", signal=RULE, instruments=["QQQ", "XXXX"], idea_id="j")
+        assert missing["state"] == "questions" and len(files(settings.backtest_dir, "local/reads/*")) == 1
+        assert (await call(c, "prepare", signal=RULE, instruments=["QQQ"], idea_id="j"))["state"] == "ready"
+        assert files(settings.backtest_dir, "local/reads/*") == [] and len(market.calls) == 3
+
+
+async def test_a_long_preparation_leaves_the_other_tools_free(settings, market, monkeypatch):
+    import threading
+
+    opened = threading.Event()
+    market.live, market.gate = {"SPY"}, lambda: opened.wait(20)
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    before, limiter.total_tokens = limiter.total_tokens, 1
+    try:
+        async with Client(build_server(settings)) as c, anyio.create_task_group() as tg:
+            tg.start_soon(lambda: call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="slow"))
+            while not market.calls:
+                await anyio.sleep(0.02)
+            assert limiter.borrowed_tokens == 0
+            with anyio.fail_after(5):
+                assert (await refused(c, "status", run_id="0" * 16 + "-1")).startswith("[unknown_run]")
+            opened.set()
+    finally:
+        limiter.total_tokens = before

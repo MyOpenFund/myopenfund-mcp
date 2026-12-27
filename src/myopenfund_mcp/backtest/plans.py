@@ -6,6 +6,7 @@
       local/                    over stdio: the local user
       clients/<hash of the id>/ over HTTP: one tree per client, never named after what a client sent
         reads/<read_id>/        prices being read, or read (prepare.py)
+        prices/<sha256>         the files of the plans, each stored once (hard links)
         plans/<plan_id>/        plan.json, data/ (the frozen prices, and the sheet that names them)
         runs/<run_id>/          one folder per run (jobs.py)
         ledger/                 the count of tries of this client
@@ -53,8 +54,13 @@ PLAN_SCHEMA = "myopenfund-mcp/backtest-plan/v1"
 #: a plan id is this many characters of a sha256
 PLAN_ID_CHARS = 16
 PLAN_ID = re.compile(rf"[0-9a-f]{{{PLAN_ID_CHARS}}}")
+READ_ID = re.compile(r"prep-[0-9a-f]{16}")
+READ_FILE, READ_LOCK = "read.json", ".reading"
 #: the file whose lock serialises the writers of a folder
 LOCK_FILE = ".lock"
+#: over HTTP, the sub-folder of the data folder that every client reads
+SHARED = "shared"
+PRICE_FILES = frozenset({".csv", ".parquet"})
 #: folders are the server's alone: they hold a person's ideas and, over HTTP, several clients'
 DIR_MODE = 0o700
 
@@ -117,7 +123,7 @@ def write_json(path: Path, body: Mapping[str, Any]) -> None:
         raise
 
 
-_THREADS = threading.Lock()
+_THREADS = threading.RLock()  # again by the same thread: pruning holds the runs' lock, then the plans'
 
 
 @contextmanager
@@ -137,6 +143,15 @@ def folder_lock(folder: Path) -> Iterator[None]:
 def file_sha256(path: Path) -> str:
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def link_or_copy(source: Path, target: Path) -> None:
+    """``target`` with the content of ``source``: the same file when the disk allows it. Neither is written to
+    afterwards: files here are replaced, never changed in place."""
+    try:
+        os.link(source, target, follow_symlinks=False)
+    except (OSError, NotImplementedError):
+        shutil.copyfile(source, target, follow_symlinks=False)
 
 
 def _files(folder: Path, prefix: str = "") -> Iterator[tuple[str, Path]]:
@@ -203,8 +218,16 @@ class PlanStore:
 
     def __init__(self, root: str | Path, client: str | None):
         self.root = Path(root).resolve()
+        self.client = client
         self.key = client_key(client)
         self.base = client_base(self.root, self.key)
+
+    @classmethod
+    def of_key(cls, root: Path, key: str) -> PlanStore:
+        """The tree of an HTTP client known by its folder only, for the server's own upkeep."""
+        store = cls(root, None)
+        store.key, store.base = key, client_base(store.root, key)
+        return store
 
     @property
     def runs(self) -> Path:
@@ -216,7 +239,15 @@ class PlanStore:
         return self.base / "ledger"
 
     @property
-    def _plans(self) -> Path:
+    def prices(self) -> Path:
+        return self.base / "prices"
+
+    @property
+    def reads(self) -> Path:
+        return self.base / "reads"
+
+    @property
+    def plans(self) -> Path:
         return self.base / "plans"
 
     def save(self, sheet_text: str, sheet_hash: str, frozen: str | Path, frozen_sha256: str, *, idea_id: str,
@@ -225,7 +256,7 @@ class PlanStore:
         it is; the same ``plan_id`` with another label, ``brief`` or ``details``, or with damaged files, is
         written again. ``frozen`` may be an earlier plan's ``data``: the sheet there is left out."""
         plan_id = plan_id_of(sheet_hash, frozen_sha256)
-        plans = make_dir(self.root, self._plans)
+        plans = make_dir(self.root, self.plans)
         new = Path(tempfile.mkdtemp(dir=plans, prefix=".new-"))
         try:
             (new / DATA_DIR).mkdir(mode=DIR_MODE)
@@ -235,7 +266,7 @@ class PlanStore:
                     continue
                 target = new / DATA_DIR / name
                 target.parent.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
-                shutil.copyfile(path, target, follow_symlinks=False)
+                self._place(path, target)
             body = {"schema": PLAN_SCHEMA, "plan_id": plan_id, "idea_id": idea_id, "sheet_hash": sheet_hash,
                     "frozen_sha256": frozen_sha256, "created_at": datetime.now(UTC).isoformat(),
                     "files": _hashes(new), "details": json.loads(json.dumps(dict(details or {})))}
@@ -249,9 +280,38 @@ class PlanStore:
                         body["files"], idea_id, body["details"]):
                     self._put(new, plans / plan_id)
                     there = self.get(plan_id)
+                self.touch(there)
                 return there
         finally:
             shutil.rmtree(new, ignore_errors=True)
+
+    @staticmethod
+    def touch(plan: Plan) -> None:
+        """Mark a plan as used now: the newest of its idea, and not to be removed for its age."""
+        with suppress(OSError):
+            os.utime(plan.folder / PLAN_FILE)
+
+    def _place(self, source: Path, target: Path) -> None:
+        """Put a file in a plan, stored once whatever the number of plans that hold it. A stored file that no longer
+        has its content is replaced, so one damaged plan does not damage the next."""
+        folder = make_dir(self.root, self.prices)
+        with folder_lock(folder):
+            stored = folder / file_sha256(source)
+            if not stored.is_file() or stored.is_symlink() or file_sha256(stored) != stored.name:
+                new = folder / f".new-{stored.name}"
+                shutil.copyfile(source, new, follow_symlinks=False)  # never a link to a file others may change
+                os.replace(new, stored)
+            link_or_copy(stored, target)
+            if stored.stat().st_nlink == 1:  # the disk has no links: the plan holds its own copy
+                stored.unlink()
+
+    def drop_unused_prices(self) -> None:
+        """Remove the stored files that no plan holds any more."""
+        if real_dir(self.root, self.prices):
+            with folder_lock(self.prices):
+                for file in self.prices.iterdir():
+                    if file.name != LOCK_FILE and file.lstat().st_nlink == 1:
+                        file.unlink()
 
     @staticmethod
     def _put(new: Path, target: Path) -> None:
@@ -268,7 +328,7 @@ class PlanStore:
         """The plan, its files checked: ``[unknown_plan]`` or ``[plan_changed]``."""
         if not isinstance(plan_id, str) or PLAN_ID.fullmatch(plan_id) is None:
             raise unknown_plan()
-        folder = self._plans / plan_id
+        folder = self.plans / plan_id
         if not real_dir(self.root, folder):
             raise unknown_plan()
         plan = self._read(folder)
@@ -283,13 +343,17 @@ class PlanStore:
         return plan
 
     def history(self) -> list[Plan]:
-        """This client's plans, newest first, as their ``plan.json`` says: the files are not checked (``get``)."""
-        if not real_dir(self.root, self._plans):
+        """This client's plans, last used first, as their ``plan.json`` says: the files are not checked (``get``)."""
+        if not real_dir(self.root, self.plans):
             return []
-        found = [plan for entry in self._plans.iterdir()
-                 if PLAN_ID.fullmatch(entry.name) and real_dir(self.root, entry)
-                 and (plan := self._read(entry)) is not None]
-        return sorted(found, key=lambda p: p.created_at, reverse=True)
+        found = []
+        for entry in self.plans.iterdir():
+            if PLAN_ID.fullmatch(entry.name) and real_dir(self.root, entry):
+                plan = self._read(entry)
+                if plan is not None:
+                    with suppress(OSError):  # removed meanwhile
+                        found.append(((entry / PLAN_FILE).stat().st_mtime_ns, plan))
+        return [plan for _, plan in sorted(found, key=lambda f: f[0], reverse=True)]
 
     def latest(self, idea_id: str) -> Plan | None:
         """The newest plan of an idea whose files are as saved; None for a new idea, or when all are damaged. The
@@ -326,33 +390,50 @@ def store_for(settings: Settings, token: AccessToken | None) -> PlanStore:
     return PlanStore(settings.backtest_path(), None)
 
 
-def data_file(path: str, settings: Settings) -> Path:
+def data_file(path: str, settings: Settings, client: str | None = None) -> Path:
     """The person's price file, resolved. A relative path is read from ``MOF_BACKTEST_DATA_DIR``.
 
-    Over HTTP only a file of that folder is read, links followed first, and never one of the backtest folder
-    (it may lie inside: it holds every client's plans). A missing file and a forbidden one get the same words,
-    so a client cannot look for files."""
-    http = settings.transport == "http"
+    Over HTTP ``client`` reads two folders of it: the one named exactly after its id, and ``shared``. Links are
+    followed first, and a file of the backtest folder is never read (it may lie inside: it holds every client's
+    plans). A file that is missing, forbidden or not a price file gets the same words, so a client cannot look for
+    files."""
+    if settings.transport == "http":
+        return _client_file(path, settings, client)
     folder = settings.backtest_data_dir
-    if http and folder is None:
-        raise tool_error(FILE_NOT_ALLOWED, "this server reads no price file: its owner has not set "
-                                           "MOF_BACKTEST_DATA_DIR")
-    refused = (tool_error(FILE_NOT_ALLOWED, "no such file in this server's data folder (MOF_BACKTEST_DATA_DIR)")
-               if http else tool_error(NOT_FOUND, "no such file: give the full path of a CSV or Parquet file"))
+    refused = tool_error(NOT_FOUND, "no such file: give the full path of a CSV or Parquet file")
     try:
-        asked = Path(path) if http else Path(path).expanduser()
+        asked = Path(path).expanduser()
         if not asked.is_absolute():
             if folder is None:
                 raise tool_error(INVALID_ARGUMENT, "give the full path of the file, starting at the root of the "
                                                    "disk")
             asked = Path(folder) / asked
         found = asked.resolve(strict=True)
-        if http:
-            own = Path(settings.backtest_path()).resolve()
-            if not found.is_relative_to(Path(folder).resolve()) or found.is_relative_to(own):
-                raise refused
         if not found.is_file():  # a folder, a pipe or a device
             raise refused
     except (OSError, ValueError, RuntimeError):  # missing, unreadable, a NUL in the name, a loop, no home
         raise refused from None
     return found
+
+
+def _client_file(path: str, settings: Settings, client: str | None) -> Path:
+    if settings.backtest_data_dir is None:
+        raise tool_error(FILE_NOT_ALLOWED, "this server reads no price file: its owner has not set "
+                                           "MOF_BACKTEST_DATA_DIR")
+    data = Path(settings.backtest_data_dir)
+    try:
+        there = {entry.name for entry in data.iterdir()}
+        # compared with the names on the disk: a disk that ignores case would give Alice the folder of alice, and
+        # `..` is a client id too
+        folders = [data / name for name in ((client,) if client != SHARED else ()) + (SHARED,) if name in there]
+        own = Path(settings.backtest_path()).resolve()
+        for asked in [folder / path for folder in folders] + [data / path]:
+            with suppress(OSError, RuntimeError):
+                found = asked.resolve(strict=True)
+                if (any(found.is_relative_to(folder.resolve()) for folder in folders) and found.is_file()
+                        and found.suffix.lower() in PRICE_FILES and not found.is_relative_to(own)):
+                    return found
+    except (OSError, ValueError):  # no such folder, a NUL in the name
+        pass
+    raise tool_error(FILE_NOT_ALLOWED, "no such price file for you on this server: name a CSV or Parquet file of your "
+                                       "own folder, or shared/ and its name")

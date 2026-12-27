@@ -45,7 +45,12 @@ from fastmcp.exceptions import ToolError
 
 from ..errors import BACKEND_UNAVAILABLE, BACKTEST_BUSY, UNKNOWN_RUN, tool_error
 from .plans import (
+    PLAN_FILE,
+    PLAN_ID,
     PLAN_ID_CHARS,
+    READ_FILE,
+    READ_ID,
+    READ_LOCK,
     Plan,
     PlanStore,
     client_base,
@@ -83,12 +88,15 @@ POLL_S = 0.1
 BUSY_WAIT_S = 2.0
 #: seconds the helpers of a run that ended by itself get to end too, before they are killed
 LEFTOVER_GRACE_S = 1.0
+#: seconds between two removals of old plans and runs
+PRUNE_EVERY_S = 86_400.0
 #: seconds stop_all waits for one killed run to be gone
 STOP_WAIT_S = 10.0
 
 JOB_FILE, LOG_FILE, OUT_DIR = "job.json", "log.txt", "out"
 JOB_SCHEMA = "myopenfund-mcp/backtest-job/v1"
 RUN_ID = re.compile(rf"([0-9a-f]{{{PLAN_ID_CHARS}}})-([1-9][0-9]{{0,5}})")
+_CLIENT = re.compile(r"[0-9a-f]{32}")
 _ACTIVE = re.compile(rf"(local|[0-9a-f]{{32}})\.({RUN_ID.pattern})")
 
 TIMED_OUT = "the test was stopped: it ran past this server's time limit of {s} s (MOF_BACKTEST_TIMEOUT_S)"
@@ -141,7 +149,7 @@ def _kill_group(pid: int) -> None:
             os.killpg(pid, signal.SIGKILL)
 
 
-def _read_json(path: Path) -> dict[str, Any]:
+def read_json(path: Path) -> dict[str, Any]:
     try:
         body = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -164,10 +172,12 @@ class JobPool:
     """The processes of every client's runs. One per server, closed with it (``stop_all``)."""
 
     def __init__(self, root: str | Path, *, concurrency: int = 1, timeout_s: float = 3600,
-                 command: Sequence[str] = COMMAND, env: Mapping[str, str] | None = None):
+                 keep_days: int = 0, command: Sequence[str] = COMMAND, env: Mapping[str, str] | None = None):
         self.root = Path(root).resolve()
         self.concurrency = concurrency
         self.timeout_s = timeout_s
+        self.keep_days = keep_days
+        self._pruned = -PRUNE_EVERY_S
         self.command = tuple(command)
         self._env = env
         self._jobs: dict[str, _Job] = {}
@@ -192,7 +202,7 @@ class JobPool:
             return True
         path = self.active / name
         held = lock_held(path)
-        return time.time() < _deadline(_read_json(path)) if held is None else held
+        return time.time() < _deadline(read_json(path)) if held is None else held
 
     def going_on(self) -> list[str]:
         """The runs going on; the files of dead ones are removed. The guard is held."""
@@ -209,6 +219,44 @@ class JobPool:
                 threading.Thread(target=self._follow, args=(path.name,), daemon=True,
                                  name="backtest-follow").start()
         return live
+
+    def prune_if_due(self) -> None:
+        """``prune``, once a day at most."""
+        if self.keep_days and time.monotonic() - self._pruned >= PRUNE_EVERY_S:
+            self._pruned = time.monotonic()
+            with _suppress_os_errors("removing old plans and runs"):
+                self.prune()
+
+    def prune(self) -> None:
+        """Remove the runs, then the plans and the stopped reads, not used for ``keep_days`` days (0: none), every
+        client's. A run going on and its plan stay, a plan stays as long as one of its runs, and the count of tries
+        always stays. No run starts meanwhile."""
+        if not self.keep_days or not real_dir(self.root, self.root):
+            return
+        before = time.time() - self.keep_days * 86_400
+        clients = self.root / "clients"
+        stores = [PlanStore(self.root, None)]
+        for folder in clients.iterdir() if real_dir(self.root, clients) else ():
+            if _CLIENT.fullmatch(folder.name):
+                stores.append(PlanStore.of_key(self.root, folder.name))
+        with self.guard():
+            live = set(self.going_on())
+            for store in stores:
+                used = set()
+                for run in _folders(self.root, store.runs, RUN_ID):
+                    if f"{store.key}.{run.name}" in live or not _older(run / JOB_FILE, before):
+                        used.add(run.name.rpartition("-")[0])
+                    else:
+                        shutil.rmtree(run, ignore_errors=True)
+                if real_dir(self.root, store.plans):
+                    with folder_lock(store.plans):
+                        for plan in _folders(self.root, store.plans, PLAN_ID):
+                            if plan.name not in used and _older(plan / PLAN_FILE, before):
+                                shutil.rmtree(plan, ignore_errors=True)
+                for read in _folders(self.root, store.reads, READ_ID):
+                    if not lock_held(read / READ_LOCK) and _older(read / READ_FILE, before):
+                        shutil.rmtree(read, ignore_errors=True)
+                store.drop_unused_prices()
 
     def check_open(self) -> None:
         if self._closed.is_set():
@@ -318,7 +366,7 @@ class JobPool:
         while not self._closed.wait(POLL_S * 5):
             if not lock_held(path):
                 break
-            entry = _read_json(path)
+            entry = read_json(path)
             if time.time() >= _deadline(entry):
                 self._note_end(folder, "timeout", None)
                 pid = entry.get("pid")
@@ -329,7 +377,7 @@ class JobPool:
     @staticmethod
     def _note_end(folder: Path, reason: str, exit_code: int | None) -> None:
         with _suppress_os_errors("writing how a run ended"):
-            job = _read_json(folder / JOB_FILE)
+            job = read_json(folder / JOB_FILE)
             if job:
                 write_json(folder / JOB_FILE, {**job, "ended": {"reason": reason, "exit_code": exit_code}})
 
@@ -356,6 +404,21 @@ def _write_fd(fd: int, body: dict[str, Any]) -> None:
     """Rewrite an ``active`` file in place: replacing it would leave its lock on the old file."""
     os.lseek(fd, 0, os.SEEK_SET)
     os.write(fd, json.dumps(body).encode("utf-8"))
+
+
+def _folders(root: Path, parent: Path, name: re.Pattern[str]) -> list[Path]:
+    """The folders of ``parent`` with such a name, links left out."""
+    if not real_dir(root, parent):
+        return []
+    return [entry for entry in parent.iterdir() if name.fullmatch(entry.name) and real_dir(root, entry)]
+
+
+def _older(file: Path, before: float) -> bool:
+    """Whether a folder was last used before an instant; one without its file, by its own date."""
+    for path in (file, file.parent):
+        with contextlib.suppress(OSError):
+            return path.stat().st_mtime < before
+    return False
 
 
 def _deadline(entry: Mapping[str, Any]) -> float:
@@ -393,7 +456,7 @@ class JobRunner:
                 numbers = self._numbers(plan.plan_id)
                 for number in reversed(numbers):
                     run_id = f"{plan.plan_id}-{number}"
-                    if (_read_json(self.store.runs / run_id / JOB_FILE).get("sheet_sha256") == sheet
+                    if (read_json(self.store.runs / run_id / JOB_FILE).get("sheet_sha256") == sheet
                             and self.status(run_id)["state"] != "failed"):
                         return run_id
                 if len(self.pool.going_on()) < self.pool.concurrency:
@@ -409,7 +472,7 @@ class JobRunner:
         test's own error), timeout, stopped (server shutdown) or interrupted (its process died)."""
         folder = self._folder(run_id)
         live = self.pool.is_live(f"{self.store.key}.{run_id}")  # before the files: they are final once it is not
-        job = _read_json(folder / JOB_FILE)
+        job = read_json(folder / JOB_FILE)
         ended = job.get("ended") or {}
         engine = self._engine(folder / OUT_DIR)
         state, reason, error = "running", None, None

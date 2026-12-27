@@ -1167,6 +1167,18 @@ for an input fetched live (a live row does not say when its close became known).
   `MOF_MARKET_TOOL_ONLY_SOURCES` (an earlier draft's per-client gate) no longer exist: a value left in a
   deployment's environment is ignored, with one warning at start naming it.
 
+### Backtests
+
+The `[backtest]` extra adds four tools that test a trading idea on past prices, with quant-lab: `backtest_prepare`
+finds the prices and returns a recap, `backtest_run` starts the test once the person said yes to it,
+`backtest_status` follows it and gives the short answer, `backtest_report` opens the full page.
+
+- **A yes is needed.** When the client can put a question to the person (MCP elicitation), the server asks it itself.
+  Otherwise it relies on the model waiting for the answer: the server cannot prove that a person gave it.
+- **Quitting the application stops a running test**, since its server stops with it. `backtest_status` then says so,
+  and the plan can be run again.
+- **Every version of an idea is counted**, per client over HTTP.
+
 ## Skills
 
 The server also publishes [Agent Skills](https://github.com/modelcontextprotocol/ext-skills) (MCP skills
@@ -1256,13 +1268,14 @@ branch on the code and show the message.
 | `unknown_plan` | No backtest plan of yours has that id (another client's plan gets the same answer). | Prepare the backtest again. |
 | `plan_changed` | The files of a backtest plan are no longer the ones it was prepared with. | Prepare the backtest again. |
 | `unknown_run` | No backtest run of yours has that id (another client's run gets the same answer). | Use the `run_id` the run was started with. |
-| `backtest_busy` | `MOF_BACKTEST_CONCURRENCY` backtests are already running on this server, or it is shutting down. | Wait for a run to end, then call again. |
-| `file_not_allowed` | A price file this server may not read: over HTTP, any file outside `MOF_BACKTEST_DATA_DIR` or missing there. | Name a file of that folder. |
+| `backtest_busy` | `MOF_BACKTEST_CONCURRENCY` backtests are already running on this server, or it is shutting down. Also, over HTTP: two preparations of yours are going on, or one read of live prices of yours (four on the whole server). | Wait for it to end, then call again. |
+| `file_not_allowed` | Over HTTP, a price file that is missing, is not a CSV or Parquet file, or is not in your folder of `MOF_BACKTEST_DATA_DIR` nor in `shared/` (one answer for all, so that no client can look for files). | Name a file of your folder or of `shared/`. |
 | `not_confirmed` | `backtest_run` was called without `confirmed=true`, or the person asked by the server did not say yes. Nothing ran. | Show the recap and wait for a yes. |
 | `run_not_completed` | `backtest_report` on a backtest still running, or that failed. | Follow it with `backtest_status`. |
 
 The backtest tools also pass on the codes of quant-lab (`bad_price_file`, `missing_key`, `provider_limit`,
-`history_too_short`, `prices_too_late`, `draft_incomplete`...), with its message and how to fix it.
+`history_too_short`, `prices_too_late`, `prices_missing`,
+`never_trades`, `ranking_needs_names`, `draft_incomplete`...), with its message and how to fix it.
 
 Arguments that do not match a tool's input schema (wrong type, string too long, e.g. an over-long company
 id) are rejected by the MCP framework before a tool runs, without a `[code]`. An unexpected internal failure reaches the client as a generic error
@@ -1404,10 +1417,14 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_MARKET_MAX_ROWS` | `5000` | Rows per `market_prices` result (1-1000000); more is refused, never cut (`MOF_MCP_MAX_RESULT_CHARS` applies too). |
 | `MOF_MARKET_LIVE_TIMEOUT_S` | `60` | Time budget of one live market-data fetch, in seconds (1-3600); then `[timeout]`. A wait the provider's budget asks for beyond the time left is `[limit_exceeded]` at once, never slept. |
 | `MOF_BACKTEST_DIR` | the user's data folder | Absolute path of the plans, runs, reports and counts of tries of the `[backtest]` extra. Default: `~/.local/share/myopenfund-mcp/backtest` on Linux (or `$XDG_DATA_HOME`), `~/Library/Application Support/myopenfund-mcp/backtest` on macOS, `%LOCALAPPDATA%` on Windows. Over HTTP each client has its own sub-folder and its own count of tries. Use a local disk: the runs are followed through file locks. |
-| `MOF_BACKTEST_DATA_DIR` | unset | Absolute path of the folder a caller's own price files are read from. Unset, no file is read over HTTP; over stdio the local user may name any file by its absolute path. Over HTTP a file outside it, links followed, is `[file_not_allowed]`, and so is one inside `MOF_BACKTEST_DIR`. |
+| `MOF_BACKTEST_DATA_DIR` | unset | Absolute path of the folder a caller's own price files are read from. Unset, no file is read over HTTP; over stdio the local user may name any file by its absolute path. Over HTTP each client reads the sub-folder named exactly after its id in `MOF_MCP_TOKENS`, and `shared/`, which is for all; create them yourself (a client called `shared` has no folder of its own). Any other file, links followed, is `[file_not_allowed]`. |
 | `MOF_BACKTEST_CONCURRENCY` | `1` | Backtests running at once, all clients together (1-64); one more is `[backtest_busy]`, never queued. |
 | `MOF_BACKTEST_TIMEOUT_S` | `3600` | Seconds after which a backtest still running is stopped, and its status says so (1-604800). |
 | `MOF_BACKTEST_LIVE_WARN` | `40` | Instruments read live above which preparing a backtest warns and asks before any request (0-100000). |
+| `MOF_BACKTEST_MAX_INSTRUMENTS` | 1000 over stdio, 100 over HTTP | Instruments of one backtest (1-1000); more is `[too_many_instruments]`. |
+| `MOF_BACKTEST_READ_MAX_H` | `48` | Hours a slow read of live prices may go on in the background, once the person accepted to wait (1-720). |
+| `MOF_BACKTEST_LIVE_PER_DAY` | `100` | Instruments one HTTP client may have read live in a day, UTC (0-100000); more is `[limit_exceeded]`. Prices from the store or a file do not count. Not applied over stdio. |
+| `MOF_BACKTEST_KEEP_DAYS` | `0` | Days without use after which plans, runs and their reports are removed (0-36500; `0` keeps everything). Never a test that is running, never the count of tries. |
 | `MOF_BACKTEST_OPEN` | `true` | Open the finished report in the user's browser, over stdio only. |
 
 Read by `compose.example.yaml` only, not by the server: `MOF_MCP_BIND_ADDR` (host address the port is

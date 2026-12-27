@@ -103,6 +103,8 @@ FIELDS = {
     "MOF_BACKTEST_DIR": "backtest_dir", "MOF_BACKTEST_DATA_DIR": "backtest_data_dir",
     "MOF_BACKTEST_CONCURRENCY": "backtest_concurrency", "MOF_BACKTEST_TIMEOUT_S": "backtest_timeout_s",
     "MOF_BACKTEST_LIVE_WARN": "backtest_live_warn", "MOF_BACKTEST_OPEN": "backtest_open",
+    "MOF_BACKTEST_MAX_INSTRUMENTS": "backtest_max_instruments", "MOF_BACKTEST_READ_MAX_H": "backtest_read_max_h",
+    "MOF_BACKTEST_LIVE_PER_DAY": "backtest_live_per_day", "MOF_BACKTEST_KEEP_DAYS": "backtest_keep_days",
     "MOF_MCP_REDACT_KEEP_QUERY": "redact_keep_query",
 }
 

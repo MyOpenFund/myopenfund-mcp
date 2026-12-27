@@ -212,22 +212,43 @@ def test_over_http_no_file_is_read_without_a_data_folder(shared):
     assert message(data_file, str(shared / "spy.csv"), http).startswith("[file_not_allowed]")
 
 
-def test_over_http_only_files_of_the_data_folder_are_read(shared, tmp_path):
-    http = Settings(transport="http", backtest_data_dir=str(shared), backtest_dir=str(tmp_path / "root"))
-    for name in ("spy.csv", str(shared / "spy.csv"), "sub/qqq.csv", "sub/../spy.csv", "inside.csv"):
-        assert data_file(name, http).is_relative_to(shared.resolve()), name
-    refused = ["../secret.csv", str(tmp_path / "secret.csv"), "link.csv", "up/secret.csv", "missing.csv",
-               "../shared-too/x.csv", "sub", "", ".", "pipe", "spy.csv\0", "~/x.csv", "/etc/hostname", "x" * 5000]
-    words = {message(data_file, name, http) for name in refused}
-    assert len(words) == 1  # a missing file and a forbidden one cannot be told apart
+@pytest.fixture
+def by_client(shared, tmp_path):
+    """``shared`` as the data folder of an HTTP server: a folder for alice, one for bob, one for all."""
+    for who in ("alice", "bob", "shared"):
+        (shared / who / "sub").mkdir(parents=True)
+        (shared / who / f"{who}.csv").write_text("date,close\n")
+    (shared / "alice" / "sub" / "deep.parquet").write_text("x")
+    (shared / "alice" / "notes.txt").write_text("private")
+    (shared / "alice" / "to_bob.csv").symlink_to(shared / "bob" / "bob.csv")
+    (shared / "alice" / "out.csv").symlink_to(tmp_path / "secret.csv")
+    (shared / "alice" / "all.csv").symlink_to(shared / "shared" / "shared.csv")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(shared / "alice" / "pipe.csv")
+    return Settings(transport="http", backtest_data_dir=str(shared), backtest_dir=str(tmp_path / "root"))
+
+
+def test_over_http_a_client_reads_its_folder_and_the_shared_one(by_client, shared, tmp_path):
+    for name in ("alice.csv", "sub/deep.parquet", "sub/../alice.csv", "shared.csv", "shared/shared.csv", "all.csv",
+                 str(shared / "alice" / "alice.csv"), str(shared / "shared" / "shared.csv")):
+        assert data_file(name, by_client, "alice").is_file(), name
+    refused = ["../bob/bob.csv", "bob/bob.csv", "bob.csv", str(shared / "bob" / "bob.csv"), "to_bob.csv", "out.csv",
+               "../spy.csv", "spy.csv", str(shared / "spy.csv"), "missing.csv", "notes.txt", "sub", "", ".", "pipe.csv",
+               "alice.csv\0", "~/x.csv", "/etc/hostname", "x" * 5000, "shared/../bob/bob.csv"]
+    words = {message(data_file, name, by_client, "alice") for name in refused}
+    words |= {message(data_file, "alice.csv", by_client, who) for who in (
+        "carol", "..", ".", "Alice", "alice.", "shared", "Shared")}  # no folder of theirs, or not one to have
+    assert len(words) == 1  # missing, forbidden and of the wrong kind cannot be told apart
     assert words.pop().startswith("[file_not_allowed]")
+    assert data_file("shared.csv", by_client, "carol").is_file()
 
 
 def test_over_http_the_plans_of_other_clients_are_not_data_files(tmp_path):
-    http = Settings(transport="http", backtest_data_dir=str(tmp_path), backtest_dir=str(tmp_path / "root"))
-    plan = save(PlanStore(tmp_path / "root", "alice"), tmp_path)
-    assert message(data_file, str(plan.sheet), http).startswith("[file_not_allowed]")
-    assert data_file("frozen/prices.parquet", http).is_file()
+    data = tmp_path / "data"
+    (data / "bob").mkdir(parents=True)
+    http = Settings(transport="http", backtest_data_dir=str(data), backtest_dir=str(data / "bob" / "root"))
+    plan = save(PlanStore(data / "bob" / "root", "alice"), tmp_path)
+    assert message(data_file, str(plan.data / "prices.parquet"), http, "bob").startswith("[file_not_allowed]")
 
 
 def test_over_stdio_the_local_user_names_any_file(shared, tmp_path):
@@ -236,3 +257,38 @@ def test_over_stdio_the_local_user_names_any_file(shared, tmp_path):
     assert data_file("spy.csv", Settings(backtest_data_dir=str(shared))).name == "spy.csv"
     assert message(data_file, str(shared / "missing.csv"), Settings()).startswith("[not_found]")
     assert message(data_file, str(shared), Settings()).startswith("[not_found]")
+
+
+# --- one copy of the same prices, and what is removed ---------------------------------------------------------
+
+
+def test_the_same_prices_are_stored_once(root, tmp_path):
+    store = PlanStore(root, "alice")
+    plans = [save(store, tmp_path, sheet_hash=c * 64) for c in "abc"]
+    other = save(store, tmp_path, frozen=frozen(tmp_path, b"other", "f2"), frozen_sha256="c" * 64)
+    inodes = {(p.data / "prices.parquet").stat().st_ino for p in plans}
+    assert len(inodes) == 1 and (other.data / "prices.parquet").stat().st_ino not in inodes
+    assert (tmp_path / "frozen" / "prices.parquet").stat().st_ino not in inodes  # never the file it came from
+    theirs = save(PlanStore(root, "bob"), tmp_path)
+    assert (theirs.data / "prices.parquet").stat().st_ino not in inodes  # one client's copy is its own
+
+
+def test_a_disk_without_links_gets_copies(root, tmp_path, monkeypatch):
+    def refused(*a, **kw):
+        raise OSError("links are not supported")
+
+    monkeypatch.setattr(os, "link", refused)
+    store = PlanStore(root, None)
+    plan = save(store, tmp_path)
+    assert store.get(plan.plan_id).files == plan.files
+    assert not [p for p in (store.base / "prices").iterdir() if p.name != ".lock"]  # no copy more than needed
+
+
+def test_damaged_prices_are_not_given_to_the_next_plan(root, tmp_path):
+    store = PlanStore(root, None)
+    first = save(store, tmp_path)
+    with (first.data / "prices.parquet").open("ab") as f:
+        f.write(b"!")
+    second = save(store, tmp_path, sheet_hash="c" * 64)
+    assert (second.data / "prices.parquet").read_bytes() == b"prices"
+    assert message(store.get, first.plan_id).startswith("[plan_changed]")

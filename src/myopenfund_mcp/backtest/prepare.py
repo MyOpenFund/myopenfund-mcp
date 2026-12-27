@@ -27,6 +27,7 @@ import shutil
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
@@ -36,13 +37,25 @@ from typing import Any
 from fastmcp.exceptions import ToolError
 
 from ..config import Settings
-from ..errors import BACKEND_UNAVAILABLE, BACKTEST_BUSY, INVALID_ARGUMENT, tool_error
-from .jobs import lock_held
+from ..errors import (
+    BACKEND_UNAVAILABLE,
+    BACKTEST_BUSY,
+    INVALID_ARGUMENT,
+    LIMIT_EXCEEDED,
+    TOO_MANY_INSTRUMENTS,
+    tool_error,
+)
+from .jobs import lock_held, read_json
 from .plans import (
+    READ_FILE,
+    READ_ID,
+    READ_LOCK,
     Plan,
     PlanStore,
     data_file,
     file_sha256,
+    folder_lock,
+    link_or_copy,
     make_dir,
     real_dir,
     unknown_plan,
@@ -70,19 +83,25 @@ COVERAGE_ROWS = 30
 IDEAS_NAMED = 5
 #: days a store's prices may start after they are needed, or end before today, and still do without a live read
 STORE_EDGE_DAYS = 10
+#: share of missing sessions above which quant-lab looks live for what a store holds
+STORE_MISSING_SHARE = 0.02
 #: seconds a call waits for the prices before it answers with an id to follow
 PREPARE_WAIT_S = 20.0
-#: reads going on at once on this server
-READS_AT_ONCE = 4
-#: seconds between two tries when the provider's limit is reached, and the longest a read goes on
+#: reads from the provider going on at once: on this server, and for one HTTP client. A person's file and a read from
+#: the store alone ask nothing of the provider and take no place
+LIVE_READS, LIVE_READS_PER_CLIENT = 4, 1
+#: preparations of one HTTP client at once, a read that goes on after its call included
+PREPARES_PER_CLIENT = 2
+#: seconds between two tries when the provider's limit is reached
 LIMIT_RETRY_S = 600.0
-READ_MAX_S = 48 * 3600.0
 #: characters of the person's draft, as JSON
 DRAFT_MAX_CHARS = 20_000
 
 IDEA_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}")
-READ_ID = re.compile(r"prep-[0-9a-f]{16}")
-READ_FILE, READ_LOCK, DATA = "read.json", ".reading", "data"
+DATA, CHARGED = "data", "charged.json"
+#: what a store or a provider may be asked for: a ticker, plain (BRK-B) or with its exchange (SAP GY), an ISIN, a
+#: FIGI, an id such as mof:... Checked before anything is sent
+TICKER = re.compile(r"[A-Za-z0-9^][A-Za-z0-9 .:^=_-]{0,63}")
 #: the blocks of a sheet that ``other_settings`` may hold (the others have an argument of their own)
 OTHER_BLOCKS = ("evaluation", "hypothesis", "cash", "execution", "universe")
 #: fields of a sheet that say where data are read
@@ -254,6 +273,9 @@ class _Read:
         self.left: Request | None = None  # the request whose caller stopped waiting: the thread answers it
         self.done, self.total, self.note = 0, 0, None
         self.error: Exception | None = None
+        self.live = self.holds_a_call = self.planned = False
+        self.users = 1
+        self.ended = threading.Event()
 
     def write(self, state: str, **more: Any) -> None:
         write_json(self.folder / READ_FILE, {
@@ -268,7 +290,9 @@ class Preparer:
         self.settings = settings
         self._prices = companies_store if hasattr(companies_store, "open") else None
         self._adapter = adapter
+        self._shared = settings.transport == "http"
         self._reads: dict[tuple[str, str], _Read] = {}
+        self._calls: Counter[str] = Counter()  # by client: preparations, and reads whose call is over
         self._lock = threading.Lock()
         self._closing = threading.Event()
 
@@ -279,22 +303,57 @@ class Preparer:
 
     def prepare(self, store: PlanStore, request: Request, *, refresh: bool = False) -> dict[str, Any]:
         """The plan, or the questions left, or the id of a read that goes on."""
-        with coded(store.root):
-            signal_lookback(request.signal)
-        request, folder, origin = self._settle(store, request, refresh)
-        if folder is not None:
-            return self._finish(store, request, folder, origin)
-        read = self._start(store, request, origin, refresh)
-        read.finished.wait(PREPARE_WAIT_S)
         with self._lock:
-            if not read.finished.is_set():
-                read.left = request
-                return self._reading(read)
-        if isinstance(read.error, _Ask):
-            return self._questions(request, [read.error.question])
-        if read.error is not None:
-            raise read.error
-        return self._finish(store, request, read.folder / DATA, read.origin, fresh=refresh)
+            if self._shared and self._calls[store.key] >= PREPARES_PER_CLIENT:
+                raise tool_error(BACKTEST_BUSY, f"{PREPARES_PER_CLIENT} preparations of yours are going on: wait for one to "
+                                                "end (backtest_status), then call again")
+            self._calls[store.key] += 1
+        handed_over = False
+        try:
+            with coded(store.root):
+                signal_lookback(request.signal)
+            request, folder, origin = self._settle(store, request, refresh)
+            if folder is not None:
+                result = self._finish(store, request, folder, origin)
+                if result["plan_id"] and folder.parent.parent == store.reads:
+                    shutil.rmtree(folder.parent, ignore_errors=True)  # the plan holds the prices now
+                return result
+            read = self._start(store, request, origin, refresh)
+            read.finished.wait(PREPARE_WAIT_S)
+            with self._lock:
+                if not read.finished.is_set():
+                    read.left = request
+                    read.users -= 1
+                    if not read.holds_a_call:
+                        read.holds_a_call = handed_over = True
+                    return self._reading(read)
+            result = None
+            try:
+                if isinstance(read.error, _Ask):
+                    return self._questions(request, [read.error.question])
+                if read.error is not None:
+                    raise read.error
+                result = self._finish(store, request, read.folder / DATA, read.origin, fresh=refresh)
+                return result
+            finally:
+                self._leave(read, planned=bool(result and result["plan_id"]))
+        finally:
+            if not handed_over:
+                with self._lock:
+                    self._calls[store.key] -= 1
+
+    def _leave(self, read: _Read, *, planned: bool) -> None:
+        """A call is done with a read. Its folder goes once a plan holds the prices and nobody else reads it."""
+        with self._lock:
+            read.planned = read.planned or planned
+            read.users -= 1
+            last = read.users == 0
+        if last and read.planned:
+            read.ended.wait(PREPARE_WAIT_S)
+            if read.left is None:
+                shutil.rmtree(read.folder, ignore_errors=True)
+            else:  # its answer is still to be read by backtest_status
+                shutil.rmtree(read.folder / DATA, ignore_errors=True)
 
     def _settle(self, store: PlanStore, request: Request, refresh: bool) -> tuple[Request, Path | None, Origin]:
         """The request with what an earlier version of the idea gives, and the frozen prices to use again."""
@@ -306,7 +365,7 @@ class Preparer:
         if earlier is not None and earlier.plan_id != newest.plan_id:
             earlier = None
         if request.file is not None:
-            path = data_file(request.file, self.settings)
+            path = data_file(request.file, self.settings, store.client)
             origin = Origin(request.instruments, file_sha256(path), self._options(request), EARLIEST.isoformat(),
                             _today().isoformat())
             request = replace(request, file=str(path))
@@ -331,9 +390,14 @@ class Preparer:
             elif refresh:
                 origin = replace(origin, until=_today().isoformat())
         elif request.instruments:
+            unlike = [n for n in request.instruments if TICKER.fullmatch(n) is None]
+            if unlike:
+                raise tool_error(INVALID_ARGUMENT, f"{unlike[0][:40]!r} is not a ticker: give one such as SPY or BRK-B, "
+                                                   "or the person's own prices in file")
             origin = Origin(request.instruments, None, "", "", _today().isoformat())
         else:
             raise tool_error(INVALID_ARGUMENT, "say on what: instruments (tickers) or file (the person's prices)")
+        self._check_count(len(request.instruments or ()))
         if asked:
             kept = [(value, by) if value is not None else (asked.get(what), asked.get(f"{what}_by", "person"))
                     for what, value, by in zip(("start", "end"), (request.start, request.end), request.period_by,
@@ -344,11 +408,18 @@ class Preparer:
         if refresh:
             return request, None, origin
         if earlier is not None and self._holds(Origin.of(asked["origin"]), earlier.data, request, origin):
+            store.touch(earlier)  # in use: not to be removed for its age
             return request, earlier.data, Origin.of(asked["origin"])
         for body, folder in self._saved(store, request.idea_id):
             if body["state"] == "done" and self._holds(Origin.of(body["origin"]), folder / DATA, request, origin):
                 return request, folder / DATA, Origin.of(body["origin"])
         return request, None, origin
+
+    def _check_count(self, n: int) -> None:
+        most = self.settings.backtest_instruments_limit()
+        if n > most:
+            raise tool_error(TOO_MANY_INSTRUMENTS, f"{n} instruments: this server tests {most} at most in one backtest "
+                                                   "(MOF_BACKTEST_MAX_INSTRUMENTS). Shorten the list")
 
     @staticmethod
     def _options(request: Request) -> str:
@@ -376,7 +447,7 @@ class Preparer:
     @staticmethod
     def _saved(store: PlanStore, idea_id: str) -> list[tuple[dict[str, Any], Path]]:
         """The reads kept for an idea, newest first."""
-        reads = store.base / "reads"
+        reads = store.reads
         found = []
         for folder in reads.iterdir() if real_dir(store.root, reads) else ():
             if READ_ID.fullmatch(folder.name) and real_dir(store.root, folder):
@@ -401,11 +472,9 @@ class Preparer:
         with self._lock:
             going = self._reads.get((store.key, name))
             if going is not None:
+                going.users += 1
                 return going
-            if len(self._reads) >= READS_AT_ONCE:
-                raise tool_error(BACKTEST_BUSY, "this server is already reading the prices of other backtests: call "
-                                                "again in a few minutes")
-            folder = make_dir(store.root, store.base / "reads" / name)
+            folder = make_dir(store.root, store.reads / name)
             lock = _take_lock(folder / READ_LOCK)
             if lock is False:
                 raise tool_error(BACKTEST_BUSY, "these prices are being read by another server on the same folder: "
@@ -449,11 +518,18 @@ class Preparer:
                     more["error"] = f"[{BACKEND_UNAVAILABLE}] the plan could not be prepared on this server"
             with contextlib.suppress(OSError):
                 read.write(state, **more)
+            with self._lock:
+                unused = read.users == 0
+            if unused and (more.get("result") or {}).get("plan_id"):
+                shutil.rmtree(read.folder / DATA, ignore_errors=True)  # the plan holds the prices now
         finally:
             with self._lock:
                 self._reads.pop((read.store.key, read.folder.name), None)
+                if read.holds_a_call:
+                    self._calls[read.store.key] -= 1
             if lock is not None:
                 os.close(lock)
+            read.ended.set()
 
     def _freeze(self, read: _Read) -> None:
         from quant_lab import connect
@@ -467,7 +543,7 @@ class Preparer:
                                     instruments=None if names is None else list(names),
                                     **({"currency": request.currency} if request.currency else {}))
             return
-        until = time.monotonic() + READ_MAX_S
+        until = time.monotonic() + self.settings.backtest_read_max_h * 3600
         while True:
             with self._own_store() as prices, coded(read.store.root):
                 try:
@@ -512,17 +588,57 @@ class Preparer:
         if self.settings.market_source == "store":
             freeze("store")
             return
-        live = len(names)
+        live = names
         if prices is not None:
             found = {c.asked: c for c in freeze("store").coverage}
             lacking = [n for n in names if not found[n].found]
             short = [n for n in names if n not in lacking and not self._enough(found[n], request, today)]
             if not lacking and (not short or len(names) > warn):
                 return
-            live = len(lacking) + len(short)
-        if live > warn and not request.accept_slow:
-            raise _Ask(_slow_question(connect.live_estimate(live), live))
+            # quant-lab goes live for what the store does not hold over all the years asked
+            live = [n for n in names if n in lacking or n in short or not self._whole(found[n], since)]
+        if len(live) > warn and not request.accept_slow:
+            raise _Ask(_slow_question(connect.live_estimate(len(live)), len(live)))
+        self._take_live_place(read)
+        self._charge(read, live)
         freeze("live" if prices is None else "auto")
+
+    def _take_live_place(self, read: _Read) -> None:
+        with self._lock:
+            if read.live:  # after a pause at the provider's limit
+                return
+            live = [r.store.key for r in self._reads.values() if r.live]
+            if self._shared and live.count(read.store.key) >= LIVE_READS_PER_CLIENT:
+                raise tool_error(BACKTEST_BUSY, "prices are already being read live for you: wait for them "
+                                                "(backtest_status), then call again")
+            if len(live) >= LIVE_READS:
+                raise tool_error(BACKTEST_BUSY, "this server is already reading live prices for other backtests: call "
+                                                "again in a few minutes")
+            read.live = True
+
+    def _charge(self, read: _Read, names: list[str]) -> None:
+        """Count the instruments an HTTP client has read live today, before asking for them. A read that goes on
+        where it stopped does not count them again."""
+        if not self._shared:
+            return
+        most, base = self.settings.backtest_live_per_day, read.store.base
+        with folder_lock(base):
+            before = read_json(read.folder / CHARGED).get("names", [])
+            new = [n for n in names if n not in before]
+            today = _today().isoformat()
+            day = read_json(base / "live.json")
+            used = day.get("count", 0) if day.get("day") == today else 0
+            if used + len(new) > most:
+                raise tool_error(LIMIT_EXCEEDED, f"{len(new)} instruments to read live and {max(most - used, 0)} left for you "
+                                                 f"today, of {most} a day on this server (MOF_BACKTEST_LIVE_PER_DAY): shorten the "
+                                                 "list, go on tomorrow, or use the person's own prices in file")
+            write_json(base / "live.json", {"day": today, "count": used + len(new)})
+            write_json(read.folder / CHARGED, {"names": [*before, *new]})
+
+    @staticmethod
+    def _whole(row, since: date) -> bool:
+        return (row.found and row.first <= since + timedelta(days=STORE_EDGE_DAYS)
+                and row.missing_sessions <= STORE_MISSING_SHARE * row.sessions)
 
     @staticmethod
     def _enough(row, request: Request, today: date) -> bool:
@@ -553,7 +669,7 @@ class Preparer:
 
     def status(self, store: PlanStore, read_id: str) -> dict[str, Any]:
         """How a read of this client is going, then what backtest_prepare would have answered."""
-        folder = store.base / "reads" / read_id
+        folder = store.reads / read_id
         if READ_ID.fullmatch(read_id) is None or not real_dir(store.root, folder):
             raise unknown_plan()
         with self._lock:
@@ -587,6 +703,7 @@ class Preparer:
             frozen = load_frozen(data)
             rows = {c.asked: c for c in frozen.coverage}
             names = list(request.instruments) if request.instruments is not None else list(rows)
+            self._check_count(len(names))
             missing = [n for n in names if n not in rows or not rows[n].found]
             if missing or not names:
                 return self._questions(request, _missing_questions(missing, len(names), rows, origin), _coverage([
@@ -597,7 +714,7 @@ class Preparer:
             history = store.history()
             with tempfile.TemporaryDirectory(dir=store.base, prefix=".draft-") as tmp:
                 for name in ("prices.parquet", "freeze.json"):
-                    shutil.copyfile(data / name, Path(tmp) / name)
+                    link_or_copy(data / name, Path(tmp) / name)
                 own = load_frozen(tmp)
                 sheet = brief.complete(draft, own, idea_id=request.idea_id)
                 said = brief.recap(sheet, own, ledger=store.ledger)

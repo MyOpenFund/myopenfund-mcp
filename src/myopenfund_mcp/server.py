@@ -226,7 +226,7 @@ def _backtest(root: FastMCP, settings: Settings, companies_store, owned: list, *
 
     try:
         pool = JobPool(settings.backtest_path(), concurrency=settings.backtest_concurrency,
-                       timeout_s=settings.backtest_timeout_s)
+                       timeout_s=settings.backtest_timeout_s, keep_days=settings.backtest_keep_days)
     except (ConfigError, OSError) as exc:  # no home folder, or one that cannot be read: the other tools still serve
         log.warning("backtest: the folder of the backtests cannot be used (%s)", type(exc).__name__)
         return "not available: set MOF_BACKTEST_DIR to a folder this server can write"

@@ -32,8 +32,8 @@ from ..errors import INVALID_ARGUMENT, NOT_CONFIRMED, RUN_NOT_COMPLETED, tool_er
 from ..inputs import MAX_INSTRUMENTS, Name
 from ..paging import cap_result, jsonable
 from .jobs import JobPool, JobRunner, child_env
-from .plans import Plan, PlanStore, plan_changed, store_for
-from .prepare import IDEA_ID, READ_ID, Preparer, Request, check_draft, coded, new_idea_id
+from .plans import READ_ID, Plan, PlanStore, plan_changed, store_for
+from .prepare import IDEA_ID, Preparer, Request, check_draft, coded, new_idea_id
 
 log = logging.getLogger("myopenfund_mcp.backtest")
 
@@ -41,6 +41,8 @@ log = logging.getLogger("myopenfund_mcp.backtest")
 BROWSER_ENV = frozenset({"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
                          "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS", "BROWSER",
                          "DESKTOP_SESSION", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA"})
+#: preparations at once on this server, and as many of its other backtest calls
+THREADS = 8
 YES, NO = "yes", "no"
 QUITTING = "If they quit the application, the server stops and so does the test."
 _ANSWER = {"type": "object", "required": ["answer"], "properties": {"answer": {
@@ -119,8 +121,12 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
     def mine() -> PlanStore:
         return store_for(settings, get_access_token())
 
-    async def off_loop(fn, *args, **kw):
-        return await anyio.to_thread.run_sync(partial(fn, *args, **kw))
+    # threads of their own: a preparation waits for prices, and must not take the places of the other tools, nor of
+    # the short calls that follow a test
+    slow, short = (anyio.CapacityLimiter(THREADS) for _ in range(2))
+
+    async def off_loop(fn, *args, limiter=short, **kw):
+        return await anyio.to_thread.run_sync(partial(fn, *args, **kw), limiter=limiter)
 
     @tools.tool(auth=act, description=PREPARE, annotations={
         "readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
@@ -131,7 +137,7 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
             "of one instrument only if the file has an instrument column"))] = None,
         file: Annotated[str | None, Field(max_length=4096, description=(
             "The person's own prices instead of tickers: the path of a CSV or Parquet file with columns date "
-            "(2024-03-31) and close"))] = None,
+            "(2024-03-31) and close. On a remote server, its name in the person's folder, or shared/ and its name"))] = None,
         start: Annotated[dt.date | None, Field(description=(
             "First day, only if the person gave one. Omitted: the longest history there is"))] = None,
         end: Annotated[dt.date | None, Field(description="Last day, only if the person gave one")] = None,
@@ -164,8 +170,9 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
             "true only after the person accepted the waiting time given in questions"))] = False,
     ) -> dict:
         check_draft(signal, portfolio, schedule, other_settings, brief)
-        if instruments == [] or any(not name.strip() for name in instruments or ()):
-            raise tool_error(INVALID_ARGUMENT, "an instrument is empty: give tickers, or omit instruments")
+        if instruments == [] or any(not name.strip() or not name.isprintable() for name in instruments or ()):
+            raise tool_error(INVALID_ARGUMENT, "an instrument is empty or holds a character that does not print: give "
+                                               "tickers, or omit instruments")
         if file is None and (columns or currency or trust_splits):
             raise tool_error(INVALID_ARGUMENT, "columns, currency and trust_splits go with file")
         names = None if instruments is None else tuple(dict.fromkeys(name.strip() for name in instruments))
@@ -177,7 +184,9 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
             schedule=schedule, other=other_settings, brief=brief, instruments=names, file=file, columns=columns,
             named=idea_id is not None, currency=currency, trust_splits=trust_splits, start=start and start.isoformat(),
             end=end and end.isoformat(), costs_bp=costs_bp, accept_slow=accept_slow)
-        result = await off_loop(preparer.prepare, mine(), request, refresh=refresh_data)
+        store = mine()
+        await off_loop(pool.prune_if_due)
+        result = await off_loop(preparer.prepare, store, request, refresh=refresh_data, limiter=slow)
         return cap_result(jsonable(result), settings, hint="test fewer instruments")
 
     @tools.tool(auth=act, description=RUN, annotations={
@@ -242,6 +251,7 @@ def report_uri(run_id: str) -> str:
 
 def register_backtest_resources(root: FastMCP, settings: Settings, pool: JobPool, *, auth_enabled: bool) -> None:
     """On the root server: a mounted namespace would rewrite the URI."""
+    limiter = anyio.CapacityLimiter(THREADS)
 
     @root.resource("backtest://{run_id}/report.html", mime_type="text/html",
                    auth=tier_check("read", auth_enabled=auth_enabled))
@@ -249,8 +259,8 @@ def register_backtest_resources(root: FastMCP, settings: Settings, pool: JobPool
         """The report of a completed backtest of the caller (see backtest_report)."""
         try:
             store = store_for(settings, get_access_token())
-            page = await anyio.to_thread.run_sync(partial(_write_report, store, run_id, pool))
-            return await anyio.to_thread.run_sync(partial(page.read_text, encoding="utf-8"))
+            page = await anyio.to_thread.run_sync(partial(_write_report, store, run_id, pool), limiter=limiter)
+            return await anyio.to_thread.run_sync(partial(page.read_text, encoding="utf-8"), limiter=limiter)
         except ToolError as exc:
             raise ResourceError(str(exc)) from None
 
