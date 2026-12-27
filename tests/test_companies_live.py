@@ -1073,6 +1073,17 @@ def test_a_200_answer_that_is_not_the_file_fails_the_build_and_leaves_the_disk_c
     assert _canon(src.concept_rows(MSFT, LATER, **_MSFT_PERIOD)) == _canon(healthy)
 
 
+def test_a_cache_that_cannot_forget_the_page_does_not_hide_secs_error(make, tmp_path, caplog, monkeypatch):
+    def broken(key):
+        raise RuntimeError("disk")
+
+    sec = _client_sec(_BadBodySession(_folder(MSFT, MSFT_K24), "index.json", SEC_RATE_PAGE), tmp_path / "cache")
+    monkeypatch.setattr(sec.cache, "drop", broken)
+    with pytest.raises(SecUnavailable):
+        make(sec, sec_ttm_lookback_m=0).concept_rows(MSFT, LATER, **_MSFT_PERIOD)
+    assert "could not be dropped from the cache (RuntimeError)" in caplog.text
+
+
 def test_a_page_cached_by_an_earlier_version_is_dropped(make, clock, tmp_path):
     """0.5.0 kept such a page on disk and read the filing as one without positions."""
     sec = _client_sec(_BadBodySession(_folder(MSFT, MSFT_K24), "FilingSummary.xml", None), tmp_path / "cache")

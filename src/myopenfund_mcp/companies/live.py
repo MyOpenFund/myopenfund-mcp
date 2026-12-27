@@ -591,13 +591,12 @@ class LiveSource:
                 )
         except SecError as exc:
             # the accession and the status, never the exception's text (it holds the URL)
-            log.warning("companies: positions of filing %s could not be read (%s, HTTP %s)",
-                        getattr(exc, "accession", "unknown"), type(exc).__name__, getattr(exc, "status", None))
+            accession, status = getattr(exc, "accession", None), getattr(exc, "status", None)
+            log.warning("companies: positions of %s could not be read (%s%s)",
+                        f"filing {accession}" if accession else "a filing", type(exc).__name__,
+                        f", HTTP {status}" if status else "")
             if isinstance(exc, SecNotAFile):
-                # filing files are cached for ever: kept, this page would fail every later build
-                evict = getattr(self._sec, "evict", None)
-                if evict is not None:
-                    evict(exc.url)
+                self._forget(exc.url)
             raise
         for accession, why in found.blind.items():
             # a fetch SEC answered with an error (410) is worth a warning; an old filing simply without
@@ -610,6 +609,17 @@ class LiveSource:
         entry = replace(entry, statements=statements, fetched=entry.fetched | frozenset(accessions))
         self._store(cik, entry)
         return entry
+
+    def _forget(self, url: str) -> None:
+        """Drop ``url`` from the disk cache, when there is one: filing files are kept for ever, so a page
+        that is not the file would fail every later build. Never raises: SEC's error is the one to report."""
+        evict = getattr(self._sec, "evict", None)
+        if evict is None:
+            return
+        try:
+            evict(url)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("companies: a bad SEC answer could not be dropped from the cache (%s)", type(exc).__name__)
 
     def _build(self, cik: str, job: _Job):
         """Worker thread: the issuer's tables, then the positions ``job.need`` reads (one round

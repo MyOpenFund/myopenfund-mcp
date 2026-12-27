@@ -27,9 +27,10 @@ to its version and date. The upgrade notes of each release, with the commands to
 ### Changed
 
 - Needs `myopenfund-company-corpus` 0.7, `myopenfund-open-data-store` 0.6 and `myopenfund-market-data` 0.3
-  (one set: each accepts the others only at these versions). Figures can move with company-corpus 0.7.0
+  (one set: market-data 0.3 needs open-data-store 0.6). Figures can move with company-corpus 0.7.0
   (concept dictionary 3.0.0): each period is in the currency of its first publication, `sga_expense` prefers the
-  SG&A total, and `total_debt` counts more debt lines and finance leases once; its CHANGELOG lists them.
+  SG&A total, `total_debt` counts drawn credit lines and other borrowings, and `total_debt_incl_leases` counts
+  finance leases once; its CHANGELOG lists them.
 - `datasets_*`: `entity_observations` gains `sic` and `prices` gains `volume_basis` and `volume_exact`, the
   store contracts' new columns (null in rows published before them).
 - `rag_search` says what it is not for (listing or counting documents, data series); the `include_undated` rule
