@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, on_sigterm)
     try:
-        with tempfile.TemporaryDirectory(prefix="mof-fake-server-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="myopenfund-") as tmp:
             server = make_server(known[args.scenario], skills=args.skills == "on", tmp_path=Path(tmp))
             try:
                 server.run(transport="stdio", show_banner=False)

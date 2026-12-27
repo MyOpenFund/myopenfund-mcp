@@ -354,15 +354,15 @@ def test_fake_server_cleans_up_its_temp_dir_on_sigterm(tmp_path):
                             env={**os.environ, "TMPDIR": str(tmp_path)})
     try:
         deadline = time.monotonic() + 60
-        while not list(tmp_path.glob("mof-fake-server-*/cache")) and time.monotonic() < deadline:
+        while not list(tmp_path.glob("myopenfund-*/cache")) and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert list(tmp_path.glob("mof-fake-server-*")), "the fake server made no temp dir"
+        assert list(tmp_path.glob("myopenfund-*")), "the fake server made no temp dir"
         time.sleep(3)  # let it reach server.run (its stdin reader thread must not hold the exit)
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=30) == 0
     finally:
         proc.kill()
-    assert not list(tmp_path.glob("mof-fake-server-*"))
+    assert not list(tmp_path.glob("myopenfund-*"))
 
 
 USAGE = {"input_tokens": 120, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 9000,

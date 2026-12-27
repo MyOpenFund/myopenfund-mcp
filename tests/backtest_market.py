@@ -12,12 +12,14 @@ CAL = TradingCalendar("XNYS")
 TODAY = datetime.now(UTC).date()
 
 
-def lively(n, seed=7):
-    """A price a real rule trades on: it wanders, with a calm trend and a sharp move now and then. Always the same."""
-    draw, out = random.Random(seed), [100.0]
+def lively(n, seed=7, swing=0.010, drift=0.0004):
+    """A price that looks like a fund's: about 16 % of volatility, calm and nervous months, a small drift, and days that
+    partly undo the one before. Always the same for a seed."""
+    draw, out, before = random.Random(seed), [100.0], 0.0
     for i in range(1, n):
-        jump = draw.choice((-0.05, 0.05)) if draw.random() < 0.03 else 0.0
-        out.append(out[-1] * (1 + 0.0004 + 0.004 * math.sin(i / 25) + draw.gauss(0, 0.009) + jump))
+        nervous = 1.6 if (i // 45 + seed) % 5 == 0 else 0.85
+        before = drift - 0.08 * before + draw.gauss(0, swing * nervous)
+        out.append(out[-1] * (1 + before))
     return out
 
 
@@ -73,9 +75,9 @@ class Market:
             raise Absent(f"1 unknown instrument(s): ['{name}']")
         days = CAL.sessions_in_range(max(start, TODAY - timedelta(days=self.days)), end - timedelta(days=1))
         path = (closes(len(days), self.step + len(name) / 1000) if self.shape is None
-                else self.shape(len(days), sum(map(ord, name))))
+                else self.shape(len(days), sum(map(ord, name)), *((0.024, 0.003) if name == "NVDA" else ())))
         rows = [{"instrument_id": f"id:{name}", "input": name, "session_date": d, "close": c, "currency": "USD",
-                 "source_code": "feed", "known_at": CAL.close_utc(d)}
+                 "source_code": "tiingo", "known_at": CAL.close_utc(d)}
                 for d, c in zip(days, path, strict=True)]
         return SimpleNamespace(
             prices=pa.Table.from_pylist(rows, schema=pa.schema([*_ID, ("session_date", pa.date32()),
