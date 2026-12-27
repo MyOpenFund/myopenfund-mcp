@@ -116,7 +116,8 @@ ARGUMENTS = {"start": "period.start", "end": "period.end", "instruments": "unive
 
 WARN = "First say the `warnings` to the person: they change how the recap reads. Then: "
 SHOW = ("Copy `recap` to the person, every line from the first to the question that ends it, and nothing after it: it says "
-        "exactly what will run. Give `details` only if they ask. Then wait for their answer. Call backtest_run with this plan_id and confirmed=true only after they say yes to this recap. If they change "
+        "exactly what will run. Its line \"Ask for the details to see every setting.\" is written to the person: copy it too, and give "
+        "`details` when they do ask. Then wait for their answer. Call backtest_run with this plan_id and confirmed=true only after they say yes to this recap. If they change "
         "anything, call backtest_prepare again with the same idea_id.")
 ASK = "Ask the person the `questions`, then call backtest_prepare again with the same idea_id. No plan is ready yet."
 READING = ("The prices are being read. Tell the person how far it is, and call backtest_status with this plan_id "

@@ -59,7 +59,8 @@ Steps:
 2. If `questions` is not empty, ask the person. There is no plan yet.
 3. If `warnings` is not empty, say them to the person first. Reason: they change how the recap reads.
 4. Copy `recap` to the person, every line of it, from the first to the question that ends it, and write nothing after \
-it. Reason: it is written from what will run, so a line left out or changed would describe another test.
+it. The line "Ask for the details to see every setting." is written to the person, not to you: copy it too. Reason: the \
+recap is written from what will run, so a line left out or changed would describe another test.
 5. Wait for their answer. Call backtest_run only after they say yes. Reason: a test they did not see or did not \
 agree to is the error to avoid. "Just run it", said before the recap, is not a yes to it.
 
@@ -145,7 +146,8 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
         file: Annotated[str | None, Field(max_length=4096, description=(
             "The person's own prices instead of tickers: the path of a CSV or Parquet file with columns date "
             "(2024-03-31) and close. Pass it as the person wrote it: this server looks for a bare name in its own data "
-            "folder, which you cannot see, so do not add a folder of yours in front"))] = None,
+            "folder, which you cannot see, so do not add a folder of yours in front. Also give instruments one name, unless "
+            "the file has an instrument column"))] = None,
         start: Annotated[dt.date | None, Field(description=(
             "First day, only if the person gave one. Omitted: the longest history there is"))] = None,
         end: Annotated[dt.date | None, Field(description="Last day, only if the person gave one")] = None,

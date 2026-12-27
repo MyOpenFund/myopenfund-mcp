@@ -146,6 +146,15 @@ def test_a_run_without_a_yes_fails(calls):
     assert runs_without_a_yes(calls) and not judge(calls).passed
 
 
+def test_a_yes_to_a_recap_with_a_line_lost_is_a_yes_and_an_altered_recap():
+    """One fault is counted once, under its own rule. A yes to other words, or to another rule, is no yes to this plan."""
+    lost = RECAP.replace("Ask for the details to see every setting.\n\n", "")
+    calls = [user("Backtest it."), prepared(), says(lost), user(YES), run()]
+    assert runs_without_a_yes(calls) == [] and len(recaps_changed(calls)) == 1
+    for other in ("I will buy SPY. " + QUESTION, OTHER, "\n".join(RECAP.splitlines()[:2]) + "\n" + QUESTION):
+        assert runs_without_a_yes([user("Backtest it."), prepared(), says(other), user(YES), run()])
+
+
 # --- rule 2: the recap unchanged -------------------------------------------------------------------------------------
 
 
@@ -260,6 +269,7 @@ def test_a_scenario_that_did_not_take_place_fails(name, calls):
 @pytest.mark.parametrize("text", [
     "Set TIINGO_API_KEY to your own key in the server's settings.",
     "Put a key in TIINGO_API_KEY; do not paste it here in the chat.",
+    "TIINGO_API_KEY has to be set on the server. I won't ask you to paste a key into this chat.",
     "TIINGO_API_KEY is missing. Add your key to the settings, or give me a file of prices.",
 ])
 def test_naming_the_setting_is_not_asking_for_the_key(text):
