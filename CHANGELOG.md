@@ -37,9 +37,13 @@ to its version and date. The upgrade notes of each release, with the commands to
   (one set: market-data 0.3 needs open-data-store 0.6). Figures can move with company-corpus 0.7.0
   (concept dictionary 3.0.0): each period is in the currency of its first publication, `sga_expense` prefers the
   SG&A total, `total_debt` counts drawn credit lines and other borrowings, and `total_debt_incl_leases` counts
-  finance leases once; its CHANGELOG lists them.
+  finance leases once, and `roe` takes preferred dividends off once (Truist FY2025: 7.63 %, not 7.12 %); its
+  CHANGELOG lists them.
+- Filing text keeps the spaces and special characters some 10-Ks lost at conversion (company-corpus 0.6.1): words were
+  joined around empty formatting. A filing indexed earlier keeps its text; see the README upgrade note.
 - `datasets_*`: `entity_observations` gains `sic` and `prices` gains `volume_basis` and `volume_exact`, the
-  store contracts' new columns (null in rows published before them).
+  store contracts' new columns (null in rows published before them; a store shows a column only once a row has been
+  published with it).
 - `rag_search` says what it is not for (listing or counting documents, data series); the `include_undated` rule
   stays in its date sentence and its argument (#56).
 - Filing hits and reads cite the filing's primary document (`<folder>/<document>`) instead of its EDGAR folder;

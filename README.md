@@ -274,13 +274,16 @@ give no quarter rather than one picked by row order (since 0.4.4 they give a gap
 the extras you use). In this order when you run a store: move the store and its producers to open-data-store
 0.6.0, let them publish a `prices` batch that writes at least one new row, then upgrade this server
 ([open-data-store's migration notes](https://github.com/MyOpenFund/open-data-store/blob/main/docs/MIGRATION.md)).
-Without a store there is nothing to wait for, nothing to re-index and no new required setting. What changes for a client:
+Without a store there is nothing to wait for. No new setting is required. What changes for a client:
 
 - **Figures can move** (company-corpus 0.7.0, `dictionary_version` 3.0.0). A company that changed its reporting
   currency shows each period in the currency it was first published in (Diageo: 2023 in GBP, 2024 in USD), so read
   `currency` on each `companies_fundamentals` row before comparing years; `include_restated=true` adds the company's
-  own restated figures. `sga_expense` prefers the SG&A total, and `total_debt` counts drawn credit lines and other
-  borrowings.
+  own restated figures. `sga_expense` prefers the SG&A total, `total_debt` counts drawn credit lines and other
+  borrowings, `total_debt_incl_leases` counts finance leases once, and `roe` takes preferred dividends off once.
+- **Filing text** is converted better (words some 10-Ks had joined are apart again). Filings already indexed keep the
+  old text and stay searchable; to index them again, stop the server, delete `<MOF_CACHE_DIR>/index/` and fetch
+  them.
 - **New keys**, for a client that compares whole results: `currency`, `restated_periods` and `currency_dropped`
   (`companies_fundamentals`); `companies_without_rows` / `companies_without_results`; `filed_to`
   (`companies_search_filings`); `instrument_id` (`market_prices` inputs); `server_info.libraries`; and the columns
@@ -291,6 +294,8 @@ Without a store there is nothing to wait for, nothing to re-index and no new req
   `companies_filings`.
 - **Live Massive prices** from the session of 2026-12-07 on are dated right; 0.5.0 dated them a session early.
   Fetch again what you kept from it.
+- **`vault_runs_status`** redacts credentials and private addresses in the pipeline texts it relays.
+- **Skills**: `fact-check`, `filing-text` and `point-in-time` changed, so a client may ask once to approve them again.
 
 The [changelog](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/CHANGELOG.md) has the full list.
 
@@ -1020,7 +1025,8 @@ them `0700` for its own uid). Configuration:
   currency, `restated_periods` lists them, and `include_restated=true` adds those figures as rows of kind
   `restated_concept` and `restated_metric`, with the filing that restated them: the company's own figures, only the
   items it restated, never an exchange-rate conversion, and unknown before that filing (`as_of`). `currency_dropped` lists, per period, the
-  concepts filed only in another currency: they have no row, which is not "not reported". Both lists follow the
+  concepts filed only in another currency: they have no row in that period's currency, which is not "not reported"
+  (another period ending on the same date may show the balance in its own currency). Both lists follow the
   period and frequency filters, `currency_dropped` the concept filter too, and are empty for a company that never changed currency.
 - **Ready-to-copy fields.** Added next to the existing ones (no field changed): every `companies_facts` and
   `companies_fundamentals` row carries `display`, the value scaled with its unit (currencies in bn or M with at least
