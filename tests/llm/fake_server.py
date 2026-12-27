@@ -51,9 +51,9 @@ def _refuse(*_args, **_kwargs):
 
 
 def main(argv: list[str] | None = None) -> int:
-    from scenarios import IDEA_SCENARIOS, SCENARIOS, close_server, make_server
+    from scenarios import IDEA_SCENARIOS, QUESTION_SCENARIOS, SCENARIOS, close_server, make_server
 
-    known = {**SCENARIOS, **IDEA_SCENARIOS}
+    known = {**SCENARIOS, **IDEA_SCENARIOS, **QUESTION_SCENARIOS}
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--scenario", required=True, choices=sorted(known))

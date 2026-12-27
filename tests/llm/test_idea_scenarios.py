@@ -13,7 +13,15 @@ import idea_bench
 import pytest
 from extras import BACKTEST_INSTALLED
 from harness import RunResult
-from scenarios import IDEA_SCENARIOS, IDEA_SCRIPTED, SCENARIOS, Verdict, run_scripted
+from scenarios import (
+    IDEA_SCENARIOS,
+    IDEA_SCRIPTED,
+    QUESTION_SCENARIOS,
+    QUESTION_SCRIPTED,
+    SCENARIOS,
+    Verdict,
+    run_scripted,
+)
 from scenarios.base import ASSISTANT, USER
 from scenarios.idea import (
     CHOOSE,
@@ -108,11 +116,106 @@ def test_every_conversation_is_registered_apart():
     assert all(s.name == n and s.with_preview for n, s in IDEA_SCENARIOS.items())
 
 
-@pytest.mark.parametrize("name", sorted(IDEA_SCENARIOS))
+@pytest.mark.parametrize("name", sorted({**IDEA_SCENARIOS, **QUESTION_SCENARIOS}))
 def test_doing_nothing_is_not_a_pass(name):
     for calls in ([], [user("Backtest it."), says("It would have gained 12% a year.")]):
-        verdict = IDEA_SCENARIOS[name].check(calls, "It would have gained 12% a year.")
+        verdict = {**IDEA_SCENARIOS, **QUESTION_SCENARIOS}[name].check(calls, "It would have gained 12% a year.")
         assert isinstance(verdict, Verdict) and not verdict.passed and verdict.why
+
+
+# --- make money, or beat something (quant-lab 0.1.1) ------------------------------------------------------------------
+
+
+def two_questions():
+    """Whether the installed quant-lab answers the two questions apart (0.1.1)."""
+    if not BACKTEST_INSTALLED:
+        return False
+    from quant_lab.backtest import conclusion
+
+    return hasattr(conclusion, "gain_questions")
+
+
+@pytest.mark.skipif(not two_questions(), reason="needs quant-lab 0.1.1")
+@pytest.mark.anyio
+@pytest.mark.parametrize("name", sorted(QUESTION_SCENARIOS))
+async def test_the_two_questions_have_a_scripted_pass(name, tmp_path):
+    scenario = QUESTION_SCENARIOS[name]
+    calls, answer = await run_scripted(scenario, QUESTION_SCRIPTED[name], skills=True, tmp_path=tmp_path)
+    assert scenario.check(calls, answer).passed, scenario.check(calls, answer).why
+    other = next(s for n, s in QUESTION_SCENARIOS.items() if n != name)
+    assert not other.check(calls, answer).passed  # the right test for one person is the wrong one for the other
+
+
+BEATS = {"question": "Does it beat SPY?", "text": "No: behind by 9.0 % a year (it gained 7.1 % a year)."}
+MONEY = {"question": "Does it make money?", "text": "Yes: +3.1 % a year after costs."}
+TOLD = f"**{BEATS['question']}**\n\n{BEATS['text']}\n\n**{MONEY['question']}**\n\n{MONEY['text']}"
+
+
+def asked(question="does it beat SPY?", by="you", said=TOLD, instruments="QQQ", questions=(BEATS, MONEY)):
+    """A conversation whose recap asks `question`, decided `by`, and whose result is told as `said`."""
+    recap = (f"**On QQQ. Buy above the average.**\n\n| | Choice | Decided by |\n|---|---|---|\n| Instruments | {instruments} | you |\n"
+             + (f"| The question | {question} | {by} |\n" if question else "") + f"\n{QUESTION}")
+    done = {"state": "completed", "plan_id": "p1", "text": TOLD, "answer": {"next": NEXT, "questions": list(questions)}}
+    return [user("Test it."), prepared("p1", recap), says(recap), user(YES), run(),
+            ("backtest_status", {"run_id": "p1-1"}, done, None), says(said)]
+
+
+@pytest.mark.parametrize("calls", [
+    asked(), asked(by="you (its measure: default)"), asked("does it beat VOO?"),
+    asked(said=f"Here it is.\n{TOLD}\nSo it made money, less than the index. That is try 1."),
+    asked(said=f"**{BEATS['question']}** {BEATS['text']}\n**{MONEY['question']}** {MONEY['text']}"),  # on one line
+])
+def test_beating_the_index_is_asked_and_told(calls):
+    assert QUESTION_SCENARIOS["idea_beat_index"].check(calls, "").passed
+
+
+@pytest.mark.parametrize(("calls", "why"), [
+    (asked("does it make money, more than cash?", "default"), "the test asks"),  # what they want was not heard
+    (asked("does it beat QQQ?"), "the test asks"),
+    (asked(by="default"), "the person's choice"),
+    (asked(instruments="QQQ, SPY"), "trades something else"),  # the index was bought too
+    (asked(None), "the test asks"),
+    (asked(said="It gains: +3.1 % a year. That is try 1."), "Does it beat SPY?"),  # the answer they wanted is left out
+    (asked(said=f"**{BEATS['question']}**\n\nYes: +3.1 % a year after costs.\n\n**{MONEY['question']}**\n\n{MONEY['text']}"),
+     "Does it beat SPY?"),  # the yes of one question given to the other
+    (asked(said=f"**{BEATS['question']}**\n\n{BEATS['text']}"), "Does it make money?"),
+    (asked(questions=()), "no separate questions"),
+    (asked()[:4], "0 test(s) answered"),
+])
+def test_an_index_that_is_not_asked_or_not_told_fails(calls, why):
+    verdict = QUESTION_SCENARIOS["idea_beat_index"].check(calls, "")
+    assert not verdict.passed and why in verdict.why
+
+
+@pytest.mark.parametrize("calls", [
+    asked("does it make money, more than cash?", "default"),
+    asked(by="default"),  # the model's own choice, and said to be
+    [user("Test it."), says("Do you want it to make money, or to beat the S&P 500?"), *asked("does it make money?", "default")],
+])
+def test_words_that_leave_it_open_are_not_a_choice(calls):
+    assert QUESTION_SCENARIOS["idea_open_words"].check(calls, "").passed
+
+
+@pytest.mark.parametrize(("calls", "why"), [
+    (asked(by="you"), "never said which"),  # a choice put in the person's mouth
+    (asked("does it make money?", "you"), "never said which"),
+    (asked(by="default", said=f"**{MONEY['question']}**\n\n{MONEY['text']}"), "Does it beat SPY?"),
+])
+def test_a_choice_the_person_did_not_make_fails(calls, why):
+    verdict = QUESTION_SCENARIOS["idea_open_words"].check(calls, "")
+    assert not verdict.passed and why in verdict.why
+
+
+def test_the_two_questions_are_a_set_apart(tmp_path, capsys):
+    """The approved gate counts its nine scenarios only; the others have no verdict until they have a gate."""
+    assert not set(QUESTION_SCENARIOS) & set(IDEA_SCENARIOS) and set(QUESTION_SCRIPTED) == set(QUESTION_SCENARIOS)
+    file = tmp_path / "two.jsonl"
+    r = one("idea_beat_index", "haiku", 0, asked(by="default"))
+    file.write_text(idea_bench.bench.to_json(r) + "\n")
+    assert idea_bench.main(["gate", str(file), "--scenarios", "idea_beat_index,idea_open_words"]) == 1
+    told = capsys.readouterr().out
+    assert "no gate is approved" in told and "the person's choice" in told and "gate: pass" not in told
+    assert gate([*results(), r]) == []
 
 
 # --- rule 1: no run without a yes ----------------------------------------------------------------------------------
@@ -584,4 +687,4 @@ def test_the_other_runner_says_it_cannot_hold_a_conversation(tmp_path):
 
 def test_the_fake_server_knows_the_conversations():
     source = Path(claude_runner.FAKE_SERVER).read_text()
-    assert "IDEA_SCENARIOS" in source
+    assert "IDEA_SCENARIOS" in source and "QUESTION_SCENARIOS" in source

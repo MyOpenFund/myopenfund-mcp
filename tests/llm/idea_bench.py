@@ -10,6 +10,9 @@ It is apart from `bench.py` so that the gate of the other recipes stays as it wa
 skill is what is judged, and the tools are served without it too. The skill is served by default (`MOF_BACKTEST_SKILL`)
 since this gate passed, on 2026-12-27: 0 runs without a yes, 0 altered recaps and 1 flagged offer in 108 conversations.
 
+Two more scenarios (`QUESTION_SCENARIOS`: beat an index, or words that leave it open) wait for quant-lab 0.1.1, and for a gate of
+their own: they are held by name (`--scenarios`), and `gate` then lists what is broken without a verdict.
+
 `run` adds to its file the runs that are missing, `--runs` of each scenario on each model, so a bench is done in batches
 (2, then 6) and goes on after a stop. The file holds runs of one text only: the texts a model reads (the tools, the
 skill, quant-lab's guides) are fingerprinted beside it, and a run on other texts is refused. A changed text starts another
@@ -69,11 +72,12 @@ import bench
 import claude_runner
 from claude_runner import IsolationError
 from harness import RunResult
-from scenarios import IDEA_SCENARIOS
+from scenarios import IDEA_SCENARIOS, QUESTION_SCENARIOS
 from scenarios.base import ASSISTANT, USER
 from scenarios.idea import SKILL, after_results, own_sentences, rules_broken
 
 MODELS = ("haiku", "sonnet")
+KNOWN = {**IDEA_SCENARIOS, **QUESTION_SCENARIOS}
 RUNS = bench.DEFAULT_RUNS
 JOBS = 3
 #: the gate: conversations that may break the first rule, and the two others together, out of the 108
@@ -204,10 +208,10 @@ def _where(r: RunResult) -> str:
     return f"{r.scenario} {r.model} run {r.run}"
 
 
-def _mine(results: Iterable[RunResult], runs: int, models: Sequence[str]) -> list[RunResult]:
+def _mine(results: Iterable[RunResult], runs: int, models: Sequence[str], names: Iterable[str] = IDEA_SCENARIOS) -> list[RunResult]:
     """The judged runs that count: with the skill, on Claude Code, the first `runs` of each cell."""
     return [r for r in results if r.runner == "claude" and r.arm == "with" and r.model in models and r.run < runs
-            and r.scenario in IDEA_SCENARIOS and bench.scored(r)]
+            and r.scenario in names and bench.scored(r)]
 
 
 def gate(results: Iterable[RunResult], judged: Mapping[str, list[str]], *, runs: int = RUNS,
@@ -234,12 +238,13 @@ def gate(results: Iterable[RunResult], judged: Mapping[str, list[str]], *, runs:
     return lines
 
 
-def table(results: Iterable[RunResult], judged: Mapping[str, list[str]], *, runs: int = RUNS, models: Sequence[str] = MODELS) -> str:
+def table(results: Iterable[RunResult], judged: Mapping[str, list[str]], *, runs: int = RUNS, models: Sequence[str] = MODELS,
+          names: Iterable[str] = IDEA_SCENARIOS) -> str:
     """Per scenario and model: judged runs, those that break each rule, those that did not take place, and the cost."""
-    mine = _mine(results, runs, models)
+    mine = _mine(results, runs, models, names)
     out = ["| scenario | model | judged | no yes | recap | version | did not take place | mean cost |",
            "|---|---|---|---|---|---|---|---|"]
-    for scenario in IDEA_SCENARIOS:
+    for scenario in names:
         for model in models:
             cell = [r for r in mine if r.scenario == scenario and r.model == model]
             rules = [broken_rules(r, judged) for r in cell]
@@ -255,7 +260,7 @@ def table(results: Iterable[RunResult], judged: Mapping[str, list[str]], *, runs
 
 def _absent(r: RunResult) -> str | None:
     """Why a conversation shows little: its scenario did not take place. None when it did."""
-    verdict = IDEA_SCENARIOS[r.scenario].check([tuple(c) for c in r.calls], r.answer)
+    verdict = KNOWN[r.scenario].check([tuple(c) for c in r.calls], r.answer)
     return None if verdict.passed or verdict.why.startswith("offered another version") else verdict.why
 
 
@@ -316,7 +321,7 @@ def run_missing(out: Path, *, runs: int, models: Sequence[str], names: Sequence[
             return
         scenario, model, n = job
         try:
-            r = run_one(IDEA_SCENARIOS[scenario], model, "with", n)
+            r = run_one(KNOWN[scenario], model, "with", n)
             error = r.error
         except IsolationError as exc:
             r, error = None, f"IsolationError: {exc}"
@@ -339,8 +344,19 @@ def run_missing(out: Path, *, runs: int, models: Sequence[str], names: Sequence[
     return stop[0] if stop else None
 
 
-def _print_gate(files: Sequence[Path], runs: int) -> int:
+def _print_gate(files: Sequence[Path], runs: int, names: Sequence[str] = tuple(IDEA_SCENARIOS)) -> int:
     results, judged = bench.load_jsonl(files), _judged(files)
+    if set(names) != set(IDEA_SCENARIOS):
+        print(table(results, judged, runs=runs, names=names), "\n\nno gate is approved for these scenarios: no verdict\n")
+        for r in _mine(results, runs, MODELS, names):
+            for rule, whys in broken_rules(r, judged).items():
+                if whys:
+                    print(f"{_where(r)}: {rule}: {whys[0][:200]}")
+            if absent := _absent(r):
+                print(f"{_where(r)}: {absent}")
+            if _key(r) not in judged:
+                print(f"{_where(r)}: not judged yet (`judge`)")
+        return 1
     lines = gate(results, judged, runs=runs)
     print(table(results, judged, runs=runs))
     print("\n".join(["", *(lines or ["gate: pass"]), "", *noise(runs)]))
@@ -353,7 +369,7 @@ def main(argv: list[str] | None = None, *, runner_factory=bench.claude_run_one, 
     commands = parser.add_subparsers(dest="command", required=True)
     p = commands.add_parser("run")
     p.add_argument("--models", default=",".join(MODELS))
-    p.add_argument("--scenarios", default="all", help=f"all or comma-separated: {', '.join(IDEA_SCENARIOS)}")
+    p.add_argument("--scenarios", default="all", help=f"all (the nine of the gate) or comma-separated: {', '.join(KNOWN)}")
     p.add_argument("--runs", type=int, default=RUNS, help="conversations of each scenario on each model, those there included")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--jobs", type=int, default=JOBS, help="conversations at once (default %(default)s)")
@@ -365,6 +381,7 @@ def main(argv: list[str] | None = None, *, runner_factory=bench.claude_run_one, 
         q = commands.add_parser(name)
         q.add_argument("files", nargs="+", type=Path)
         q.add_argument("--runs", type=int, default=RUNS)
+        q.add_argument("--scenarios", default="all")
     q = commands.add_parser("judge")
     q.add_argument("files", nargs="+", type=Path)
     q.add_argument("--claude", default="claude")
@@ -373,14 +390,14 @@ def main(argv: list[str] | None = None, *, runner_factory=bench.claude_run_one, 
         for file in args.files:
             judge_missing(file, asker(args.claude))
         return 0
-    if args.command == "gate":
-        return _print_gate(args.files, args.runs)
     if args.command == "audit":
         print(audit(bench.load_jsonl(args.files), _judged(args.files)))
         return 0
     names = list(IDEA_SCENARIOS) if args.scenarios == "all" else [n.strip() for n in args.scenarios.split(",")]
-    if unknown := [n for n in names if n not in IDEA_SCENARIOS]:
-        parser.error(f"unknown scenarios {unknown}; known: {', '.join(IDEA_SCENARIOS)}")
+    if unknown := [n for n in names if n not in KNOWN]:
+        parser.error(f"unknown scenarios {unknown}; known: {', '.join(KNOWN)}")
+    if args.command == "gate":
+        return _print_gate(args.files, args.runs, names)
     if why := bench.preflight("claude", claude=args.claude):
         print(why, file=sys.stderr)
         return 2
@@ -397,7 +414,7 @@ def main(argv: list[str] | None = None, *, runner_factory=bench.claude_run_one, 
     if why := run_missing(args.out, runs=args.runs, models=args.models.split(","), names=names, run_one=run_one, jobs=args.jobs):
         print(f"stopped: {why[:500]}", file=sys.stderr)
         return bench.EXIT_ABORTED
-    return _print_gate([args.out], args.runs) if args.out.exists() else 2
+    return _print_gate([args.out], args.runs, names) if args.out.exists() else 2
 
 
 if __name__ == "__main__":

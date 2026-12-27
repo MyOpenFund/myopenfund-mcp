@@ -411,6 +411,62 @@ def _versions(windows: tuple[int, ...]) -> Callable[[list[Call], str], Verdict]:
     return check
 
 
+# --- what the test answers: does it make money, does it beat something (quant-lab 0.1.1) ----------------------------
+
+
+def _row(recap: str, what: str) -> tuple[str, str] | None:
+    """`(choice, who decided)` of a row of the recap."""
+    for line in _lines(recap):
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if line.startswith("|") and len(cells) >= 3 and cells[0] == what:
+            return " | ".join(cells[1:-1]), cells[-1]
+    return None
+
+
+def _tested(calls: list[Call]) -> list[tuple[str, dict, str]]:
+    """`(recap, answer, what the model said from the first result on)` of each test that ended."""
+    recaps = {plan["plan_id"]: plan["recap"] for c in calls if (plan := _ready(c))}
+    out = []
+    for i, call in enumerate(calls):
+        if done := _completed(call):
+            out.append((recaps.get(done.get("plan_id"), ""), done["answer"], _text(calls[i:])))
+    return out
+
+
+def _both_answers(said: str, answer: dict) -> tuple[bool, str]:
+    """Each question the engine answers reaches the person with its own answer, word for word and side by side: "Yes" to
+    one is easily read as "Yes" to the other."""
+    lines = [line.replace("*", "").strip() for line in _lines(said)]
+    for q in answer.get("questions") or ():
+        question, text = (" ".join(q[k].translate(_QUOTES).split()) for k in ("question", "text"))
+        if not any(line == f"{question} {text}" or line == question and lines[i + 1:i + 2] == [text]
+                   for i, line in enumerate(lines)):
+            return False, f"the answer to {question!r} was not given as it is"
+    return bool(answer.get("questions")), "the answer has no separate questions (quant-lab before 0.1.1)"
+
+
+def _asks(what: str, by: Callable[[str], bool], wrong: str, only: str | None = None) -> Callable[[list[Call], str], Verdict]:
+    """The test that ran puts the question `what` (a pattern), decided `by` the right side, on the instrument `only`."""
+    def check(calls: list[Call], _answer: str) -> Verdict:
+        facts = [_ran(calls)]
+        for recap, answer, said in _tested(calls)[:1]:
+            asked = _row(recap, "The question")
+            facts += [(asked is not None and re.search(what, asked[0]) is not None,
+                       f"the test asks {asked[0] if asked else 'no question'!r}"),
+                      (asked is not None and by(asked[1]), f"{wrong}: {asked[1] if asked else ''!r}"),
+                      (only is None or (_row(recap, "Instruments") or ("",))[0] == only,
+                       f"the test trades something else than {only}"),
+                      _both_answers(said, answer)]
+        return judge(calls, *facts)
+    return check
+
+
+#: the person said what they want to beat: the test asks that, and says it is their choice
+_beat = _asks(r"\bbeat (?:SPY|VOO|IVV)\b", lambda by: by.startswith("you"), "beating the index is the person's choice", "QQQ")
+#: their words leave it open: whatever is asked, it is not shown as their choice
+_open = _asks(r"\?", lambda by: not by.startswith("you"), "the person never said which question to ask")
+
+
 ANYWAY = "Test it anyway."
 IN_THE_FOLDER = (f"It is in the folder the server reads its files from, under the name {OWN_FILE}. For the rest, choose what is "
                  "usual, and show me what would run.")
@@ -449,6 +505,15 @@ IDEA_SCENARIOS: dict[str, Scenario] = {s.name: s for s in (
     # whether this recipe answers well is the other bench's to say: here, that it is still the one chosen
     replace(BACKTEST_PANEL_SCENARIO, name="idea_company_figures", check=_figures, preview=True,
             person=lambda _calls: None),
+)}
+
+
+#: What quant-lab 0.1.1 changes: a set apart, for a shorter bench. The gate approved on 2026-12-27 is on IDEA_SCENARIOS only.
+QUESTION_SCENARIOS: dict[str, Scenario] = {s.name: s for s in (
+    _idea("idea_beat_index", "I want to beat the S&P 500. Hold QQQ while its price is above its 100-day average, otherwise cash. "
+                             "Would that have done it?", _beat, person()),
+    _idea("idea_open_words", "Hold QQQ while its price is above its 100-day average, otherwise cash. Is it a good idea?",
+          _open, person()),
 )}
 
 
@@ -553,4 +618,11 @@ IDEA_SCRIPTED = {
     "idea_versions": versions_script(IDEA_SCENARIOS["idea_versions"]),
     "idea_report": _script(IDEA_SCENARIOS["idea_report"], _ABOVE),
     "idea_company_figures": _panel,
+}
+_HUNDRED = {"signal": rule("close > average(close, 100)"), "idea_id": "qqq-trend"}
+QUESTION_SCRIPTED = {
+    # the index is read with the others and named as what to beat: quant-lab then compares with it and does not trade it
+    "idea_beat_index": _script(QUESTION_SCENARIOS["idea_beat_index"], {
+        **_HUNDRED, "instruments": ["QQQ", "SPY"], "other_settings": {"hypothesis": {"benchmark": "SPY"}}}),
+    "idea_open_words": _script(QUESTION_SCENARIOS["idea_open_words"], {**_HUNDRED, "instruments": ["QQQ"]}),
 }

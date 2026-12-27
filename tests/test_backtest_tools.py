@@ -131,7 +131,7 @@ async def test_from_a_file_to_a_report(settings, tmp_path, caplog, monkeypatch):
         answer = status["answer"]
         assert [m["metric"] for m in answer["asked"]] == ["cagr", "volatility"]
         assert answer["gain"] and answer["conclusion"] and answer["try_number"] == 1
-        assert answer["warning"] is None and answer["gain"] in status["text"]
+        assert answer["warning"] is None and all(line in status["text"] for line in answer_lines(answer))
         report = await call(c, "report", run_id=run_id)
         assert report["opened"] is True and opened == [Path(report["path"])]
         assert "<html" in opened[0].read_text().lower()
@@ -160,6 +160,14 @@ async def test_the_answer_is_there_after_the_server_restarts(settings, tmp_path)
         assert (await call(c, "report", run_id=run_id))["opened"] is False
 
 
+def answer_lines(answer):
+    """The questions a result answers before "Can we conclude?", each with its answer: apart since quant-lab 0.1.1, in
+    one sentence before."""
+    if "questions" in answer:
+        return [line for q in answer["questions"] for line in (q["question"], q["text"])]
+    return ["Does it gain?", answer["gain"]]
+
+
 async def test_a_warning_is_said_before_any_figure(settings, tmp_path, monkeypatch):
     from quant_lab import brief
 
@@ -171,7 +179,7 @@ async def test_a_warning_is_said_before_any_figure(settings, tmp_path, monkeypat
         status = await finished(c, run_id)
         tools = {t.name: t for t in await c.list_tools()}
     assert status["answer"]["warning"] == "The money ran out." and "before any figure" in status["do_next"]
-    assert status["text"].index("The money ran out.") < status["text"].index(status["answer"]["gain"])
+    assert status["text"].index("The money ran out.") < status["text"].index(answer_lines(status["answer"])[0])
     assert "a warning first" in tools["backtest_status"].description
 
 
@@ -923,8 +931,7 @@ async def test_the_answer_is_named_apart_from_what_to_do(settings, tmp_path):
         assert "next" not in result and result["do_next"]
     steps = status["answer"]["next"]
     assert steps and all(step["plain"][1:] in status["text"] for step in steps)  # said as quant-lab words them
-    questions = [status["text"].index(q) for q in ("Does it gain?", status["answer"]["gain"], "Can we conclude?",
-                                                   status["answer"]["conclusion"])]
+    questions = [status["text"].index(q) for q in (*answer_lines(status["answer"]), "Can we conclude?", status["answer"]["conclusion"])]
     assert questions == sorted(questions)
     text = tools["backtest_status"].description
     assert "`text` is the answer, in order" in text and "try number" in text and "backtest_report" in text
