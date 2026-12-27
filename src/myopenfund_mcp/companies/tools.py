@@ -108,6 +108,12 @@ def _without_rows(hits: list[dict], rows: list[dict]) -> list[dict]:
     return [{"cik": h["cik"], "name": h["current_name"]} for h in hits if h["cik"] not in present]
 
 
+def _broad(r: dict) -> dict:
+    """``broad_definition``, only when true: company-corpus filled an IFRS capex from a line that holds more
+    than property, plant and equipment, or a metric rests on such a value."""
+    return {"broad_definition": True} if r.get("broad_definition") else {}
+
+
 def _with_note(row: dict) -> dict:
     """``row`` plus its ``derived_note``, only when ``derived`` is set (the key is absent otherwise)."""
     note = derived_note(row)
@@ -475,7 +481,9 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
         on a share count; on a metric, its period's), so it can change from one year to the next: never compare or sum rows of
         two currencies. `restated_periods` lists the periods the company itself restated in its latest currency
         (rows with `include_restated`, only the items it restated; never an exchange-rate conversion); `currency_dropped` lists the
-        concepts a period has only in another currency, so without a row. As filed: Amazon's `annual` rows include trailing twelve-month values from
+        concepts a period has only in another currency, so without a row. `broad_definition` true (key absent
+        otherwise) = an IFRS capex taken from a line that also includes intangibles, investment property and other
+        non-current assets, or a metric resting on it: say so, and do not compare it with a plain capex. As filed: Amazon's `annual` rows include trailing twelve-month values from
         its 10-Qs (at quarter ends); total_debt may be at face value."""
         concept_labels, metric_keys, balances = catalogs()
         bad = sorted(set(concepts or []) - set(concept_labels))
@@ -576,6 +584,7 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
                                    "conflict": r["conflict"], "derived": r["derived"],
                                    "period_published": r["period_published"],
                                    "period_accession": r["period_accession"],
+                                   **_broad(r),
                                    **({"candidates": r["candidates"]} if "candidates" in r else {}),
                                    **origin}
                             rows.append(_with_note(row))
@@ -593,6 +602,7 @@ def build_companies_toolset(router: SourceRouter, settings: Settings, *, auth_en
                                    "filing_url": filing_url(cik, _metric_filing(latest[in_currency], m)),
                                    "ttm": m["ttm"], "sector_relevant": m["sector_relevant"],
                                    "derived": m["derived"],
+                                   **_broad(m),
                                    **({"ambiguous_inputs": m["ambiguous_inputs"]}
                                       if "ambiguous_inputs" in m else {}),
                                    **origin}

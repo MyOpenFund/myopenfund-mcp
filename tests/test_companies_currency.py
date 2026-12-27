@@ -92,17 +92,35 @@ def _mix_facts() -> dict:
     })
 
 
+#: an IFRS filer whose only capex line is the broad one (intangibles and investment property included)
+IFRSCO, IFRS_K = "0000000099", "0000000099-24-000001"
+BROAD = "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets"
+
+
+def _ifrs_facts() -> dict:
+    def flow(val):
+        return {"label": "x", "units": {"USD": [_flow(val, 2023, F23) | {"accn": IFRS_K}]}}
+
+    out = companyfacts(IFRSCO, "IFRSCO PLC", {})
+    out["facts"] = {"ifrs-full": {BROAD: flow(300_000_000), "CashFlowsFromUsedInOperatingActivities": flow(500_000_000)}}
+    return out
+
+
 @pytest.fixture
 def ask():
     listed = {**tickers_file(), "77": {"cik_str": int(EURCO), "ticker": "EURC", "title": "EURCO NV"},
-              "88": {"cik_str": int(MIXCO), "ticker": "MIXC", "title": "MIXCO NV"}}
+              "88": {"cik_str": int(MIXCO), "ticker": "MIXC", "title": "MIXCO NV"},
+              "99": {"cik_str": int(IFRSCO), "ticker": "IFRC", "title": "IFRSCO PLC"}}
     served = {**routes(), TICKERS_URL: json.dumps(listed).encode(),
               SUBMISSIONS_URL.format(cik=EURCO): json.dumps(submissions_main(
                   EURCO, name="EURCO NV", tickers=("EURC",), filings=FILINGS)).encode(),
               COMPANYFACTS_URL.format(cik=EURCO): json.dumps(_facts()).encode(),
               SUBMISSIONS_URL.format(cik=MIXCO): json.dumps(submissions_main(
                   MIXCO, name="MIXCO NV", tickers=("MIXC",), filings=MIX_FILINGS)).encode(),
-              COMPANYFACTS_URL.format(cik=MIXCO): json.dumps(_mix_facts()).encode()}
+              COMPANYFACTS_URL.format(cik=MIXCO): json.dumps(_mix_facts()).encode(),
+              SUBMISSIONS_URL.format(cik=IFRSCO): json.dumps(submissions_main(
+                  IFRSCO, name="IFRSCO PLC", tickers=("IFRC",), filings=[(IFRS_K, *FILINGS[0][1:])])).encode(),
+              COMPANYFACTS_URL.format(cik=IFRSCO): json.dumps(_ifrs_facts()).encode()}
     settings = Settings(companies_source="sec", sec_contact="test@example.invalid", sec_call_budget_s=20)
     live = LiveSource(FakeSec(served), settings, now=lambda: datetime(2026, 11, 25, tzinfo=UTC))
 
@@ -127,7 +145,7 @@ async def test_each_period_is_in_the_currency_it_was_first_published_in(ask):
     margins = _values(res, "net_margin", "metric")  # a ratio has no currency in its unit: the row says it
     assert {y: c for y, (_, c) in margins.items()} == {"2021": "EUR", "2022": "EUR", "2023": "USD"}
     assert margins["2022"][0] == pytest.approx(10.0)
-    assert res["dictionary_version"] == "3.0.0"
+    assert res["dictionary_version"] == "3.1.0"
 
 
 async def test_restated_rows_come_only_when_asked_and_apart(ask):
@@ -210,3 +228,17 @@ async def test_one_currency_nothing_to_say(ask):
     res = await ask(companies=["AAPL"], metrics="all", include_restated=True, period_to="2024-12-31")
     assert res["restated_periods"] == res["currency_dropped"] == []
     assert res["rows"] and {r["currency"] for r in res["rows"]} == {"USD"}
+
+
+async def test_a_capex_from_a_broader_line_says_so_with_the_ratios_on_it(ask):
+    """company-corpus fills an IFRS capex from a line that also holds intangibles: without the mark it would
+    read as an ordinary capex."""
+    res = await ask(companies=[IFRSCO], metrics="all", frequency="annual")
+    marked = {r["key"] for r in res["rows"] if r.get("broad_definition")}
+    (capex,) = [r for r in res["rows"] if r["key"] == "capex"]
+    assert capex["value"] == 300_000_000 and capex["broad_definition"] is True
+    assert "capex" in marked and any(r["kind"] == "metric" for r in res["rows"] if r["key"] in marked)
+    # absent, not false, on every other row
+    assert [r["key"] for r in res["rows"] if "broad_definition" in r and r["key"] not in marked] == []
+    plain = {r["key"] for r in res["rows"] if "broad_definition" not in r}
+    assert "cfo" in plain and "free_cash_flow" in marked

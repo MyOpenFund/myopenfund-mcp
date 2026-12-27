@@ -33,12 +33,14 @@ to its version and date. The upgrade notes of each release, with the commands to
   `restated_periods` lists the periods it restated in the latest one, `include_restated` returns those figures
   (kinds `restated_concept` and `restated_metric`, the filer's own, never converted), and `currency_dropped`
   names the concepts a period has only in another currency, so without a row.
+- `companies_fundamentals`: IFRS companies gain a `capex` where they file only a broader purchase line (company-corpus
+  0.7.0); the row, and each metric resting on it, carries `broad_definition: true` (the key is absent otherwise).
 
 ### Changed
 
 - Needs `myopenfund-company-corpus` 0.7, `myopenfund-open-data-store` 0.6 and `myopenfund-market-data` 0.3
   (one set: market-data 0.3 needs open-data-store 0.6). Figures can move with company-corpus 0.7.0
-  (concept dictionary 3.0.0): each period is in the currency of its first publication, `sga_expense` prefers the
+  (concept dictionary 3.1.0): each period is in the currency of its first publication, `sga_expense` prefers the
   SG&A total, `total_debt` counts drawn credit lines and other borrowings, `total_debt_incl_leases` counts
   finance leases once, and `roe` takes preferred dividends off once (Truist FY2025: 7.63 %, not 7.12 %); its
   CHANGELOG lists them.
@@ -85,7 +87,7 @@ to its version and date. The upgrade notes of each release, with the commands to
 - The skills `fact-check`, `filing-text` and `point-in-time` changed (`filed_to`, #62): their `metadata.version` is
   0.6.0, so clients may ask once to approve them again.
 - New keys: `currency` on every `companies_fundamentals` row, `restated_periods` and `currency_dropped` in its
-  result (always present), `instrument_id` in `market_prices` inputs, `companies_without_rows` / `companies_without_results`
+  result (always present), `broad_definition` on the rows it concerns, `instrument_id` in `market_prices` inputs, `companies_without_rows` / `companies_without_results`
   (always present), `filed_to` and `filing_day_only` in `companies_search_filings` results (`null` when
   `filed_to` is not given) and
   `server_info.libraries`. A client that compares a whole result or an `inputs` entry must

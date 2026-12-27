@@ -276,15 +276,16 @@ only the new columns, asked for by name in `datasets_*`, answer `[unknown_column
 with them. To move the store itself, follow
 [open-data-store's migration notes](https://github.com/MyOpenFund/open-data-store/blob/main/docs/MIGRATION.md). What changes for a client:
 
-- **Figures can move** (company-corpus 0.7.0, `dictionary_version` 3.0.0). A company that changed its reporting
+- **Figures can move** (company-corpus 0.7.0, `dictionary_version` 3.1.0). A company that changed its reporting
   currency shows each period in the currency it was first published in (Diageo: 2023 in GBP, 2024 in USD), so read
   `currency` on each `companies_fundamentals` row before comparing years; `include_restated=true` adds the company's
   own restated figures. `sga_expense` prefers the SG&A total, `total_debt` counts drawn credit lines and other
   borrowings, `total_debt_incl_leases` counts finance leases once, and `roe` takes preferred dividends off once.
+  IFRS companies gain a `capex` from a broader line where they file nothing narrower, marked `broad_definition`.
 - **Filing text** is converted better (words some 10-Ks had joined are apart again). Filings already indexed keep the
   old text and stay searchable; to index them again, stop the server, delete `<MOF_CACHE_DIR>/index/` and fetch
   them.
-- **New keys**, for a client that compares whole results: `currency`, `restated_periods` and `currency_dropped`
+- **New keys**, for a client that compares whole results: `currency`, `restated_periods`, `currency_dropped` and `broad_definition`
   (`companies_fundamentals`); `companies_without_rows` / `companies_without_results`; `filed_to` and `filing_day_only`
   (`companies_search_filings`); `instrument_id` (`market_prices` inputs); `server_info.libraries`; and the columns
   `sic`, `volume_basis` and `volume_exact` in `datasets_*`.
@@ -1028,6 +1029,11 @@ them `0700` for its own uid). Configuration:
   concepts filed only in another currency: they have no row in that period's currency, which is not "not reported"
   (another period ending on the same date may show the balance in its own currency). Both lists follow the
   period and frequency filters, `currency_dropped` the concept filter too, and are empty for a company that never changed currency.
+- **Broad capex.** Some IFRS companies file one line for the purchase of property, plant and equipment together with
+  intangibles, investment property and other non-current assets. When there is no narrower line, `capex` takes it and
+  the row carries `broad_definition: true`, as do the metrics resting on it (free cash flow, capex intensity...). The
+  key is absent on every other row. Such a capex is not comparable with a plain one: drop those rows to keep
+  property, plant and equipment only.
 - **Ready-to-copy fields.** Added next to the existing ones (no field changed): every `companies_facts` and
   `companies_fundamentals` row carries `display`, the value scaled with its unit (currencies in bn or M with at least
   three significant digits, `$198.3bn`, `$2.52bn`, `-$12.3bn`, `512.3M EUR`: a `$` only for USD; `$6.13/share`; `15.2bn shares`; `36.2%`, `1.85x`,
