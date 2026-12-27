@@ -37,7 +37,7 @@ def test_readme_has_the_no_infrastructure_section():
 
 
 SKILL_NAMES = ("company-figures", "point-in-time", "raw-xbrl-facts", "filing-text", "company-tear-sheet",
-               "earnings-update", "backtest-panel", "fact-check")
+               "earnings-update", "backtest-panel", "fact-check", "test-an-idea")
 
 
 def test_readme_has_the_skills_section():

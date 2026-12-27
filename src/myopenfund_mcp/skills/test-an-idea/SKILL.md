@@ -1,0 +1,38 @@
+---
+name: test-an-idea
+description: Test a trading idea on past prices, from a vague sentence to a report - ask what is missing, show what will run, wait for a yes, run, give a short answer. Use for "backtest", "test this strategy", "would it have worked", "open the report". Not for a table of company figures (backtest-panel).
+metadata:
+  kind: recipe
+  version: 0.6.0
+---
+
+# Test an idea
+
+**When:** the person has an idea of when to buy or sell and wants to know how it would have done. The error to avoid is a test they did not ask for, or did not understand.
+
+Read `from_idea_to_test.md` in this skill before the first question: it says what to ask, how to turn words into formulas, and shows six examples. `for_llm_clients.md` helps to explain a result. Both also describe a terminal: here, use the four tools below instead.
+
+## Steps
+
+1. **Ask only what is missing**, one question at a time. Often one to three questions are enough, because the defaults settle the rest. If the person says "test it anyway", stop asking.
+2. **Prepare.** `backtest_prepare(signal={...}, instruments=['SPY'], idea_id='bollinger-spy', brief={...})`. It runs nothing.
+   - Mark every choice that is yours as "default" in `decided`, inside `brief`. Reason: the recap says who chose what, and an unmarked choice is shown as the person's.
+   - For the person's own prices, pass `file` instead of tickers. For an index, take a fund that follows it, and say so.
+   - `questions` not empty: ask them, then prepare again. Never replace an instrument, a period or a signal by yourself, because that is another test.
+   - `state` "reading_prices": say how far it is, and call `backtest_status(plan_id='prep-...')` later.
+3. **Show `recap` word for word**, in full, its warning first when it has one. Give `details` only if they ask. Reason: it is written from what will run. It ends with a question; stop there and wait.
+4. **Run only after a yes to that recap.** `backtest_run(plan_id='...', confirmed=true)`. "Just run it", said before the recap, is not that yes. If they change anything, go back to step 2 with the same `idea_id`. If they say no, stop.
+5. **Follow it.** `backtest_status(run_id='...')` until `state` is "completed" or "failed".
+6. **Give the short answer**, `text`. Its warning, if there is one, comes before any figure, because it says why they cannot be trusted as they are. Then the figures they asked for, the worst fall, the two sentences `gain` and `conclusion` word for word, and the number of tries. If `never_traded` is true, say its `sentence` instead.
+7. **The report**, when they ask to open it: `backtest_report(run_id='...')`.
+
+## Rules, and why
+
+- **Say a weakness once.** Two sentences on what is weak and what would be better, then follow the person: it is their idea.
+- **Never offer another version to improve a result.** Offer only what `next` in the answer offers. Trying versions until one looks good is how a backtest finds luck. The person may ask for as many as they like: say the number of the try.
+- **A new version keeps its `idea_id`**, its period and its prices. Send all the other choices again. A new name would hide the earlier tries.
+- **`refresh_data` only when the person asks for newer prices**: it counts as a new try.
+- **Never ask for a key in the conversation.** When one is missing, the error names the setting to fill on this server.
+- **A refusal says how to fix it.** Correct a formula you wrote and prepare again; ask the person when their own words are in question.
+
+Out of scope: signals read from texts, intraday prices, company accounts in a formula, live trading; say so, offer the closest idea these prices can test, and never present it as theirs.

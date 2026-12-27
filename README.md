@@ -1181,11 +1181,13 @@ questions with these tools. Base skills explain one family of tools; recipes pro
 | `filing-text` | base | Fetch, search, read and quote the text of 10-K and 10-Q filings. |
 | `company-tear-sheet` | recipe | One-page overview: five fiscal years, peers, management quoted, sources. |
 | `earnings-update` | recipe | Latest 10-Q against the prior quarter and the same quarter last year, MD&A changes. |
-| `backtest-panel` | recipe | Point-in-time panel at an `as_of`, event times, reproducibility note; points larger panels to company-corpus. |
+| `backtest-panel` | recipe | Table of company figures as known at an `as_of`, event times, reproducibility note; points larger panels to company-corpus. |
+| `test-an-idea` | recipe | A trading idea tested on past prices: questions, a recap to agree to, the test, a short answer, the report. Its guide comes from the installed quant-lab. |
 | `fact-check` | recipe | Each figure of a text: verified, differs, verified as of a date, or not found, with its source. |
 
 A skill is served only when every tool it cites is mounted: without the filing-text tools, `filing-text`,
-`company-tear-sheet`, `earnings-update` and `fact-check` are not served. `server_info` lists the served
+`company-tear-sheet`, `earnings-update` and `fact-check` are not served; without the `[backtest]` extra,
+`test-an-idea` is not. `server_info` lists the served
 skills with the digest of each `SKILL.md`. Served by default since 0.4.1 (0.4.0 shipped them off until their
 bench passed); `MOF_SKILLS_ENABLED=false` serves none.
 
@@ -1260,7 +1262,7 @@ branch on the code and show the message.
 | `run_not_completed` | `backtest_report` on a backtest still running, or that failed. | Follow it with `backtest_status`. |
 
 The backtest tools also pass on the codes of quant-lab (`bad_price_file`, `missing_key`, `provider_limit`,
-`history_too_short`, `bad_sheet`...), with its message and how to fix it.
+`history_too_short`, `prices_too_late`, `draft_incomplete`...), with its message and how to fix it.
 
 Arguments that do not match a tool's input schema (wrong type, string too long, e.g. an over-long company
 id) are rejected by the MCP framework before a tool runs, without a `[code]`. An unexpected internal failure reaches the client as a generic error
