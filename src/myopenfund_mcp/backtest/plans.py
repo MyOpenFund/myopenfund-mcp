@@ -29,7 +29,7 @@ import stat
 import tempfile
 import threading
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -282,15 +282,23 @@ class PlanStore:
             raise plan_changed()
         return plan
 
-    def latest(self, idea_id: str) -> Plan | None:
-        """The newest plan of an idea, whose period and data its next version uses again; None for a new idea.
-        The id is only compared, never made into a path."""
+    def history(self) -> list[Plan]:
+        """This client's plans, newest first, as their ``plan.json`` says: the files are not checked (``get``)."""
         if not real_dir(self.root, self._plans):
-            return None
+            return []
         found = [plan for entry in self._plans.iterdir()
                  if PLAN_ID.fullmatch(entry.name) and real_dir(self.root, entry)
-                 and (plan := self._read(entry)) is not None and plan.idea_id == idea_id]
-        return self.get(max(found, key=lambda p: p.created_at).plan_id) if found else None
+                 and (plan := self._read(entry)) is not None]
+        return sorted(found, key=lambda p: p.created_at, reverse=True)
+
+    def latest(self, idea_id: str) -> Plan | None:
+        """The newest plan of an idea whose files are as saved; None for a new idea, or when all are damaged. The
+        id is only compared, never made into a path."""
+        for plan in self.history():
+            if plan.idea_id == idea_id:
+                with suppress(ToolError):
+                    return self.get(plan.plan_id)
+        return None
 
     @staticmethod
     def _read(folder: Path) -> Plan | None:

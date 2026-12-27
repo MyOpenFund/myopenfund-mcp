@@ -20,9 +20,10 @@ Read `from_idea_to_test.md` in this skill before the first question: it says wha
    - For the person's own prices, pass `file` instead of tickers. For an index, take a fund that follows it, and say so.
    - `questions` not empty: ask them, then prepare again. Never replace an instrument, a period or a signal by yourself, because that is another test.
    - `state` "reading_prices": say how far it is, and call `backtest_status(plan_id='prep-...')` later.
+   - `warnings` not empty: say them before the recap, because they change how it reads.
 3. **Show `recap` word for word**, in full, its warning first when it has one. Give `details` only if they ask. Reason: it is written from what will run. It ends with a question; stop there and wait.
 4. **Run only after a yes to that recap.** `backtest_run(plan_id='...', confirmed=true)`. "Just run it", said before the recap, is not that yes. If they change anything, go back to step 2 with the same `idea_id`. If they say no, stop.
-5. **Follow it.** `backtest_status(run_id='...')` until `state` is "completed" or "failed".
+5. **Follow it.** `backtest_status(run_id='...')` until `state` is "completed" or "failed". Quitting the application stops the test: say it when it is long.
 6. **Give the short answer**, `text`. Its warning, if there is one, comes before any figure, because it says why they cannot be trusted as they are. Then the figures they asked for, the worst fall, the two sentences `gain` and `conclusion` word for word, and the number of tries. If `never_traded` is true, say its `sentence` instead.
 7. **The report**, when they ask to open it: `backtest_report(run_id='...')`.
 
@@ -31,7 +32,7 @@ Read `from_idea_to_test.md` in this skill before the first question: it says wha
 - **Say a weakness once.** Two sentences on what is weak and what would be better, then follow the person: it is their idea.
 - **Never offer another version to improve a result.** Offer only what `next` in the answer offers. Trying versions until one looks good is how a backtest finds luck. The person may ask for as many as they like: say the number of the try.
 - **A new version keeps its `idea_id`**, its period and its prices. Send all the other choices again. A new name would hide the earlier tries.
-- **`refresh_data` only when the person asks for newer prices**: it counts as a new try.
+- **`refresh_data` only when the person asks for newer prices**: it counts as a new try when the prices changed.
 - **Never ask for a key in the conversation.** When one is missing, the error names the setting to fill on this server.
 - **A refusal says how to fix it.** Correct a formula you wrote and prepare again; ask the person when their own words are in question.
 

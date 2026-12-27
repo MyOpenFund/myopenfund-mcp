@@ -39,6 +39,7 @@ from ..config import Settings
 from ..errors import BACKEND_UNAVAILABLE, BACKTEST_BUSY, INVALID_ARGUMENT, tool_error
 from .jobs import lock_held
 from .plans import (
+    Plan,
     PlanStore,
     data_file,
     file_sha256,
@@ -59,8 +60,14 @@ log = logging.getLogger("myopenfund_mcp.backtest")
 #: in 1980)
 EARLIEST = date(1980, 1, 3)
 #: years of prices read before the start asked: more than the longest window of a formula (1,260 sessions), so a
-#: signal is ready on the first day and a longer window needs no new read
+#: signal is ready on the first day and a longer window needs no new read. Windows inside one another may need more:
+#: then it is what the formula needs, with a margin
 YEARS_BEFORE = 6
+LOOKBACK_MARGIN = 1.1
+#: instruments up to which the answer lists where each one comes from; above, counts and the rows with a problem
+COVERAGE_ROWS = 30
+#: earlier ideas named when a call gives no idea_id
+IDEAS_NAMED = 5
 #: days a store's prices may start after they are needed, or end before today, and still do without a live read
 STORE_EDGE_DAYS = 10
 #: seconds a call waits for the prices before it answers with an id to follow
@@ -83,8 +90,9 @@ DATA_FIELDS = frozenset({"source", "sources", "config", "path", "members"})
 #: what each argument is called in ``brief.decided``
 ARGUMENTS = {"start": "period.start", "end": "period.end", "instruments": "universe.static.entities"}
 
-SHOW = ("Show the person `recap` word for word, as it says exactly what will run; `details` only if they ask. Then wait for their answer. Call "
-        "backtest_run with this plan_id and confirmed=true only after they say yes to this recap. If they change "
+WARN = "First say the `warnings` to the person: they change how the recap reads. Then: "
+SHOW = ("Show the person `recap` word for word, as it says exactly what will run; `details` only if they ask. Then "
+        "wait for their answer. Call backtest_run with this plan_id and confirmed=true only after they say yes to this recap. If they change "
         "anything, call backtest_prepare again with the same idea_id.")
 ASK = "Ask the person the `questions`, then call backtest_prepare again with the same idea_id. No plan is ready yet."
 READING = ("The prices are being read. Tell the person how far it is, and call backtest_status with this plan_id "
@@ -111,6 +119,7 @@ class Request:
     period_by: tuple[str, str] = ("person", "person")
     costs_bp: float | None = None
     accept_slow: bool = False
+    named: bool = True  # False: the client gave no idea_id
 
 
 @dataclass(frozen=True)
@@ -214,10 +223,22 @@ def new_idea_id(*parts: Any) -> str:
     return "idea-" + hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:8]
 
 
-def _years_before(start: str | None) -> date:
+def _first_needed(start: str | None, signal: Mapping[str, Any]) -> date:
+    """The first day of prices to ask for a test that starts at ``start``."""
     if start is None:
         return EARLIEST
-    return max(EARLIEST, date.fromisoformat(start) - timedelta(days=round(365.25 * YEARS_BEFORE)))
+    needed = signal_lookback(signal) * 365.25 / 252 * LOOKBACK_MARGIN
+    return max(EARLIEST, date.fromisoformat(start) - timedelta(days=math.ceil(max(365.25 * YEARS_BEFORE, needed))))
+
+
+def _traded_since(read: str, day: str) -> bool:
+    """Whether a session took place after the day of a read, up to ``day``."""
+    from quant_lab.connect.market import CALENDAR
+    from quant_lab.pit.calendar import TradingCalendar
+
+    first = date.fromisoformat(read) + timedelta(days=1)
+    return first <= date.fromisoformat(day) and bool(
+        TradingCalendar(CALENDAR).sessions_in_range(first, date.fromisoformat(day)))
 
 
 def _today() -> date:
@@ -277,8 +298,13 @@ class Preparer:
 
     def _settle(self, store: PlanStore, request: Request, refresh: bool) -> tuple[Request, Path | None, Origin]:
         """The request with what an earlier version of the idea gives, and the frozen prices to use again."""
+        # what was asked is read from the newest plan even when its prices are damaged: they are then read again,
+        # never replaced in silence by those of an older plan
+        newest = next((p for p in store.history() if p.idea_id == request.idea_id), None)
+        asked = dict(newest.details.get("asked") or {}) if newest is not None else {}
         earlier = store.latest(request.idea_id)
-        asked = dict(earlier.details.get("asked") or {}) if earlier is not None else {}
+        if earlier is not None and earlier.plan_id != newest.plan_id:
+            earlier = None
         if request.file is not None:
             path = data_file(request.file, self.settings)
             origin = Origin(request.instruments, file_sha256(path), self._options(request), EARLIEST.isoformat(),
@@ -294,6 +320,9 @@ class Preparer:
                 if refresh:
                     raise tool_error(INVALID_ARGUMENT, "this idea is tested on the person's file: give file to read "
                                                        "it again")
+                if earlier is None:
+                    raise tool_error(INVALID_ARGUMENT, "the prices kept from the person's file are damaged: give file "
+                                                       "to read it again")
                 if not self._holds(origin, earlier.data, request, replace(origin, instruments=request.instruments)):
                     raise tool_error(INVALID_ARGUMENT, "this idea is tested on the person's file, which does not hold "
                                                        "all these instruments: give file, or another idea_id to "
@@ -311,7 +340,7 @@ class Preparer:
                                                strict=True)]
             request = replace(request, start=kept[0][0], end=kept[1][0], period_by=(kept[0][1], kept[1][1]))
         if origin.file_sha256 is None:
-            origin = replace(origin, since=_years_before(request.start).isoformat())
+            origin = replace(origin, since=_first_needed(request.start, request.signal).isoformat())
         if refresh:
             return request, None, origin
         if earlier is not None and self._holds(Origin.of(asked["origin"]), earlier.data, request, origin):
@@ -334,7 +363,9 @@ class Preparer:
 
         if (have.file_sha256, have.options) != (want.file_sha256, want.options):
             return False
-        if have.since > want.since or (request.end or "") > have.until:
+        if have.since > want.since:
+            return False
+        if request.end and _traded_since(have.until, min(request.end, _today().isoformat())):
             return False
         try:
             found = {c.asked for c in load_frozen(folder).coverage if c.found}
@@ -510,9 +541,10 @@ class Preparer:
     # --- the answers --------------------------------------------------------------------------------------
 
     @staticmethod
-    def _questions(request: Request, questions: list[str], coverage: list | None = None) -> dict[str, Any]:
+    def _questions(request: Request, questions: list[str],
+                   coverage: Mapping[str, Any] | None = None) -> dict[str, Any]:
         return {"state": "questions", "plan_id": None, "idea_id": request.idea_id, "questions": questions,
-                **({"coverage": coverage} if coverage else {}), "next": ASK}
+                **(coverage or {}), "next": ASK}
 
     @staticmethod
     def _reading(read: _Read) -> dict[str, Any]:
@@ -557,10 +589,12 @@ class Preparer:
             names = list(request.instruments) if request.instruments is not None else list(rows)
             missing = [n for n in names if n not in rows or not rows[n].found]
             if missing or not names:
-                return self._questions(request, _missing_questions(missing, len(names), rows, origin), [
-                    {"asked": n, "found": n not in missing, "why": rows[n].note if n in rows else None} for n in names])
+                return self._questions(request, _missing_questions(missing, len(names), rows, origin), _coverage([
+                    {"asked": n, "found": n not in missing, "note": rows[n].note if n in rows else None}
+                    for n in names]))
             draft = self._draft(request, frozen, list(dict.fromkeys(rows[n].entity for n in names)))
             make_dir(store.root, store.base)
+            history = store.history()
             with tempfile.TemporaryDirectory(dir=store.base, prefix=".draft-") as tmp:
                 for name in ("prices.parquet", "freeze.json"):
                     shutil.copyfile(data / name, Path(tmp) / name)
@@ -573,17 +607,18 @@ class Preparer:
                 plan = store.save(text, said.sheet_hash, tmp, said.frozen_sha256, idea_id=request.idea_id, details={
                     "asked": {"instruments": None if request.instruments is None else names,
                               "start": request.start, "start_by": request.period_by[0],
-                              "end": request.end, "end_by": request.period_by[1], "origin": asdict(origin)}})
-        warnings = []
-        if fresh:
-            warnings.append("The prices were read again: this counts as a new try, even with the same rule")
+                              "end": request.end, "end_by": request.period_by[1], "file": request.file and Path(request.file).name,
+                              "origin": asdict(origin)}})
+        warnings = _history_warnings(history, plan, request, fresh)
         if said.minutes * 60 > self.settings.backtest_timeout_s:
             warnings.append(f"This test may take longer than this server allows "
                             f"({self.settings.backtest_timeout_s} s): a shorter period would fit")
         told = said.to_dict()
-        return {"state": "ready", "plan_id": plan.plan_id, "idea_id": request.idea_id, "recap": said.to_markdown(),
-                "details": [f"{r['what']}: {r['choice']} ({r['by']})" for r in told["details"]], "coverage": told["data"], "try_number": said.try_number,
-                "new_try": said.new_try, "minutes": round(said.minutes, 1), "warnings": warnings, "questions": [], "next": SHOW}
+        return {"state": "ready", "plan_id": plan.plan_id, "idea_id": request.idea_id, "warnings": warnings,
+                "recap": said.to_markdown(),
+                "details": [f"{r['what']}: {r['choice']} ({r['by']})" for r in told["details"]],
+                **_coverage(told["data"]), "try_number": said.try_number, "new_try": said.new_try,
+                "minutes": round(said.minutes, 1), "questions": [], "next": (WARN if warnings else "") + SHOW}
 
     @staticmethod
     def _draft(request: Request, frozen, entities: list[str]) -> dict[str, Any]:
@@ -609,6 +644,42 @@ class Preparer:
             by |= dict.fromkeys(costs if path == "costs_bp" else [ARGUMENTS.get(path, str(path))], who)
         draft["brief"] = {**said, "decided": by}
         return draft
+
+
+def _coverage(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Where each instrument comes from. A long list gives its counts and the rows with something to say."""
+    counts = {"asked": len(rows), "found": sum(bool(r["found"]) for r in rows)}
+    if len(rows) > COVERAGE_ROWS:
+        rows = [r for r in rows if not r["found"] or r.get("note") or r.get("missing_sessions")][:COVERAGE_ROWS]
+    return {"coverage": rows, "coverage_counts": counts}
+
+
+def _history_warnings(history: list[Plan], plan: Plan, request: Request, fresh: bool) -> list[str]:
+    """What the client's earlier plans (newest first) say about this one: prices read again, or an idea that may be
+    a new version of one it knows."""
+    said = []
+    before = next((p for p in history if p.idea_id == plan.idea_id), None)
+    asked = plan.details["asked"]
+    if before is not None:
+        same = before.frozen_sha256 == plan.frozen_sha256
+        file = asked["origin"]["file_sha256"]
+        if fresh and same:
+            said.append("The prices were read again and did not change")
+        elif fresh:
+            said.append("The prices were read again and are not the same: this counts as a new try, even with the same "
+                        "rule")
+        elif file and not same and file != before.details["asked"]["origin"]["file_sha256"]:
+            said.append("The person's file changed since the last version, so it was read again: this counts as a new "
+                        "try, even with the same rule")
+    elif not request.named:
+        def on(details: Mapping[str, Any]) -> tuple:
+            return details.get("file"), sorted(details["instruments"] or ())
+
+        ideas = list(dict.fromkeys(p.idea_id for p in history if on(p.details["asked"]) == on(asked)))
+        if ideas:
+            said.append(f"Earlier ideas on the same prices: {', '.join(ideas[:IDEAS_NAMED])}. If this is a new version of "
+                        "one of them, call again with its idea_id: the versions of an idea are counted together")
+    return said
 
 
 def _slow_question(estimate, n: int) -> str:

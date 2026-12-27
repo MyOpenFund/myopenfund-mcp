@@ -82,7 +82,7 @@ class Market:
     def __init__(self):
         self.live, self.held = set(), set()
         self.key, self.calls, self.gate = True, [], None
-        self.first, self.limit = DAYS[0], None
+        self.limit, self.step = None, 0.01
         self.ApiError, self.MissingKeyError, self.absent = ApiError, MissingKeyError, (Absent,)
 
     def price_history(self, instruments, start, end, *, profile="none", store=None, api_key=None, adapter=None):
@@ -102,7 +102,7 @@ class Market:
         days = CAL.sessions_in_range(max(start, TODAY - timedelta(days=300)), end - timedelta(days=1))
         rows = [{"instrument_id": f"id:{name}", "input": name, "session_date": d, "close": c, "currency": "USD",
                  "source_code": "feed", "known_at": CAL.close_utc(d)}
-                for d, c in zip(days, closes(len(days), 0.01 + len(name) / 1000), strict=True)]
+                for d, c in zip(days, closes(len(days), self.step + len(name) / 1000), strict=True)]
         return SimpleNamespace(
             prices=pa.Table.from_pylist(rows, schema=pa.schema([*_ID, ("session_date", pa.date32()),
                                                                 ("close", pa.float64()), *_MONEY])),
@@ -434,7 +434,7 @@ async def test_a_version_keeps_the_period_and_the_prices(settings, market):
         assert first_day in second["recap"] and second["plan_id"] != first["plan_id"]
         assert [r["asked"] for r in fewer["coverage"]] == ["QQQ"]
         again = await call(c, "prepare", signal=other, idea_id="trend", instruments=["QQQ"], refresh_data=True)
-        assert len(market.calls) == len(reads) + 1 and "new try" in " ".join(again["warnings"])
+        assert len(market.calls) == len(reads) + 1 and "did not change" not in " ".join(again["warnings"])
         await call(c, "prepare", signal=other, idea_id="trend", instruments=["IWM"])
         assert market.calls[-1] == ("live", "IWM")  # not in the prices kept
 
@@ -662,3 +662,134 @@ def test_the_browser_gets_no_key_and_prints_nothing(monkeypatch, tmp_path):
         assert tools_module.open_in_browser(tmp_path / "report.html") is False
     assert seen["stdout"] == subprocess.DEVNULL and seen["env"]["DISPLAY"] == ":0"
     assert KEY not in str(seen)
+
+
+# --- after the review: the prices kept, the versions, what is said first --------------------------------------------
+
+
+async def test_an_end_in_the_future_does_not_read_the_provider_each_time(settings, market, monkeypatch):
+    market.live = {"SPY"}
+    later = (TODAY + timedelta(days=300)).isoformat()
+    async with Client(build_server(settings)) as c:
+        first = await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="fut", end=later)
+        again = await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="fut", end=later)
+        await call(c, "prepare", signal=RULE, idea_id="fut")
+        assert again["plan_id"] == first["plan_id"] and len(market.calls) == 1
+        monkeypatch.setattr(prepare_module, "_today", lambda: TODAY + timedelta(days=7))
+        await call(c, "prepare", signal=RULE, idea_id="fut", end=TODAY.isoformat())
+        assert len(market.calls) == 1  # that day was read
+        await call(c, "prepare", signal=RULE, idea_id="fut", end=later)
+        assert len(market.calls) == 2  # a week more has traded, and the person asked for it
+
+
+async def test_a_damaged_plan_does_not_block_its_idea(settings, market):
+    market.live = {"SPY"}
+    async with Client(build_server(settings)) as c:
+        first = await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="t", costs_bp=5)
+        plan = PlanStore(settings.backtest_dir, None).get(first["plan_id"])
+        with (plan.data / "prices.parquet").open("ab") as f:
+            f.write(b"x")
+        assert (await refused(c, "status", plan_id=first["plan_id"])).startswith("[plan_changed]")
+        again = await call(c, "prepare", signal=RULE, idea_id="t", costs_bp=5)  # the instruments are still known
+        assert (again["state"], again["plan_id"]) == ("ready", first["plan_id"])
+        assert again["try_number"] == first["try_number"] == 1
+        assert (await call(c, "status", plan_id=first["plan_id"]))["state"] == "ready"
+
+
+async def test_an_idea_without_its_id_is_warned_about(settings, tmp_path, market):
+    market.live = {"SPY", "QQQ"}
+    other = {"model": {"name": "rule", "params": {"long_when": "close > average(close, 9)"}}}
+    async with Client(build_server(settings)) as c:
+        first = await call(c, "prepare", signal=RULE, instruments=["SPY", "QQQ"], idea_id="trend")
+        assert first["warnings"] == []
+        lost = await call(c, "prepare", signal=other, instruments=["QQQ", "SPY"])
+        assert len(lost["warnings"]) == 1 and "trend" in lost["warnings"][0] and "idea_id" in lost["warnings"][0]
+        assert (await call(c, "prepare", signal=other, instruments=["QQQ"]))["warnings"] == []
+        file = price_file(tmp_path)
+        await call(c, "prepare", signal=RULE, file=file, instruments=["FUND"], idea_id="own")
+        lost = await call(c, "prepare", signal=other, file=file, instruments=["FUND"])
+        assert "own" in lost["warnings"][0]
+        same = await call(c, "prepare", signal=other, file=file, instruments=["FUND"])  # the same request
+        assert same["idea_id"] == lost["idea_id"]
+
+
+async def test_reading_again_counts_only_when_the_prices_changed(settings, market):
+    market.live = {"SPY"}
+    async with Client(build_server(settings)) as c:
+        first = await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="r")
+        same = await call(c, "prepare", signal=RULE, idea_id="r", refresh_data=True)
+        assert same["plan_id"] == first["plan_id"] and len(market.calls) == 2
+        assert "did not change" in " ".join(same["warnings"]) and "new try" not in " ".join(same["warnings"])
+        market.step = 0.02  # corrected by the provider
+        moved = await call(c, "prepare", signal=RULE, idea_id="r", refresh_data=True)
+        assert moved["plan_id"] != first["plan_id"] and "new try" in " ".join(moved["warnings"])
+
+
+async def test_a_file_that_changed_is_said_to_count(settings, tmp_path):
+    async with Client(build_server(settings)) as c:
+        ask = {"signal": RULE, "file": price_file(tmp_path), "instruments": ["FUND"], "idea_id": "own"}
+        first = await call(c, "prepare", **ask)
+        price_file(tmp_path, days=DAYS[:-3])
+        changed = await call(c, "prepare", **ask)
+        assert first["warnings"] == [] and changed["plan_id"] != first["plan_id"]
+        assert "file changed" in changed["warnings"][0] and "new try" in changed["warnings"][0]
+        assert (await call(c, "prepare", **ask))["warnings"] == []
+
+
+async def test_warnings_are_said_before_the_recap(settings, tmp_path):
+    async with Client(build_server(settings)) as c:
+        prepare = {t.name: t for t in await c.list_tools()}["backtest_prepare"].description
+        quiet = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"], idea_id="a")
+        other = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
+    assert "warnings" in prepare and prepare.index("`warnings`") < prepare.index("`recap` word for word")
+    assert "warnings" not in quiet["next"]
+    assert other["next"].index("`warnings`") < other["next"].index("`recap`")
+
+
+def test_prices_are_read_from_early_enough_for_any_formula():
+    start = date(2015, 1, 5)
+
+    def days(signal):
+        return (start - prepare_module._first_needed(start.isoformat(), signal)).days
+
+    assert 6 * 365 <= days(RULE) <= 6 * 366
+    nested = "average(average(close, 1250), 1250) > close"  # about 10 years of sessions
+    assert days({"model": {"name": "rule", "params": {"long_when": nested}}}) > 10.5 * 365
+    assert prepare_module._first_needed(None, RULE) == prepare_module.EARLIEST
+
+
+async def test_the_coverage_of_a_long_list_is_counts_and_problems(settings, market):
+    names = [f"T{i}" for i in range(31)]
+    market.live = set(names)
+    signal = {"model": {"name": "rule", "params": {"score": "change(close, 20)"}}}
+    async with Client(build_server(settings)) as c:
+        ask = {"signal": signal, "portfolio": {"top_k": {"k": 3}}, "accept_slow": True}
+        long = await call(c, "prepare", instruments=names, idea_id="long", **ask)
+        assert long["coverage"] == [] and long["coverage_counts"] == {"asked": 31, "found": 31}
+        short = await call(c, "prepare", instruments=names[:30], idea_id="long", **ask)
+        assert len(short["coverage"]) == 30
+        asked = await call(c, "prepare", instruments=[*names, "XXXX"], idea_id="miss", **ask)
+        assert [r["asked"] for r in asked["coverage"]] == ["XXXX"]
+        assert asked["coverage_counts"] == {"asked": 32, "found": 31}
+
+
+async def test_quitting_stops_a_test_and_the_status_says_so_first(settings, tmp_path):
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
+        started = await call(c, "run", plan_id=plan["plan_id"], confirmed=True)
+        running = await call(c, "status", run_id=started["run_id"])
+        if running["state"] == "running":
+            assert "quit" in running["next"].lower()
+    assert "quit" in started["next"].lower()
+
+
+@pytest.mark.parametrize(("ask", "code"), [
+    ({"signal": {"model": {"name": "rule", "params": {"score": "change(close, 5)"}}},
+      "portfolio": {"top_k": {"k": 1}}}, "ranking_needs_names"),
+    ({"signal": {"model": {"name": "rule", "params": {"long_when": "close > average(close, 900)"}}}},
+     "history_too_short"),
+])
+async def test_what_quant_lab_refuses_reaches_the_client_with_its_code(settings, tmp_path, ask, code):
+    async with Client(build_server(settings)) as c:
+        text = await refused(c, "prepare", file=price_file(tmp_path), instruments=["FUND"], **ask)
+    assert text.startswith(f"[{code}]") and nothing_ran(settings)

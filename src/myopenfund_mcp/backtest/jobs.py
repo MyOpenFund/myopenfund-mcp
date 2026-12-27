@@ -92,7 +92,7 @@ RUN_ID = re.compile(rf"([0-9a-f]{{{PLAN_ID_CHARS}}})-([1-9][0-9]{{0,5}})")
 _ACTIVE = re.compile(rf"(local|[0-9a-f]{{32}})\.({RUN_ID.pattern})")
 
 TIMED_OUT = "the test was stopped: it ran past this server's time limit of {s} s (MOF_BACKTEST_TIMEOUT_S)"
-STOPPED = "the test was stopped because the server shut down; run the plan again"
+STOPPED = "the test was stopped because the server shut down (quitting the application stops it too); run the plan again"
 INTERRUPTED = "the test ended without finishing (its process was killed, or the machine stopped); run the plan again"
 NO_STATUS = "the test ended before it began (exit code {code}); the server's owner finds why in the run's log"
 

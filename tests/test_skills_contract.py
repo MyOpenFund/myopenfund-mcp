@@ -57,7 +57,7 @@ MUST_MENTION: dict[str, tuple[str, ...]] = {
     "backtest-panel": ("as_of", "dictionary_version", "accepted_utc", "10 companies", "20 quarters",
                        "company-corpus"),
     "test-an-idea": ("word for word", "wait", "confirmed=true", '"default"', "idea_id", "from_idea_to_test.md",
-                     "Never offer another version", "counts as a new try", "before any figure", "backtest_report("),
+                     "Never offer another version", "counts as a new try", "say them before the recap", "before any figure", "backtest_report("),
     "fact-check": ("verified", "differs", "not found", "as_of", "url", "filed_to="),
 }
 
@@ -81,7 +81,7 @@ RESULT_FIELDS = frozenset({
     "period_end", "period_published", "report_date", "sec_fetched_at", "sector_relevant", "source", "state", "text", "ttm",
     "unit", "url", "valid_date", "value", "version",
     # the backtest tools' results, and a field of their `brief` argument
-    "conclusion", "decided", "details", "gain", "never_traded", "next", "questions", "recap", "sentence",
+    "conclusion", "decided", "details", "gain", "never_traded", "next", "questions", "recap", "sentence", "warnings",
 })
 ENUM_VALUES_AND_FRAGMENTS = frozenset({"annual", "_ttm"})
 #: the `[code]` every tool error starts with (myopenfund_mcp.errors)

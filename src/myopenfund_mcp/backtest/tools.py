@@ -42,6 +42,7 @@ BROWSER_ENV = frozenset({"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSI
                          "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS", "BROWSER",
                          "DESKTOP_SESSION", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA"})
 YES, NO = "yes", "no"
+QUITTING = "If they quit the application, the server stops and so does the test."
 _ANSWER = {"type": "object", "required": ["answer"], "properties": {"answer": {
     "type": "string", "title": "Run this test?", "enum": [YES, NO]}}}
 
@@ -50,9 +51,10 @@ PREPARE = """Prepare a test of a trading idea on past prices. It runs nothing: i
 Steps:
 1. Call this tool with the person's idea.
 2. If `questions` is not empty, ask the person. There is no plan yet.
-3. Show the person `recap` word for word. Reason: it is written from what will run, so other words would describe \
+3. If `warnings` is not empty, say them to the person first. Reason: they change how the recap reads.
+4. Show the person `recap` word for word. Reason: it is written from what will run, so other words would describe \
 another test.
-4. Wait for their answer. Call backtest_run only after they say yes. Reason: a test they did not see or did not \
+5. Wait for their answer. Call backtest_run only after they say yes. Reason: a test they did not see or did not \
 agree to is the error to avoid. "Just run it", said before the recap, is not a yes to it.
 
 Rules:
@@ -157,7 +159,7 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
         trust_splits: Annotated[bool, Field(description=(
             "With file: true only after the person confirmed the splits that were refused"))] = False,
         refresh_data: Annotated[bool, Field(description=(
-            "true only if the person asks for newer prices. It counts as a new try"))] = False,
+            "true only if the person asks for newer prices. If the prices changed, it counts as a new try"))] = False,
         accept_slow: Annotated[bool, Field(description=(
             "true only after the person accepted the waiting time given in questions"))] = False,
     ) -> dict:
@@ -173,7 +175,7 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
         request = Request(
             idea_id=idea_id or new_idea_id(signal, portfolio, names, file), signal=signal, portfolio=portfolio,
             schedule=schedule, other=other_settings, brief=brief, instruments=names, file=file, columns=columns,
-            currency=currency, trust_splits=trust_splits, start=start and start.isoformat(),
+            named=idea_id is not None, currency=currency, trust_splits=trust_splits, start=start and start.isoformat(),
             end=end and end.isoformat(), costs_bp=costs_bp, accept_slow=accept_slow)
         result = await off_loop(preparer.prepare, mine(), request, refresh=refresh_data)
         return cap_result(jsonable(result), settings, hint="test fewer instruments")
@@ -199,7 +201,8 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
             return asked
         run_id = await off_loop(JobRunner(store, pool).start, plan)
         return {"run_id": run_id, "plan_id": plan_id, "state": "started", "next": (
-            "Tell the person the test is running. Call backtest_status with this run_id for its progress and its answer.")}
+            f"Tell the person the test is running. {QUITTING} Call backtest_status with this run_id for its progress and "
+            "its answer.")}
 
     @tools.tool(auth=read, description=STATUS, annotations={
         "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False})
@@ -305,7 +308,7 @@ def _run_status(store: PlanStore, run_id: str, pool: JobPool) -> dict[str, Any]:
     runner = JobRunner(store, pool)
     result = runner.status(run_id)
     if result["state"] == "running":
-        return {**result, "next": "Call backtest_status again in half a minute."}
+        return {**result, "next": f"Call backtest_status again in half a minute. {QUITTING}"}
     if result["state"] == "failed":
         return {**result, "next": "Tell the person the error. The test gave no result."}
     with coded(store.root):
