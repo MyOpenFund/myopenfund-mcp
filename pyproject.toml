@@ -38,11 +38,17 @@ rag = ["myopenfund-rag-engine[onnx]>=0.2.1,<0.3"]
 # [filings]: the local filings index (no-vault mode), new in rag-engine 0.2.0. [local] brings [onnx].
 # 0.2.1: the chunker keeps the text 0.2.0 lost (indexer.TEXT_FIX).
 filings = ["myopenfund-rag-engine[local,graph]>=0.2.1,<0.3"]
-# [market]: the market_prices tool (market-data's Python API: prices, effective_precedence). The reader
+# [market]: market_prices and market_etfs (market-data's Python API). The reader
 # extra of open-data-store reads the store (server profile). Same open-data-store range as [companies].
 market = [
-  # 0.4.0: price_history, which the [backtest] extra reads through quant-lab.
+  # 0.4.0: the ETF catalogue in plain words, its search and price_spans (market_etfs), and price_history, which
+  # the [backtest] extra reads through quant-lab.
   "myopenfund-market-data>=0.4.0,<0.5",
+  "myopenfund-open-data-store[reader]>=0.6.0,<0.7",
+]
+# [macro]: the macro_* tools (macro-data's Python API: search, read, live).
+macro = [
+  "myopenfund-macro-data>=0.1.0,<0.2",
   "myopenfund-open-data-store[reader]>=0.6.0,<0.7",
 ]
 # [backtest]: test a trading idea (quant-lab runs the test; its [market] extra reads the prices).

@@ -25,7 +25,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: pyproject.toml
-      - run: pip install -e ".[vault,companies,rag,filings,market,backtest,dev]"
+      - run: pip install -e ".[vault,companies,rag,filings,market,macro,backtest,dev]"
       - run: ruff check .
       - run: python -m pytest -q
   # The versions the deployment installs: constraints.txt (README, "Pinned versions"). The job above
@@ -42,7 +42,7 @@ jobs:
             pyproject.toml
             constraints.txt
             build-constraints.txt
-      - run: pip install -c constraints.txt --build-constraint build-constraints.txt -e ".[vault,companies,rag,filings,market,backtest,dev]"
+      - run: pip install -c constraints.txt --build-constraint build-constraints.txt -e ".[vault,companies,rag,filings,market,macro,backtest,dev]"
       - run: python scripts/check_constraints.py
       - run: python scripts/check_constraints.py --build
       - run: python -m pytest -q
@@ -96,7 +96,7 @@ jobs:
       - name: Smoke install in a fresh venv
         run: |
           python -m venv "$RUNNER_TEMP/smoke"
-          "$RUNNER_TEMP/smoke/bin/pip" install "$(ls "$PWD"/dist/*.whl)[vault,companies,rag,filings,market]"
+          "$RUNNER_TEMP/smoke/bin/pip" install "$(ls "$PWD"/dist/*.whl)[vault,companies,rag,filings,market,macro]"
           cd "$RUNNER_TEMP"
           export ORT_DISABLE_TELEMETRY=1
           "$RUNNER_TEMP/smoke/bin/python" -c "import myopenfund_mcp; print(myopenfund_mcp.__file__)"

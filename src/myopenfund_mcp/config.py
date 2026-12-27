@@ -32,6 +32,8 @@ CACHE_MODES = ("on", "off")  # MOF_CACHE
 # MOF_MARKET_SOURCE: where market_prices reads (MCP chantier 3 Q9): auto = the store when it holds the rows,
 # else a live fetch with the caller's own key | store | live
 MARKET_SOURCES = ("auto", "store", "live")
+#: MOF_MACRO_SOURCE: where the macro tools read, the same three modes
+MACRO_SOURCES = MARKET_SOURCES
 # rag-engine's ONNX execution providers (OnnxEmbedder `provider`); written out, like the modes above.
 ONNX_PROVIDERS = ("cpu", "coreml")
 #: Largest MOF_SEC_MAX_RPS: SEC's fair-access limit is 10 requests per second.
@@ -440,6 +442,12 @@ class Settings:
     # (file sources, then the adapters of MOF_MARKET_ADAPTERS, then the rest). Checked against the store's
     # declarations at call time ([unknown_source]).
     market_precedence: tuple[str, ...] = ()
+    macro_source: str = "auto"  # MOF_MACRO_SOURCE: auto | store | live
+    macro_default_periods: int = 24  # MOF_MACRO_DEFAULT_PERIODS: latest periods given when a call has no start
+    macro_max_rows: int = 2000  # MOF_MACRO_MAX_ROWS: rows per macro result (refused above, never cut)
+    macro_live_timeout_s: int = 90  # MOF_MACRO_LIVE_TIMEOUT_S: time budget of a live macro read
+    macro_live_concurrency: int = 1  # MOF_MACRO_LIVE_CONCURRENCY: as MOF_MARKET_LIVE_CONCURRENCY
+
     # MOF_BACKTEST_DIR: absolute path of the plans, runs, reports and counts of tries; None = the platform's
     # data folder, found by backtest_path() when needed
     backtest_dir: str | None = None
@@ -571,6 +579,11 @@ class Settings:
             market_live_timeout_s=_int(env, "MOF_MARKET_LIVE_TIMEOUT_S", 60, maximum=3600),
             market_live_concurrency=_int(env, "MOF_MARKET_LIVE_CONCURRENCY", 1, maximum=16),
             market_precedence=_source_codes(env, "MOF_MARKET_PRECEDENCE"),
+            macro_source=_get(env, "MOF_MACRO_SOURCE") or "auto",
+            macro_default_periods=_int(env, "MOF_MACRO_DEFAULT_PERIODS", 24, maximum=10_000),
+            macro_max_rows=_int(env, "MOF_MACRO_MAX_ROWS", 2000, maximum=1_000_000),
+            macro_live_timeout_s=_int(env, "MOF_MACRO_LIVE_TIMEOUT_S", 90, maximum=3600),
+            macro_live_concurrency=_int(env, "MOF_MACRO_LIVE_CONCURRENCY", 1, maximum=16),
             backtest_dir=_get(env, "MOF_BACKTEST_DIR"),
             backtest_data_dir=_get(env, "MOF_BACKTEST_DATA_DIR"),
             backtest_concurrency=_int(env, "MOF_BACKTEST_CONCURRENCY", 1, maximum=64),
@@ -589,6 +602,12 @@ class Settings:
         if settings.market_source == "store" and not settings.companies_catalog:
             raise ConfigError("MOF_MARKET_SOURCE=store requires MOF_COMPANIES_CATALOG "
                               "(and MOF_COMPANIES_DATA_ROOT): market prices are read from the same store")
+        if settings.macro_source not in MACRO_SOURCES:
+            raise ConfigError(f"MOF_MACRO_SOURCE must be one of {', '.join(MACRO_SOURCES)}, "
+                              f"got {settings.macro_source!r}")
+        if settings.macro_source == "store" and not settings.companies_catalog:
+            raise ConfigError("MOF_MACRO_SOURCE=store requires MOF_COMPANIES_CATALOG "
+                              "(and MOF_COMPANIES_DATA_ROOT): macro data is read from the same store")
         if settings.companies_source not in COMPANIES_SOURCES:
             raise ConfigError(f"MOF_COMPANIES_SOURCE must be one of {', '.join(COMPANIES_SOURCES)}, "
                               f"got {settings.companies_source!r}")

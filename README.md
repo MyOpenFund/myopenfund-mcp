@@ -257,13 +257,13 @@ python -m venv .venv
 The extras pick the toolsets: `[vault]` (documents and pipeline health), `[companies]` (company data:
 `pip install "myopenfund-mcp[companies]"`), `[rag]` (passage search: `pip install "myopenfund-mcp[rag]"`)
 `[filings]` (the filing-text tools over a local index, with `[companies]`:
-`pip install "myopenfund-mcp[companies,filings]"`) and `[market]` (share prices: `market_prices`),
-combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`:
-a client that installs it from there runs `uvx --with "myopenfund-mcp[vault,companies,rag,filings,market]"
+`pip install "myopenfund-mcp[companies,filings]"`) and `[market]` (share prices: `market_prices`; ETFs: `market_etfs`)
+and `[macro]` (official statistics: `macro_*`), combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`:
+a client that installs it from there runs `uvx --with "myopenfund-mcp[vault,companies,rag,filings,market,macro]"
 myopenfund-mcp==<version>` (every extra, about 1 GB installed on the first start: allow the client's start-up
 timeout for it, or run that command once by hand; a toolset still mounts only once its variables are set) and asks for
 the variables of `server.json`: `MOF_SEC_CONTACT` (required: the company tools without any infrastructure),
-then, optionally, `TIINGO_API_KEY` / `MASSIVE_API_KEY` for live prices and the store, vault and rag variables of
+then, optionally, `TIINGO_API_KEY` / `MASSIVE_API_KEY` for live prices, `FRED_API_KEY` for live macro statistics and the store, vault and rag variables of
 [Configuration and limits](https://github.com/MyOpenFund/myopenfund-mcp#configuration-and-limits). The PyPI distribution is `myopenfund-mcp`; the
 command (`myopenfund-mcp`), the import name (`myopenfund_mcp`) and the repository name are unchanged. The
 MyOpenFund packages it builds on (`myopenfund-vault-query`, `myopenfund-open-data-store`,
@@ -448,7 +448,7 @@ the ones the CI tested:
   (`python:3.13.<patch>-slim-<debian>@sha256:...`); the variant without a built image in
   `compose.example.yaml` uses the same value. The image's Python and pip come with it.
 - **PyPI runtime dependencies**: [`constraints.txt`](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/constraints.txt), the exact version of every
-  dependency of `[vault,companies,rag,filings,market,backtest]` on that image (fastmcp and everything below it), passed with
+  dependency of `[vault,companies,rag,filings,market,macro,backtest]` on that image (fastmcp and everything below it), passed with
   `-c`.
 - **Build backend**: this package is built from source at every install of the image, in an isolated
   build environment that `-c` does not reach; [`build-constraints.txt`](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/build-constraints.txt) pins its
@@ -1119,9 +1119,9 @@ them `0700` for its own uid). Configuration:
 
 ### Market prices
 
-`market_prices` (namespace `market`) is mounted whenever the `[market]` extra is installed, with no setting
+`market_prices` and `market_etfs` (namespace `market`) are mounted whenever the `[market]` extra is installed, with no setting
 needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` 0.4 and
-`myopenfund-open-data-store` 0.6, from PyPI). Without the extra the server starts without the tool
+`myopenfund-open-data-store` 0.6, from PyPI). Without the extra the server starts without them
 (`server_info` reports `"market": "not installed"`), unless `MOF_MARKET_SOURCE` asks for `store` or `live`,
 which refuses to start. Reading the store (mode `store`, or `auto` with a store) also needs the `[companies]`
 extra and `MOF_COMPANIES_CATALOG`: the market datasets live in the same store as the datasets tools. The
@@ -1131,7 +1131,16 @@ computed here.
 | Tool | What it does |
 |---|---|
 | `market_prices` | Daily prices of up to `MOF_MARKET_MAX_INSTRUMENTS` instruments from `start` to `end` (ISO dates, inclusive), `adjust` `raw` (close, volume, currency) or `total_return` (an index based 1.0 on the first session of the range with a price). `instruments`: tickers, live or from the store, plain or qualified by their exchange (`"SAP GY"`); ISINs, FIGIs, CIKs and `mof:` instrument ids resolve through the store only; in the store a ticker names whoever held it over the requested range (its end, then its start, then today), a delisted company included (a live source takes tickers: a CIK, a `mof:` id or a `source:symbol` is never sent to it, `[market_unknown_instrument]`; a FIGI goes as typed and the provider answers). `source`: one source code to read alone (`tiingo`, `massive`, one of your own file sources, ...: the `sources` dataset lists them); live fetches take `tiingo` (default) or `massive`. `mode`: `auto`, `store` or `live` (omitted = `MOF_MARKET_SOURCE`). `as_of`: a point in time (ISO 8601, UTC without an offset; omitted = now), see below. |
+| `market_etfs` | Which ETFs are available, among the 120 US-listed ETFs of market-data's catalogue `mof_etf_v1`. `query`: what the ETF should hold, in English words ("long US Treasuries", "iShares gold", "Japan"); every word must match, and what a fund leaves out ("ex US") does not count. `asset_class`: `equity`, `fixed_income`, `commodity`, `currency`, `real_estate` or `multi_asset`. Without either, the whole list in short (`available`: each exposure and its tickers); it also comes when nothing matches. See below. |
 
+- **ETFs (`market_etfs`).** Needs no store and no key: the list is data of the market-data package. Each ETF gives its
+  exposure in plain words, class, region, issuer, `index` (the one tracked today; null = not verified), legal form,
+  `futures_based`, and `prices`: `from` `store` with, per source, the first and last session it holds
+  (`first_session` is the first day with a price there, not the ETF's launch), or `from` `live` with the default live
+  source, whose first session is known only once fetched (null), or `from` null (mode `store`, not held).
+  `live_key_configured` says whether that source's key is set. It follows `MOF_MARKET_SOURCE`; a store that cannot be
+  read never hides the list (`store_error`: the code). `chosen_on` and `selection_note` state that the list was chosen
+  after the fact: a backtest over it carries that bias.
 - **One owner per install.** Every row of the store is served to every caller of the deployment, whatever
   its source: the store's `sources` dataset describes each source's licence (see the datasets tools above)
   and never gates. What may be shared, and with whom, is the owner's call: a deployment that serves other
@@ -1212,6 +1221,46 @@ for an input fetched live (a live row does not say when its close became known).
 - **Removed settings.** `MOF_MARKET_RESTRICTED_ALLOW`, `MOF_MARKET_NO_RESTRICTED_CLIENTS` and
   `MOF_MARKET_TOOL_ONLY_SOURCES` (an earlier draft's per-client gate) no longer exist: a value left in a
   deployment's environment is ignored, with one warning at start naming it.
+
+### Macro statistics
+
+The `macro_*` tools are mounted whenever the `[macro]` extra is installed (`myopenfund-macro-data`). They call its
+public Python API, the same as a notebook: nothing is computed here. Live reads need `FRED_API_KEY` (free) in the
+server's environment for the US series; `macro_catalog`, the calendars and the euro-area series need none.
+
+| Tool | What it does |
+|---|---|
+| `macro_catalog` | Which series exist, found in English words (`query`: "euro area inflation", "US jobs"); every word must match. Each series says whether it can be read without a store (`live`) and whether this server's store lists it (`in_store`). |
+| `macro_series` | The values of one series: `series_id` (or any FRED code), `start`, `end`, `as_of`, `view` (`asof`, or `first_release`: the first value published), `allow_tier_c`, `mode`. Without `start`, the last `MOF_MACRO_DEFAULT_PERIODS` periods, and `earlier_periods` counts the others. |
+| `macro_calendar` | Official release dates between two days (BLS, BEA, Eurostat): `start`, `end`, `release_id`, `as_of`, `mode`. |
+| `macro_surprises` | For each release, the first published figure, what was expected just before, and the difference: `series_id`, `start`, `end`, `method` (`naive`, `nowcast`, `survey`), `as_of`, `mode`. |
+
+- **Where a call reads.** `store` (the store of `MOF_COMPANIES_CATALOG`), `live` (the official sources, nothing
+  stored) or `auto` (default, `MOF_MACRO_SOURCE`): the store when it holds the series, else live with a `reason`. For
+  the calendar, `auto` is live, or the store with a past `as_of`.
+- **Dates.** `period` is what the number is about, `known_at` when it became public; `known_at_kind` says whether
+  that time is official (`published`), worked out from the release rule (`estimated`) or when we first saw the value
+  (`collected`). A live read dates releases by rule: a store with captured calendars can date one an hour or a day
+  later, never earlier.
+- **Point in time (`as_of`).** Only what was known then: a revised figure comes back as it stood
+  that day. A live read honours a past `as_of` for the sources that keep every version (FRED, the ECB's
+  real-time database), and refuses it for those that serve today's values only (`[macro_live_unsupported]`). With
+  `as_of`, a store that fails is an error, never replaced by a live read. The description of the series, the dating
+  rules and the corrected dates are read as they stand now.
+- **What is not said is written.** `findings` holds what macro-data reports: periods withheld, corrected dates,
+  sources that disagree, parts of the history not read. Tier C values (today's values standing for a history nobody
+  captured) are withheld and counted, unless `allow_tier_c` is true; each such row then says `pit_tier` `C`.
+- **Calendar limits.** Only `releases_covered` are known: another release is unknown, not absent. A calendar that
+  could not be read is in `missing`; the BLS one (US jobs, CPI) needs `MACRO_DATA_CONTACT_EMAIL`, sent to BLS only. In
+  a store, a release moved to another day can still show on its first day; `event_status` `unconfirmed` means its
+  time has passed and the calendar did not confirm it.
+- **Surprises.** `naive` is a simple statistical forecast from the series' own past, **not** the analysts' consensus;
+  `nowcast` and `survey` are read from the store only. `actual` is measured as `measured_as` says (a monthly change
+  in percent, for example). Live euro-area surprises and first releases are refused: the flash estimates that give
+  their first figure are read by macro-data's own job.
+- **Bounds.** At most `MOF_MACRO_MAX_ROWS` rows (refused, never cut); `MOF_MACRO_LIVE_CONCURRENCY` live reads at once
+  (`[macro_busy]`), each within `MOF_MACRO_LIVE_TIMEOUT_S`. A live read takes 10 to 90 seconds: allow for it in the
+  client's own tool-call timeout. One past its time keeps its slot until it ends.
 
 ### Backtests
 
@@ -1323,6 +1372,11 @@ branch on the code and show the message.
 | `market_ambiguous_instrument` | An input names several instruments in the store; the message lists each candidate (qualified tickers, name, ISIN, composite FIGI, life). | Ask the user which one they mean (never pick), then pass its qualified ticker, ISIN, FIGI or instrument id. |
 | `market_busy` | `MOF_MARKET_LIVE_CONCURRENCY` live fetches are already running (an abandoned, timed-out one included until it ends). Answered at once, never queued. | Retry in a moment. |
 | `market_no_data` | No price in the range: from the `source=` asked for, or from the live source. | Widen the range or try another source. |
+| `macro_key_missing` | A live macro read needs FRED and the server has no `FRED_API_KEY`. | Set it (free) and restart. |
+| `macro_unknown_series` | No series and no FRED code of that name. | Find the `series_id` with `macro_catalog`. |
+| `macro_live_unsupported` | A live read cannot answer, or would mislead; the message says why. | Read a store, or change what the message names. |
+| `macro_no_surprise` | The series has no surprise of that `method`; the message lists those it has. | Use one of them. |
+| `macro_busy` | `MOF_MACRO_LIVE_CONCURRENCY` live macro reads are already running. | Call again in a moment. |
 | `unknown_plan` | No backtest plan of yours has that id (another client's plan gets the same answer). | Prepare the backtest again. |
 | `plan_changed` | The files of a backtest plan are no longer the ones it was prepared with. | Prepare the backtest again. |
 | `unknown_run` | No backtest run of yours has that id (another client's run gets the same answer). | Use the `run_id` the run was started with. |
@@ -1471,6 +1525,13 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_MARKET_SOURCE` | `auto` | Where `market_prices` reads when a call gives no `mode`: `auto` (the store when it holds the rows, else a live fetch), `store` (needs `MOF_COMPANIES_CATALOG` and the `[companies]` extra) or `live`. `store` or `live` without the `[market]` extra refuses to start. |
 | `MOF_MARKET_PRECEDENCE` | unset | Source codes (comma-separated) in the order `market_prices` takes a session's price from the store when several sources have one: the first with a row wins per instrument and session, so one series spans your own history, then a daily provider. Sources it leaves out follow in market-data's order (file sources, then the adapters in the order of market-data's `MOF_MARKET_ADAPTERS`, read from the server's environment, then the rest); unset, that order alone. Two file sources on one instrument that it leaves unordered are `[ambiguous_source]`. Only the code format is checked at start; a code the store neither declares nor holds is `[unknown_source]` at call time. `source=` in a call still reads one source only. |
 | `MOF_MARKET_LIVE_CONCURRENCY` | `1` | Live market-data fetches running at once (1-16); one more is `[market_busy]`, never queued. A timed-out fetch keeps its slot until its thread ends. |
+| `MOF_MACRO_SOURCE` | `auto` | Where the macro tools read when a call gives no `mode`: `auto`, `store` (needs `MOF_COMPANIES_CATALOG`) or `live`. |
+| `MOF_MACRO_DEFAULT_PERIODS` | `24` | Latest periods given by `macro_series` and `macro_surprises` without `start` (1-10000). |
+| `MOF_MACRO_MAX_ROWS` | `2000` | Rows per macro result (1-1000000); more is refused, never cut. |
+| `MOF_MACRO_LIVE_TIMEOUT_S` | `90` | Time budget of a live macro read (1-3600). |
+| `MOF_MACRO_LIVE_CONCURRENCY` | `1` | Live macro reads running at once (1-16); one more is `[macro_busy]`. |
+| `FRED_API_KEY` | unset | Your own FRED key, read by macro-data for live US series. Never a tool argument, never shown. |
+| `MACRO_DATA_CONTACT_EMAIL` | unset | Contact address sent to BLS only, which serves its calendar to identified clients. |
 | `MOF_MARKET_MAX_INSTRUMENTS` | `10` | Instruments per `market_prices` call (1-100); more is refused. |
 | `MOF_MARKET_MAX_ROWS` | `5000` | Rows per `market_prices` result (1-1000000); more is refused, never cut (`MOF_MCP_MAX_RESULT_CHARS` applies too). |
 | `MOF_MARKET_LIVE_TIMEOUT_S` | `60` | Time budget of one live market-data fetch, in seconds (1-3600); then `[timeout]`. A wait the provider's budget asks for beyond the time left is `[limit_exceeded]` at once, never slept. |
@@ -1508,7 +1569,8 @@ schema, to help models call them correctly.
 - `rag_search`: cited passage search over the embedded corpus.
 - `companies_*`: identity resolution, reported fundamentals and raw XBRL facts (point in time with
   `as_of`), filings fetched, indexed and searched on demand; `datasets_*` over the MyOpenFund data library.
-- `market_prices`: daily prices, raw or total return.
+- `market_prices`: daily prices, raw or total return; `market_etfs`: which ETFs are available, in ordinary words.
+- `macro_*`: official macro statistics, release calendar and surprises, point in time.
 - Agent Skills (`skill://` resources): base skills and recipes for common analyst questions.
 
 **Later**:
@@ -1521,7 +1583,7 @@ schema, to help models call them correctly.
 
 ```bash
 python -m venv .venv
-.venv/bin/pip install -e ".[vault,companies,rag,filings,market,backtest,dev]"
+.venv/bin/pip install -e ".[vault,companies,rag,filings,market,macro,backtest,dev]"
 .venv/bin/ruff check .
 .venv/bin/python -m pytest -q
 ```
