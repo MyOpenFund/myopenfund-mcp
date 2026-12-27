@@ -387,8 +387,8 @@ class Preparer:
                                                        "all these instruments: give file, or another idea_id to "
                                                        "use market prices")
                 origin = replace(origin, instruments=request.instruments)
-            elif refresh:
-                origin = replace(origin, until=_today().isoformat())
+            else:
+                origin = replace(origin, until=_today().isoformat())  # the day of the read, if there is one
         elif request.instruments:
             unlike = [n for n in request.instruments if TICKER.fullmatch(n) is None]
             if unlike:

@@ -684,6 +684,8 @@ async def test_an_end_in_the_future_does_not_read_the_provider_each_time(setting
         assert len(market.calls) == 1  # that day was read
         await call(c, "prepare", signal=RULE, idea_id="fut", end=later)
         assert len(market.calls) == 2  # a week more has traded, and the person asked for it
+        await call(c, "prepare", signal=RULE, idea_id="fut")
+        assert len(market.calls) == 2  # and that week was read, not the same days again
 
 
 async def test_a_damaged_plan_does_not_block_its_idea(settings, market):
