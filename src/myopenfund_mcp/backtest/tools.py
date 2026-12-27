@@ -29,11 +29,11 @@ from pydantic import Field
 from ..auth import tier_check
 from ..config import Settings
 from ..errors import INVALID_ARGUMENT, NOT_CONFIRMED, RUN_NOT_COMPLETED, tool_error
-from ..inputs import MAX_INSTRUMENTS, Name
+from ..inputs import MAX_BLOCK_KEYS, MAX_INSTRUMENTS, Block, Name
 from ..paging import cap_result, jsonable
 from .jobs import JobPool, JobRunner, child_env
 from .plans import Plan, PlanStore, plan_changed, store_for
-from .prepare import ASK_ID, IDEA_ID, Preparer, Request, check_draft, coded, new_idea_id
+from .prepare import ASK_ID, IDEA_ID, Preparer, Request, check_draft, coded, new_idea_id, to_beat
 
 log = logging.getLogger("myopenfund_mcp.backtest")
 
@@ -96,8 +96,9 @@ tell the person where it stands, then call it again.
 
 When state is "completed", `text` is the answer, in order: copy it as it is, a warning first, before any \
 words of your own. Reason: its sentences \
-say what the figures can and cannot show, and a warning says why they cannot be trusted as they are. Then add the try \
-number, answer.try_number. You may always offer the full report (backtest_report). Of new tests, offer only what \
+say what the figures can and cannot show, and a warning says why they cannot be trusted as they are. "Does it make \
+money?" and "Does it beat ...?" are two questions, each with its own answer: a yes to one is not a yes to the other. \
+Then add the try number, answer.try_number. You may always offer the full report (backtest_report). Of new tests, offer only what \
 answer.next offers, in the words of its `plain`. Reason: trying versions until one looks good is how a backtest finds luck. `do_next` is for you."""
 
 REPORT = """The full report of a completed test, as a page. Call it when the person asks to open or see the report. \
@@ -139,10 +140,15 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
     @tools.tool(auth=act, description=PREPARE, annotations={
         "readOnlyHint": False, "destructiveHint": False, "openWorldHint": True})  # refresh_data reads again
     async def prepare(
-        signal: Annotated[dict[str, Any], Field(description=SIGNAL)],
+        signal: Annotated[Block, Field(description=SIGNAL)],
         instruments: Annotated[list[Name] | None, Field(max_length=MAX_INSTRUMENTS, description=(
             "Tickers, for example [\"SPY\"]. For an index, the ticker of a fund that follows it. With a file that has no "
             "instrument column, one name for what it holds, for example [\"FUND\"]"))] = None,
+        benchmark: Annotated[Name | None, Field(description=(
+            "What the idea must beat, only if the person wants to beat something: one ticker, for example \"SPY\" for the S&P 500. "
+            "The test then answers \"does it beat SPY?\" beside \"does it make money?\". Its prices are found for you, and it is "
+            "compared with, not bought: do not add it to instruments, unless the idea buys it too. If their words leave it "
+            "open, ask them, or omit it"))] = None,
         file: Annotated[str | None, Field(max_length=4096, description=(
             "The person's own prices instead of tickers: the path of a CSV or Parquet file with columns date "
             "(2024-03-31) and close. Pass it as the person wrote it: this server looks for a bare name in its own data "
@@ -151,26 +157,27 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
         start: Annotated[dt.date | None, Field(description=(
             "First day, only if the person gave one. Omitted: the longest history there is"))] = None,
         end: Annotated[dt.date | None, Field(description="Last day, only if the person gave one")] = None,
-        brief: Annotated[dict[str, Any] | None, Field(description=(
+        brief: Annotated[Block | None, Field(description=(
             "reason: why the idea would earn money, only if the person said it, in their words. Do not write one "
             "yourself, nor repeat the rule: the recap quotes it as theirs. asked_for: what they said they want to see first, "
             "omitted if they did not say, among cagr, volatility, max_drawdown, sharpe_naive, sortino, calmar, hit_rate, turnover_annual, costs. decided: "
             "\"default\" for each choice that is yours, by its place: {\"start\": \"default\", \"costs_bp\": "
             "\"default\"}"))] = None,
-        portfolio: Annotated[dict[str, Any] | None, Field(description=(
+        portfolio: Annotated[Block | None, Field(description=(
             "How the money is shared. Omit it with conditions: equal shares. With a score: "
             "{\"top_k\": {\"k\": 10}}"))] = None,
-        schedule: Annotated[dict[str, Any] | None, Field(description=(
+        schedule: Annotated[Block | None, Field(description=(
             "How often it decides. Omitted: every day. {\"weekly\": \"fri\"} or {\"monthly\": \"last\"}"))] = None,
         costs_bp: Annotated[float | None, Field(ge=0, le=1000, description=(
             "Cost of each trade in basis points, only if the person gave one. Omitted: 5"))] = None,
-        other_settings: Annotated[dict[str, Any] | None, Field(description=(
-            "Rarely needed, other blocks of the sheet: evaluation, hypothesis, cash, execution, universe. Example: "
+        other_settings: Annotated[Block | None, Field(description=(
+            "Rarely needed, other blocks of the sheet: evaluation, hypothesis, cash, execution, universe. What to beat goes in "
+            "benchmark. Example: "
             "{\"evaluation\": {\"useful_gain\": 0.02}}"))] = None,
         idea_id: Annotated[str | None, Field(max_length=60, description=(
             "The idea_id of the earlier version of the same idea. For a new idea, a short name such as "
             "\"bollinger-spy\""))] = None,
-        columns: Annotated[dict[str, str] | None, Field(description=(
+        columns: Annotated[Annotated[dict[Name, Name], Field(max_length=MAX_BLOCK_KEYS)] | None, Field(description=(
             "With file: the file's own column names, for example {\"close\": \"Dernier\"}"))] = None,
         currency: Annotated[str | None, Field(max_length=10, description="With file: its currency. Omitted: USD")] = None,
         trust_splits: Annotated[bool, Field(description=(
@@ -186,13 +193,14 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
                                                "tickers, or omit instruments")
         if file is None and (columns or currency or trust_splits):
             raise tool_error(INVALID_ARGUMENT, "columns, currency and trust_splits go with file")
+        beat, other = to_beat(benchmark, other_settings)
         names = None if instruments is None else tuple(dict.fromkeys(name.strip() for name in instruments))
         if idea_id is not None and IDEA_ID.fullmatch(idea_id) is None:
             raise tool_error(INVALID_ARGUMENT, "idea_id takes letters, digits, - and _ (60 at most), for example "
                                                "bollinger-spy")
         request = Request(
             idea_id=idea_id or new_idea_id(signal, portfolio, names, file), signal=signal, portfolio=portfolio,
-            schedule=schedule, other=other_settings, brief=brief, instruments=names, file=file, columns=columns,
+            schedule=schedule, other=other, benchmark=beat, brief=brief, instruments=names, file=file, columns=columns,
             named=idea_id is not None, currency=currency, trust_splits=trust_splits, start=start and start.isoformat(),
             end=end and end.isoformat(), costs_bp=costs_bp, accept_slow=accept_slow)
         store = mine()

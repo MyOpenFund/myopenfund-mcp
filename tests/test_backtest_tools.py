@@ -161,11 +161,8 @@ async def test_the_answer_is_there_after_the_server_restarts(settings, tmp_path)
 
 
 def answer_lines(answer):
-    """The questions a result answers before "Can we conclude?", each with its answer: apart since quant-lab 0.1.1, in
-    one sentence before."""
-    if "questions" in answer:
-        return [line for q in answer["questions"] for line in (q["question"], q["text"])]
-    return ["Does it gain?", answer["gain"]]
+    """The questions a result answers before "Can we conclude?", each with its answer."""
+    return [line for q in answer["questions"] for line in (q["question"], q["text"])]
 
 
 async def test_a_warning_is_said_before_any_figure(settings, tmp_path, monkeypatch):
@@ -401,6 +398,92 @@ async def test_an_instrument_without_prices_is_a_question(settings, market):
         assert none["plan_id"] is None and "without" not in none["questions"][0]
         assert (await refused(c, "prepare", signal=RULE, idea_id="new")).startswith("[invalid_argument]")
     assert nothing_ran(settings)
+
+
+def row(recap, what):
+    return next(line for line in recap.splitlines() if line.startswith(f"| {what} |"))
+
+
+@pytest.mark.parametrize("args", [
+    {"benchmark": "SPY"}, {"benchmark": " SPY "}, {"other_settings": {"hypothesis": {"benchmark": "SPY"}}},
+    {"other_settings": {"hypothesis": {"benchmark": {"entity": "SPY"}}}},
+    {"benchmark": "SPY", "other_settings": {"hypothesis": {"benchmark": "SPY"}, "evaluation": {"useful_gain": 0.02}}}])
+async def test_what_to_beat_is_read_by_itself_and_not_bought(settings, market, args):
+    market.live = {"QQQ", "SPY"}
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, instruments=["QQQ"], **args)
+        assert row(plan["recap"], "Instruments") == "| Instruments | QQQ (SPY: only to compare) | you |"
+        assert row(plan["recap"], "The question") == "| The question | does it beat SPY? | you |"
+        run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+        answer = (await finished(c, run_id))["answer"]
+    assert sorted(name for _, name in market.calls) == ["QQQ", "SPY"]
+    assert [q["question"] for q in answer["questions"]] == ["Does it beat SPY?", "Does it make money?"]
+
+
+async def test_an_index_the_idea_buys_too_is_bought(settings, market):
+    """Five funds, one of them the index to beat: quant-lab alone would leave it out of what is bought."""
+    market.live = {"QQQ", "SPY"}
+    async with Client(build_server(settings)) as c:
+        both = await call(c, "prepare", signal=RULE, instruments=["QQQ", "SPY"], benchmark="SPY")
+        itself = await call(c, "prepare", signal=RULE, instruments=["SPY"], benchmark="SPY", idea_id="itself")
+    assert row(both["recap"], "Instruments") == "| Instruments | QQQ, SPY | you |"
+    assert row(itself["recap"], "Instruments") == "| Instruments | SPY | you |"
+    assert "does it beat SPY?" in both["recap"] and "does it beat SPY?" in itself["recap"]
+
+
+async def test_a_version_may_add_or_drop_what_to_beat(settings, market):
+    market.live = {"QQQ", "SPY"}
+    async with Client(build_server(settings)) as c:
+        first = await call(c, "prepare", signal=RULE, instruments=["QQQ"], idea_id="i")
+        beat = await call(c, "prepare", signal=RULE, benchmark="SPY", idea_id="i")  # the instruments are remembered
+        again = await call(c, "prepare", signal=RULE, idea_id="i")
+        mine = await call(c, "prepare", signal=RULE, benchmark="SPY", brief={"decided": {"benchmark": "default"}}, idea_id="i")
+    assert "SPY" not in first["recap"] and "does it beat SPY?" in beat["recap"]
+    assert row(again["recap"], "Instruments") == "| Instruments | QQQ | you |" and "does it beat" not in again["recap"]
+    assert row(mine["recap"], "The question").endswith("| default |")
+    assert [name for _, name in market.calls].count("SPY") == 1  # read once for all the versions
+
+
+async def test_nothing_to_beat_is_a_question(settings, tmp_path, market):
+    market.live = {"QQQ"}
+    async with Client(build_server(settings)) as c:
+        absent = await call(c, "prepare", signal=RULE, instruments=["QQQ"], benchmark="SPY")
+        one = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"], benchmark="SPY")
+        for args, says in (({"benchmark": "SPY", "other_settings": {"hypothesis": {"benchmark": "QQQ"}}}, "two things to beat"),
+                           ({"benchmark": " "}, "one ticker"), ({"benchmark": "../etc"}, "not a ticker"),
+                           ({"other_settings": {"hypothesis": {"benchmark": ["SPY"]}}}, "one ticker")):
+            assert says in await refused(c, "prepare", signal=RULE, instruments=["QQQ"], **args)
+    for result, why in ((absent, "SPY"), (one, "the file does not hold it")):
+        assert result["state"] == "questions" and result["plan_id"] is None
+        (question,) = result["questions"]
+        assert "No prices for SPY, which the idea must beat" in question and why in question
+        assert {r["asked"]: r["found"] for r in result["coverage"]}["SPY"] is False
+    assert "FUND" not in one["questions"][0]
+
+
+async def test_a_file_may_hold_what_to_beat(settings, tmp_path):
+    lines = ["date,instrument,close"]
+    for name, step in (("FUND", 0.01), ("INDEX", 0.02)):
+        lines += [f"{d.isoformat()},{name},{p}" for d, p in zip(DAYS, closes(len(DAYS), step), strict=True)]
+    path = tmp_path / "both.csv"
+    path.write_text("\n".join(lines) + "\n")
+    async with Client(build_server(settings)) as c:
+        named = await call(c, "prepare", signal=RULE, file=str(path), instruments=["FUND"], benchmark="INDEX")
+        rest = await call(c, "prepare", signal=RULE, file=str(path), benchmark="INDEX", idea_id="rest")
+    for plan in (named, rest):
+        assert "| Instruments | FUND (INDEX: only to compare) |" in plan["recap"] and "does it beat INDEX?" in plan["recap"]
+
+
+async def test_the_blocks_of_a_draft_are_bounded_in_the_schema(settings, market):
+    async with Client(build_server(settings)) as c:
+        schema = {t.name: t for t in await c.list_tools()}["backtest_prepare"].input_schema["properties"]
+        for name in ("signal", "brief", "portfolio", "schedule", "other_settings", "columns"):
+            block = next((s for s in schema[name].get("anyOf", ()) if s.get("type") == "object"), schema[name])
+            assert block["maxProperties"] == 50 and block["propertyNames"]["maxLength"] == 200, name
+        many = {f"k{i}": 1 for i in range(51)}
+        assert "[draft" not in await refused(c, "prepare", signal=many, instruments=["SPY"])
+        long = await refused(c, "prepare", signal={"model": {"name": "x" * 30_000}}, instruments=["SPY"])
+    assert "longer than 20000 characters" in long and market.calls == []
 
 
 async def test_a_missing_key_names_the_variable(settings, market):

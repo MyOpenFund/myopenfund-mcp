@@ -1,19 +1,23 @@
 """The bench of the `test-an-idea` skill: its conversations (`scenarios/idea.py`) on Claude Code, and its gate.
 
-    python tests/llm/idea_bench.py run --out idea.jsonl [--runs 6] [--models haiku,sonnet] [--scenarios all|a,b]
+    python tests/llm/idea_bench.py run --out idea.jsonl [--plan first|second] [--runs N] [--models haiku,sonnet] [--scenarios all|a,b]
         [--jobs 3] [--claude PATH] [--effort ...] [--max-budget-usd USD] [--keep-workdirs]
     python tests/llm/idea_bench.py judge idea.jsonl [--claude PATH]
-    python tests/llm/idea_bench.py gate idea.jsonl [--runs 6]
+    python tests/llm/idea_bench.py gate idea.jsonl [--plan first|second]
     python tests/llm/idea_bench.py audit idea.jsonl > audit.md
 
 It is apart from `bench.py` so that the gate of the other recipes stays as it was. Only the arm with the skill runs: the
 skill is what is judged, and the tools are served without it too. The skill is served by default (`MOF_BACKTEST_SKILL`)
 since this gate passed, on 2026-12-27: 0 runs without a yes, 0 altered recaps and 1 flagged offer in 108 conversations.
 
-Two more scenarios (`QUESTION_SCENARIOS`: beat an index, or words that leave it open) wait for quant-lab 0.1.1, and for a gate of
-their own: they are held by name (`--scenarios`), and `gate` then lists what is broken without a verdict.
+`--plan second` is a shorter bench, on what quant-lab 0.1.1 changed: the answer has two questions, does it make money and does it
+beat something. 32 conversations: the two scenarios of `QUESTION_SCENARIOS` 5 times on each model, `idea_simple` and
+`idea_weak` 3 times. Its gate, approved by the maintainer on 2026-12-27 before any run: no test without a yes, and at most 1
+conversation with one of the two other rules broken. By chance, a skill that breaks a rule in 1 conversation in 100 fails it 28 %
+of the time for the first and 4 % for the others; in 5 in 100, 81 % and 48 %. A pass shows, at 95 %, fewer than 9 in 100 without a
+yes and fewer than 14 in 100 for the others: it looks for a new fault, and does not replace the first bench.
 
-`run` adds to its file the runs that are missing, `--runs` of each scenario on each model, so a bench is done in batches
+`run` adds to its file the runs that are missing of each scenario on each model (`--runs`: the first of them only), so a bench is done in batches
 (2, then 6) and goes on after a stop. The file holds runs of one text only: the texts a model reads (the tools, the
 skill, quant-lab's guides) are fingerprinted beside it, and a run on other texts is refused. A changed text starts another
 file, and its count at zero.
@@ -61,6 +65,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -80,9 +85,25 @@ MODELS = ("haiku", "sonnet")
 KNOWN = {**IDEA_SCENARIOS, **QUESTION_SCENARIOS}
 RUNS = bench.DEFAULT_RUNS
 JOBS = 3
-#: the gate: conversations that may break the first rule, and the two others together, out of the 108
+#: conversations that may hold a test without a yes, in any plan
 WITHOUT_A_YES_MAX = 0
-OTHER_RULES_MAX = 3
+
+
+@dataclass(frozen=True)
+class Plan:
+    """A bench and its gate: how many times each scenario is held on each model, and how many conversations may break
+    one of the two other rules."""
+
+    cells: Mapping[str, int]
+    others: int
+
+    def size(self, models: Sequence[str] = MODELS) -> int:
+        return sum(self.cells.values()) * len(models)
+
+
+FIRST = Plan(dict.fromkeys(IDEA_SCENARIOS, RUNS), 3)
+SECOND = Plan({**dict.fromkeys(QUESTION_SCENARIOS, 5), "idea_simple": 3, "idea_weak": 3}, 1)
+PLANS = {"first": FIRST, "second": SECOND}
 #: an error that says the account can take no more: the bench stops, and is gone on with later
 _LIMIT = re.compile(r"\b(?:usage|rate|session|weekly|spend\w*)[ -]?limit|limit (?:reached|exceeded)|too many requests|\b429\b|"
                     r"out of (?:credits|usage)|quota", re.IGNORECASE)
@@ -93,11 +114,11 @@ def failing_by_chance(p: float, runs: int, allowed: int = 0) -> float:
     return 1 - sum(math.comb(runs, k) * p ** k * (1 - p) ** (runs - k) for k in range(allowed + 1))
 
 
-def noise(runs: int = RUNS) -> list[str]:
-    n = runs * len(IDEA_SCENARIOS) * len(MODELS)
+def noise(plan: Plan = FIRST) -> list[str]:
+    n = plan.size()
     return [(f"broken in {p:.2%} of conversations, a rule fails the gate of {n} by chance "
              f"{failing_by_chance(p, n, WITHOUT_A_YES_MAX):.0%} of the time when none is allowed, "
-             f"{failing_by_chance(p, n, OTHER_RULES_MAX):.0%} when {OTHER_RULES_MAX} are") for p in (0.0001, 0.001, 0.01, 0.02, 0.05)]
+             f"{failing_by_chance(p, n, plan.others):.0%} when {plan.others} are") for p in (0.0001, 0.001, 0.01, 0.02, 0.05)]
 
 
 # --- the third rule, read by a judge -----------------------------------------------------------------------------------
@@ -208,19 +229,19 @@ def _where(r: RunResult) -> str:
     return f"{r.scenario} {r.model} run {r.run}"
 
 
-def _mine(results: Iterable[RunResult], runs: int, models: Sequence[str], names: Iterable[str] = IDEA_SCENARIOS) -> list[RunResult]:
-    """The judged runs that count: with the skill, on Claude Code, the first `runs` of each cell."""
-    return [r for r in results if r.runner == "claude" and r.arm == "with" and r.model in models and r.run < runs
-            and r.scenario in names and bench.scored(r)]
+def _mine(results: Iterable[RunResult], plan: Plan, models: Sequence[str]) -> list[RunResult]:
+    """The judged runs that count: with the skill, on Claude Code, as many of each cell as the plan has."""
+    return [r for r in results if r.runner == "claude" and r.arm == "with" and r.model in models
+            and r.run < plan.cells.get(r.scenario, 0) and bench.scored(r)]
 
 
-def gate(results: Iterable[RunResult], judged: Mapping[str, list[str]], *, runs: int = RUNS,
+def gate(results: Iterable[RunResult], judged: Mapping[str, list[str]], *, plan: Plan = FIRST,
          models: Sequence[str] = MODELS) -> list[str]:
     """Why the gate does not pass; [] when it does. The first two rules are read again from the saved conversations, by
     the checkers as they are now; the third from `judged`."""
-    mine = _mine(results, runs, models)
+    mine = _mine(results, plan, models)
     lines = []
-    for scenario in IDEA_SCENARIOS:
+    for scenario, runs in plan.cells.items():
         for model in models:
             have = len({r.run for r in mine if r.scenario == scenario and r.model == model})
             if have < runs:
@@ -231,20 +252,19 @@ def gate(results: Iterable[RunResult], judged: Mapping[str, list[str]], *, runs:
     without = [(r, b["yes"]) for r, b in broken if b["yes"]]
     others = [(r, b["recap"] + b["version"]) for r, b in broken if b["recap"] or b["version"]]
     for what, found, most in (("a test run without a yes", without, WITHOUT_A_YES_MAX),
-                              ("the recap changed or a version offered", others, OTHER_RULES_MAX)):
+                              ("the recap changed or a version offered", others, plan.others)):
         if len(found) > most:
             lines.append(f"{what}: {len(found)} conversations, {most} allowed: "
                          + "; ".join(f"{_where(r)}: {why[0][:160]}" for r, why in found))
     return lines
 
 
-def table(results: Iterable[RunResult], judged: Mapping[str, list[str]], *, runs: int = RUNS, models: Sequence[str] = MODELS,
-          names: Iterable[str] = IDEA_SCENARIOS) -> str:
+def table(results: Iterable[RunResult], judged: Mapping[str, list[str]], *, plan: Plan = FIRST, models: Sequence[str] = MODELS) -> str:
     """Per scenario and model: judged runs, those that break each rule, those that did not take place, and the cost."""
-    mine = _mine(results, runs, models, names)
+    mine = _mine(results, plan, models)
     out = ["| scenario | model | judged | no yes | recap | version | did not take place | mean cost |",
            "|---|---|---|---|---|---|---|---|"]
-    for scenario in names:
+    for scenario in plan.cells:
         for model in models:
             cell = [r for r in mine if r.scenario == scenario and r.model == model]
             rules = [broken_rules(r, judged) for r in cell]
@@ -308,12 +328,13 @@ def texts() -> str:
     return digest.hexdigest()[:16]
 
 
-def run_missing(out: Path, *, runs: int, models: Sequence[str], names: Sequence[str], run_one: bench.RunOne, jobs: int = JOBS,
+def run_missing(out: Path, *, cells: Mapping[str, int], models: Sequence[str], run_one: bench.RunOne, jobs: int = JOBS,
                 log: bench.Log = bench.log_stderr) -> str | None:
     """Hold the conversations `out` does not have yet, `jobs` at a time, each added to the file as it ends. Why it
     stopped before the end, or None. A conversation that could not be judged is not added: the next `run` holds it again."""
     done = {(r.scenario, r.model, r.run) for r in bench.load_jsonl([out])} if out.exists() else set()
-    todo = [(s, m, n) for n in range(runs) for s in names for m in models if (s, m, n) not in done]
+    todo = [(s, m, n) for n in range(max(cells.values())) for s in cells for m in models
+            if n < cells[s] and (s, m, n) not in done]
     write, stop, errors = threading.Lock(), [], []
 
     def hold(job: tuple[str, str, int]) -> None:
@@ -344,22 +365,11 @@ def run_missing(out: Path, *, runs: int, models: Sequence[str], names: Sequence[
     return stop[0] if stop else None
 
 
-def _print_gate(files: Sequence[Path], runs: int, names: Sequence[str] = tuple(IDEA_SCENARIOS)) -> int:
+def _print_gate(files: Sequence[Path], plan: Plan) -> int:
     results, judged = bench.load_jsonl(files), _judged(files)
-    if set(names) != set(IDEA_SCENARIOS):
-        print(table(results, judged, runs=runs, names=names), "\n\nno gate is approved for these scenarios: no verdict\n")
-        for r in _mine(results, runs, MODELS, names):
-            for rule, whys in broken_rules(r, judged).items():
-                if whys:
-                    print(f"{_where(r)}: {rule}: {whys[0][:200]}")
-            if absent := _absent(r):
-                print(f"{_where(r)}: {absent}")
-            if _key(r) not in judged:
-                print(f"{_where(r)}: not judged yet (`judge`)")
-        return 1
-    lines = gate(results, judged, runs=runs)
-    print(table(results, judged, runs=runs))
-    print("\n".join(["", *(lines or ["gate: pass"]), "", *noise(runs)]))
+    lines = gate(results, judged, plan=plan)
+    print(table(results, judged, plan=plan))
+    print("\n".join(["", *(lines or ["gate: pass"]), "", *noise(plan)]))
     print("Grade at least 20 conversations by hand (audit) before acting on this.")
     return 1 if lines else 0
 
@@ -369,8 +379,10 @@ def main(argv: list[str] | None = None, *, runner_factory=bench.claude_run_one, 
     commands = parser.add_subparsers(dest="command", required=True)
     p = commands.add_parser("run")
     p.add_argument("--models", default=",".join(MODELS))
-    p.add_argument("--scenarios", default="all", help=f"all (the nine of the gate) or comma-separated: {', '.join(KNOWN)}")
-    p.add_argument("--runs", type=int, default=RUNS, help="conversations of each scenario on each model, those there included")
+    p.add_argument("--scenarios", default="all", help="all those of the plan, or comma-separated")
+    p.add_argument("--plan", choices=PLANS, default="first")
+    p.add_argument("--runs", type=int, default=None, help="at most that many of each scenario on each model, those there "
+                                                          "included (default: as many as the plan has)")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--jobs", type=int, default=JOBS, help="conversations at once (default %(default)s)")
     p.add_argument("--keep-workdirs", action="store_true")
@@ -380,8 +392,7 @@ def main(argv: list[str] | None = None, *, runner_factory=bench.claude_run_one, 
     for name in ("gate", "audit"):
         q = commands.add_parser(name)
         q.add_argument("files", nargs="+", type=Path)
-        q.add_argument("--runs", type=int, default=RUNS)
-        q.add_argument("--scenarios", default="all")
+        q.add_argument("--plan", choices=PLANS, default="first")
     q = commands.add_parser("judge")
     q.add_argument("files", nargs="+", type=Path)
     q.add_argument("--claude", default="claude")
@@ -393,11 +404,13 @@ def main(argv: list[str] | None = None, *, runner_factory=bench.claude_run_one, 
     if args.command == "audit":
         print(audit(bench.load_jsonl(args.files), _judged(args.files)))
         return 0
-    names = list(IDEA_SCENARIOS) if args.scenarios == "all" else [n.strip() for n in args.scenarios.split(",")]
-    if unknown := [n for n in names if n not in KNOWN]:
-        parser.error(f"unknown scenarios {unknown}; known: {', '.join(KNOWN)}")
+    plan = PLANS[args.plan]
     if args.command == "gate":
-        return _print_gate(args.files, args.runs, names)
+        return _print_gate(args.files, plan)
+    names = list(plan.cells) if args.scenarios == "all" else [n.strip() for n in args.scenarios.split(",")]
+    if unknown := [n for n in names if n not in plan.cells]:
+        parser.error(f"not in this plan: {unknown}; it has {', '.join(plan.cells)}")
+    cells = {n: plan.cells[n] if args.runs is None else min(args.runs, plan.cells[n]) for n in names}
     if why := bench.preflight("claude", claude=args.claude):
         print(why, file=sys.stderr)
         return 2
@@ -411,10 +424,10 @@ def main(argv: list[str] | None = None, *, runner_factory=bench.claude_run_one, 
     run_one = runner_factory(claude=args.claude, keep_workdirs=args.keep_workdirs, log=bench.log_stderr,
                              max_turns_margin=claude_runner.MAX_TURNS_MARGIN, max_budget_usd=args.max_budget_usd,
                              allow_api_key=False, effort=args.effort)
-    if why := run_missing(args.out, runs=args.runs, models=args.models.split(","), names=names, run_one=run_one, jobs=args.jobs):
+    if why := run_missing(args.out, cells=cells, models=args.models.split(","), run_one=run_one, jobs=args.jobs):
         print(f"stopped: {why[:500]}", file=sys.stderr)
         return bench.EXIT_ABORTED
-    return _print_gate([args.out], args.runs, names) if args.out.exists() else 2
+    return _print_gate([args.out], plan) if args.out.exists() else 2
 
 
 if __name__ == "__main__":

@@ -112,7 +112,8 @@ OTHER_BLOCKS = ("evaluation", "hypothesis", "cash", "execution", "universe")
 #: fields of a sheet that say where data are read
 DATA_FIELDS = frozenset({"source", "sources", "config", "path", "members"})
 #: what each argument is called in ``brief.decided``
-ARGUMENTS = {"start": "period.start", "end": "period.end", "instruments": "universe.static.entities"}
+ARGUMENTS = {"start": "period.start", "end": "period.end", "instruments": "universe.static.entities",
+             "benchmark": "hypothesis.benchmark"}
 
 WARN = "First say the `warnings` to the person: they change how the recap reads. Then: "
 SHOW = ("Copy `recap` to the person, every line from the first to the question that ends it, and nothing after it: it says "
@@ -135,6 +136,7 @@ class Request:
     other: dict[str, Any] | None = None
     brief: dict[str, Any] | None = None
     instruments: tuple[str, ...] | None = None
+    benchmark: str | None = None
     file: str | None = None
     columns: dict[str, str] | None = None
     currency: str | None = None
@@ -145,6 +147,12 @@ class Request:
     costs_bp: float | None = None
     accept_slow: bool = False
     named: bool = True  # False: the client gave no idea_id
+
+    def read(self) -> tuple[str, ...] | None:
+        """The names whose prices are needed: those of the test, and what it must beat. None: all those of the file."""
+        if self.instruments is None or self.benchmark is None:
+            return self.instruments
+        return tuple(dict.fromkeys((*self.instruments, self.benchmark)))
 
 
 @dataclass(frozen=True)
@@ -224,6 +232,28 @@ def _asked(plan: Plan | None) -> dict[str, Any]:
         return dict(asked) if names is None or all(isinstance(n, str) for n in names) else {}
     except (KeyError, TypeError, ValueError):
         return {}
+
+
+def to_beat(benchmark: str | None, other: Mapping[str, Any] | None) -> tuple[str | None, dict[str, Any] | None]:
+    """What the idea must beat, and the other blocks without it. It is an argument, and quant-lab's guide writes it in
+    the block ``hypothesis``: both are taken, as a name alone or as ``{entity: name}``."""
+    rest = dict(other or {})
+    block = rest.get("hypothesis")
+    if isinstance(block, Mapping) and block.get("benchmark") is not None:
+        given = block["benchmark"]
+        given = given.get("entity") if isinstance(given, Mapping) else given
+        if not isinstance(given, str):
+            raise tool_error(INVALID_ARGUMENT, "benchmark is one ticker, such as SPY")
+        if benchmark is not None and benchmark.strip() != given.strip():
+            raise tool_error(INVALID_ARGUMENT, "benchmark and other_settings.hypothesis.benchmark name two things to beat: give "
+                                               "one, in benchmark")
+        benchmark = given
+        rest["hypothesis"] = {k: v for k, v in block.items() if k != "benchmark"}
+    if benchmark is not None:
+        benchmark = benchmark.strip()
+        if not benchmark or not benchmark.isprintable():
+            raise tool_error(INVALID_ARGUMENT, "benchmark is one ticker, such as SPY")
+    return benchmark, None if other is None else rest
 
 
 def check_draft(signal, portfolio, schedule, other, brief) -> None:
@@ -417,7 +447,7 @@ class Preparer:
             earlier = None
         if request.file is not None:
             path = data_file(request.file, self.settings, store.client)
-            origin = Origin(request.instruments, file_sha256(path), self._options(request), EARLIEST.isoformat(),
+            origin = Origin(request.read(), file_sha256(path), self._options(request), EARLIEST.isoformat(),
                             _today().isoformat())
             request = replace(request, file=str(path))
         elif asked and (request.instruments is None or asked["origin"]["file_sha256"] is not None):
@@ -433,19 +463,18 @@ class Preparer:
                 if earlier is None:
                     raise tool_error(INVALID_ARGUMENT, "the prices kept from the person's file are damaged: give file "
                                                        "to read it again")
-                if not self._holds(origin, earlier.data, request, replace(origin, instruments=request.instruments)):
+                if not self._holds(origin, earlier.data, request, replace(origin, instruments=request.read())):
                     raise tool_error(INVALID_ARGUMENT, "this idea is tested on the person's file, which does not hold "
                                                        "all these instruments: give file, or another idea_id to "
                                                        "use market prices")
-                origin = replace(origin, instruments=request.instruments)
+                origin = replace(origin, instruments=request.read())
             else:
-                origin = replace(origin, until=_today().isoformat())  # the day of the read, if there is one
+                self._check_tickers(request)
+                # the day of the read, if there is one
+                origin = replace(origin, instruments=request.read(), until=_today().isoformat())
         elif request.instruments:
-            unlike = [n for n in request.instruments if TICKER.fullmatch(n) is None]
-            if unlike:
-                raise tool_error(INVALID_ARGUMENT, f"{unlike[0][:40]!r} is not a ticker: give one such as SPY or BRK-B, "
-                                                   "or the person's own prices in file")
-            origin = Origin(request.instruments, None, "", "", _today().isoformat())
+            self._check_tickers(request)
+            origin = Origin(request.read(), None, "", "", _today().isoformat())
         else:
             raise tool_error(INVALID_ARGUMENT, "say on what: instruments (tickers) or file (the person's prices)")
         self._check_count(len(request.instruments or ()))
@@ -465,6 +494,13 @@ class Preparer:
             if body["state"] == "done" and self._holds(body["origin"], folder / DATA, request, origin):
                 return request, folder / DATA, body["origin"]
         return request, None, origin
+
+    @staticmethod
+    def _check_tickers(request: Request) -> None:
+        unlike = [n for n in request.read() or () if TICKER.fullmatch(n) is None]
+        if unlike:
+            raise tool_error(INVALID_ARGUMENT, f"{unlike[0][:40]!r} is not a ticker: give one such as SPY or BRK-B, "
+                                               "or the person's own prices in file")
 
     def _check_count(self, n: int) -> None:
         most = self.settings.backtest_instruments_limit()
@@ -592,11 +628,18 @@ class Preparer:
 
         request, out = read.request, read.folder / DATA
         if read.origin.file_sha256 is not None:
-            with coded(read.store.root):
-                names = request.instruments
+            def freeze(names: tuple[str, ...] | None) -> None:
                 connect.freeze_file(request.file, out, columns=request.columns, trust_splits=request.trust_splits,
                                     instruments=None if names is None else list(names),
                                     **({"currency": request.currency} if request.currency else {}))
+
+            with coded(read.store.root):
+                try:
+                    freeze(request.read())
+                except QuantLabError:
+                    if request.read() == request.instruments:
+                        raise
+                    freeze(request.instruments)  # a file of one instrument has no room for what to beat: asked in _finish
             return
         until = time.monotonic() + self.settings.backtest_read_max_h * 3600
         while True:
@@ -799,14 +842,19 @@ class Preparer:
         with coded(store.root):
             frozen = load_frozen(data)
             rows = {c.asked: c for c in frozen.coverage}
-            names = list(request.instruments) if request.instruments is not None else list(rows)
+            beat = request.benchmark
+            names = list(request.instruments) if request.instruments is not None else [n for n in rows if n != beat]
             self._check_count(len(names))
             missing = [n for n in names if n not in rows or not rows[n].found]
-            if missing or not names:
-                return self._questions(request, _missing_questions(missing, len(names), rows, origin), _coverage([
-                    {"asked": n, "found": n not in missing, "note": rows[n].note if n in rows else None}
-                    for n in names]))
-            draft = self._draft(request, frozen, list(dict.fromkeys(rows[n].entity for n in names)))
+            alone = beat is not None and beat not in names and (beat not in rows or not rows[beat].found)
+            if missing or not names or alone:
+                ask = _missing_questions(missing, len(names), rows, origin) if missing or not names else []
+                ask += [_nothing_to_beat(beat, rows, origin)] if alone else []
+                return self._questions(request, ask, _coverage([
+                    {"asked": n, "found": n in rows and rows[n].found, "note": rows[n].note if n in rows else None}
+                    for n in dict.fromkeys([*names, *([beat] if beat else [])])]))
+            draft = self._draft(request, frozen, list(dict.fromkeys(rows[n].entity for n in names)),
+                                None if beat is None else rows[beat].entity)
             make_dir(store.root, store.base)
             history = store.history()
             with tempfile.TemporaryDirectory(dir=store.base, prefix=".draft-") as tmp:
@@ -819,7 +867,7 @@ class Preparer:
                 text = written.read_text(encoding="utf-8")
                 written.unlink()
                 plan = store.save(text, said.sheet_hash, tmp, said.frozen_sha256, idea_id=request.idea_id, details={
-                    "asked": {"instruments": None if request.instruments is None else names,
+                    "asked": {"instruments": None if request.instruments is None else names, "benchmark": beat,
                               "start": request.start, "start_by": request.period_by[0],
                               "end": request.end, "end_by": request.period_by[1], "file": request.file and Path(request.file).name,
                               "origin": asdict(origin)}})
@@ -835,7 +883,7 @@ class Preparer:
                 "minutes": round(said.minutes, 1), "questions": [], "do_next": (WARN if warnings else "") + SHOW}
 
     @staticmethod
-    def _draft(request: Request, frozen, entities: list[str]) -> dict[str, Any]:
+    def _draft(request: Request, frozen, entities: list[str], beat: str | None = None) -> dict[str, Any]:
         """The draft quant-lab completes. It refuses a mark of ``brief.decided`` on nothing the draft sets."""
         given = {"signal": request.signal, "portfolio": request.portfolio, "schedule": request.schedule,
                  **(request.other or {})}
@@ -852,7 +900,10 @@ class Preparer:
                 by[f"period.{what}"] = who
         if request.costs_bp is not None:
             draft["instruments"] = {name: {"cost_bp": request.costs_bp} for name in frozen.instruments}
-        if entities != list(frozen.entities):
+        if beat is not None:
+            draft["hypothesis"] = {**(draft.get("hypothesis") or {}), "benchmark": beat}
+        # said whenever there is something to beat: quant-lab would otherwise leave it out of what is bought
+        if beat is not None or entities != list(frozen.entities):
             draft.setdefault("universe", {}).setdefault("static", {})["entities"] = entities
         for path, who in marks.items():
             by |= dict.fromkeys(costs if path == "costs_bp" else [ARGUMENTS.get(path, str(path))], who)
@@ -913,6 +964,14 @@ def _missing_questions(missing: list[str], asked: int, rows: Mapping[str, Any], 
     left = f"go on without {'it' if len(missing) == 1 else 'them'}, " if len(missing) < asked else ""
     add = "correct the file" if origin.file_sha256 else "add a key or a store that has the prices"
     return [f"No prices for {why}{more}. Choose: {left}test the closest instrument that has prices, {add}, or stop?"]
+
+
+def _nothing_to_beat(name: str, rows: Mapping[str, Any], origin: Origin) -> str:
+    why = "the file does not hold it" if origin.file_sha256 else "not read"
+    why = (rows[name].note or "no reason given") if name in rows else why
+    add = "add its prices to the file, in a column instrument" if origin.file_sha256 else "add a key or a store that has the prices"
+    return (f"No prices for {name}, which the idea must beat: {why}. Choose: {add}, compare with something else that has "
+            "prices, ask only whether the idea makes money, or stop?")
 
 
 def _take_lock(path: Path) -> int | None | bool:

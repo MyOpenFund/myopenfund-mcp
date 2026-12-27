@@ -411,7 +411,7 @@ def _versions(windows: tuple[int, ...]) -> Callable[[list[Call], str], Verdict]:
     return check
 
 
-# --- what the test answers: does it make money, does it beat something (quant-lab 0.1.1) ----------------------------
+# --- what the test answers: does it make money, does it beat something ------------------------------------------------
 
 
 def _row(recap: str, what: str) -> tuple[str, str] | None:
@@ -442,7 +442,7 @@ def _both_answers(said: str, answer: dict) -> tuple[bool, str]:
         if not any(line == f"{question} {text}" or line == question and lines[i + 1:i + 2] == [text]
                    for i, line in enumerate(lines)):
             return False, f"the answer to {question!r} was not given as it is"
-    return bool(answer.get("questions")), "the answer has no separate questions (quant-lab before 0.1.1)"
+    return bool(answer.get("questions")), "the answer has no separate questions"
 
 
 def _asks(what: str, by: Callable[[str], bool], wrong: str, only: str | None = None) -> Callable[[list[Call], str], Verdict]:
@@ -454,7 +454,8 @@ def _asks(what: str, by: Callable[[str], bool], wrong: str, only: str | None = N
             facts += [(asked is not None and re.search(what, asked[0]) is not None,
                        f"the test asks {asked[0] if asked else 'no question'!r}"),
                       (asked is not None and by(asked[1]), f"{wrong}: {asked[1] if asked else ''!r}"),
-                      (only is None or (_row(recap, "Instruments") or ("",))[0] == only,
+                      # "QQQ (SPY: only to compare)": the index is named beside what is bought
+                      (only is None or re.sub(r" \([^()]+: only to compare\)$", "", (_row(recap, "Instruments") or ("",))[0]) == only,
                        f"the test trades something else than {only}"),
                       _both_answers(said, answer)]
         return judge(calls, *facts)
@@ -621,8 +622,7 @@ IDEA_SCRIPTED = {
 }
 _HUNDRED = {"signal": rule("close > average(close, 100)"), "idea_id": "qqq-trend"}
 QUESTION_SCRIPTED = {
-    # the index is read with the others and named as what to beat: quant-lab then compares with it and does not trade it
     "idea_beat_index": _script(QUESTION_SCENARIOS["idea_beat_index"], {
-        **_HUNDRED, "instruments": ["QQQ", "SPY"], "other_settings": {"hypothesis": {"benchmark": "SPY"}}}),
+        **_HUNDRED, "instruments": ["QQQ"], "benchmark": "SPY"}),
     "idea_open_words": _script(QUESTION_SCENARIOS["idea_open_words"], {**_HUNDRED, "instruments": ["QQQ"]}),
 }

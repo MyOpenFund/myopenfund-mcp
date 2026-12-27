@@ -253,34 +253,39 @@ return and the volatility."* The assistant asks what is missing, then shows a re
 was found, and who chose each thing, you or it. Change what you like; each change gives a new recap.
 
 **3. Say yes.** The test starts only then. You get a short answer: the figures you asked for, the worst fall, whether the
-idea gained, and whether that can be told apart from luck. *"Open the report"* opens the full page in your browser.
+idea makes money, whether it beats what you compare it with, and whether that can be told apart from luck. *"Open the report"* opens the full page in your browser.
 
-**An example, from the idea to the answer.** A real conversation of our tests with Claude, shortened, on made-up prices: the
-figures say nothing about SPY.
+**An example, from the idea to the answer.** The recap and the answer are the server's own words, shortened, from a real run on
+made-up prices: the figures say nothing about QQQ or SPY.
 
-> **You:** Backtest holding SPY only while it is above its 20-day average.
+> **You:** I want to beat the S&P 500. Hold QQQ while its price is above its 100-day average, otherwise cash. Would that have
+> done it?
 >
-> **Assistant:** On SPY. Buy when the price is above its 20-day average. Hold a position only while its condition is true at the
+> **Assistant:** On QQQ. Buy when the price is above its 100-day average. Hold a position only while its condition is true at the
 > decision. [...]
 >
 > |  | Choice | Decided by |
 > |---|---|---|
-> | Signal | long_when: `close > average(close, 20)` | you |
-> | Period | 2024-01-26 to 2026-12-24 (2.9 years) | default |
+> | Signal | long_when: `close > average(close, 100)` | you (holding: default) |
+> | Instruments | QQQ (SPY: only to compare) | you |
+> | Period | 2024-05-21 to 2026-12-24 (2.6 years) | default |
 > | Trades | every session, decided at the close (16:00 New York on a regular day), done at the next session's close | default |
 > | Costs and cash | 0.05 % of each trade; cash earns nothing | default |
+> | The question | does it beat SPY? | you |
 >
 > [...] Does this look right? Shall I run it? (yes / no)
 >
 > **You:** Yes, run it.
 >
-> **Assistant:** Return a year 7.6 %, volatility 12.8 %, worst fall -18.9 %. [...]
+> **Assistant:** Return a year -1.9 %, volatility 12.1 %, worst fall -21.8 %.
 >
-> **Can we conclude?** Cannot conclude: this gain could be luck. Its tested Sharpe ratio is 0.13; to be told apart from luck it
-> had to exceed 0.99 here, over 3 years with 1 try counted. [...] This was try number 1 of this idea. I can open the full report
-> if you like.
+> **Does it beat SPY?** No: behind by 9.0 % a year (it gained 7.1 % a year).
+>
+> **Does it make money?** No: -1.9 % a year after costs.
+>
+> **Can we conclude?** Cannot conclude: this shortfall against SPY could be luck. [...]
 
-"Cannot conclude" is a real answer: three years of prices are too few to tell this idea from luck.
+"Cannot conclude" is a real answer: these prices are too few to tell this result from luck.
 
 Good to know:
 
@@ -1359,6 +1364,8 @@ runs without them (`server_info` reports `"backtest": "not installed"`).
   server asks it itself, with the recap of the stored plan. Otherwise it relies on the model waiting for the answer.
 - **What runs is what was shown.** A plan is its sheet and its prices, checked before the run and copied with it. A plan changed
   since its recap is `[plan_changed]`.
+- **Make money, or beat something.** The answer has both questions. `benchmark` names what to beat (`"SPY"` for the S&P 500): its
+  prices are found with the others, and it is compared with, not bought, unless it is also in `instruments`.
 - **Tries are counted** per idea (`idea_id`), and per client over HTTP. The count is never removed.
 - **Prices**: the store first (`MOF_MARKET_SOURCE`), then live with the server's key, or the person's file. They are frozen
   with the plan: a new version of an idea reads nothing again, unless `refresh_data` is asked.
@@ -1698,7 +1705,8 @@ are excluded by default and run with an explicit marker:
 - `pytest -m llm`: scripted sessions with a local model, with `MOF_MCP_IT_OLLAMA_URL` set (optional: `MOF_MCP_IT_OLLAMA_MODEL`, default `qwen3:4b` for the scenario test; `MOF_MCP_IT_OLLAMA_TIMEOUT_S`, default 300 s per model answer, to raise on a slow CPU; see [Local models](https://github.com/MyOpenFund/myopenfund-mcp#local-models)).
 - Bench of the `test-an-idea` skill (manual, never in CI): `python tests/llm/idea_bench.py run --out idea.jsonl` holds nine
   conversations with Claude Code, six times on haiku and on sonnet, over made-up prices; `gate` and `audit` read the file again.
-  `judge` first asks a model outside the test which sentences offer another version.
+  `judge` first asks a model outside the test which sentences offer another version. `--plan second` holds 32 conversations on
+  whether an idea makes money or beats an index.
 - Skill benches (manual, never in CI): `python tests/llm/bench.py --runner ollama|claude --runs 6` runs every scenario with and without skills (Ollama needs `MOF_MCP_IT_OLLAMA_URL`; `claude` needs the Claude Code CLI) and writes a report (default `bench-<runner>.md`), the gate and the `.jsonl` with every answer; `bench.py gate bench-claude.jsonl` re-checks the gate (`gate --reduced` checks the reduced gate: haiku, the with arm, a few scenarios); `python tests/llm/trigger_eval.py --runner claude --model haiku` measures which skill each of 20 questions loads. Start with a one-run smoke (`--scenarios capex --models haiku --runs 1 --keep-workdirs --out smoke-claude.md`). Each Claude Code cell also reports the mean cost (the CLI's list-price estimate) and output tokens; pass `--effort` to fix the effort level, otherwise the CLI's default applies and differs by model. Claude Code runs are capped (`--max-turns-margin`, optional `--max-budget-usd`), never get `ANTHROPIC_API_KEY` unless `--allow-api-key`, and the bench aborts (exit 3) on an isolation failure or 3 not-scored runs in a row; see the docstring of `tests/llm/bench.py`.
 
 Build the image with `docker build -t myopenfund-mcp .`; `docker run --rm myopenfund-mcp myopenfund-mcp

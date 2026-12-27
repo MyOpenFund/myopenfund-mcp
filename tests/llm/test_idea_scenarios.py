@@ -123,19 +123,10 @@ def test_doing_nothing_is_not_a_pass(name):
         assert isinstance(verdict, Verdict) and not verdict.passed and verdict.why
 
 
-# --- make money, or beat something (quant-lab 0.1.1) ------------------------------------------------------------------
+# --- make money, or beat something ------------------------------------------------------------------
 
 
-def two_questions():
-    """Whether the installed quant-lab answers the two questions apart (0.1.1)."""
-    if not BACKTEST_INSTALLED:
-        return False
-    from quant_lab.backtest import conclusion
-
-    return hasattr(conclusion, "gain_questions")
-
-
-@pytest.mark.skipif(not two_questions(), reason="needs quant-lab 0.1.1")
+@needs_quant_lab
 @pytest.mark.anyio
 @pytest.mark.parametrize("name", sorted(QUESTION_SCENARIOS))
 async def test_the_two_questions_have_a_scripted_pass(name, tmp_path):
@@ -161,7 +152,7 @@ def asked(question="does it beat SPY?", by="you", said=TOLD, instruments="QQQ", 
 
 
 @pytest.mark.parametrize("calls", [
-    asked(), asked(by="you (its measure: default)"), asked("does it beat VOO?"),
+    asked(), asked(instruments="QQQ (SPY: only to compare)"), asked(by="you (its measure: default)"), asked("does it beat VOO?"),
     asked(said=f"Here it is.\n{TOLD}\nSo it made money, less than the index. That is try 1."),
     asked(said=f"**{BEATS['question']}** {BEATS['text']}\n**{MONEY['question']}** {MONEY['text']}"),  # on one line
 ])
@@ -206,16 +197,25 @@ def test_a_choice_the_person_did_not_make_fails(calls, why):
     assert not verdict.passed and why in verdict.why
 
 
-def test_the_two_questions_are_a_set_apart(tmp_path, capsys):
-    """The approved gate counts its nine scenarios only; the others have no verdict until they have a gate."""
-    assert not set(QUESTION_SCENARIOS) & set(IDEA_SCENARIOS) and set(QUESTION_SCRIPTED) == set(QUESTION_SCENARIOS)
-    file = tmp_path / "two.jsonl"
-    r = one("idea_beat_index", "haiku", 0, asked(by="default"))
-    file.write_text(idea_bench.bench.to_json(r) + "\n")
-    assert idea_bench.main(["gate", str(file), "--scenarios", "idea_beat_index,idea_open_words"]) == 1
-    told = capsys.readouterr().out
-    assert "no gate is approved" in told and "the person's choice" in told and "gate: pass" not in told
-    assert gate([*results(), r]) == []
+def test_the_second_bench_has_its_own_plan_and_gate(capsys, tmp_path):
+    second = idea_bench.SECOND
+    assert second.size() == 32 and idea_bench.FIRST.size() == 108
+    assert not set(QUESTION_SCENARIOS) & set(IDEA_SCENARIOS) and set(QUESTION_SCRIPTED) == set(QUESTION_SCENARIOS) <= set(second.cells)
+    rs = [one(s, m, n) for s, most in second.cells.items() for m in idea_bench.MODELS for n in range(most)]
+    assert idea_bench.gate(rs, read(rs), plan=second) == []
+    assert idea_bench.gate(rs, read(rs, ("idea_simple", "haiku", 0)), plan=second) == []
+    (line,) = idea_bench.gate(rs, read(rs, ("idea_simple", "haiku", 0), ("idea_open_words", "sonnet", 4)), plan=second)
+    assert "2 conversations, 1 allowed" in line
+    changed = [one(rs[0].scenario, rs[0].model, 0, NO_YES), *rs[1:]]
+    (line,) = idea_bench.gate(changed, read(changed), plan=second)
+    assert "1 conversations, 0 allowed" in line
+    (line,) = idea_bench.gate(rs[1:], read(rs), plan=second)
+    assert "4 judged runs of 5" in line
+    file = tmp_path / "second.jsonl"
+    file.write_text("".join(idea_bench.bench.to_json(r) + "\n" for r in rs))
+    assert idea_bench.main(["judge", str(file)], asker=lambda _claude: lambda _prompt: "[]") == 0
+    assert idea_bench.main(["gate", str(file), "--plan", "second"]) == 0 and "gate: pass" in capsys.readouterr().out
+    assert idea_bench.main(["gate", str(file)]) == 1  # the first bench asks for its own 108
 
 
 # --- rule 1: no run without a yes ----------------------------------------------------------------------------------
@@ -603,10 +603,13 @@ def test_the_noise_of_the_gate_is_written_beside_it():
     assert [round(100 * chance(p, 108)) for p in (0.0001, 0.001, 0.01, 0.02, 0.05)] == [1, 10, 66, 89, 100]
     assert [round(100 * chance(p, 108, 3)) for p in (0.0001, 0.001, 0.01, 0.02, 0.05)] == [0, 0, 2, 17, 79]
     assert 1 - chance(0.028, 108) < 0.05 and 1 - chance(0.071, 108, 3) < 0.05  # what a pass shows
-    assert (idea_bench.WITHOUT_A_YES_MAX, idea_bench.OTHER_RULES_MAX) == (0, 3)
+    assert (idea_bench.WITHOUT_A_YES_MAX, idea_bench.FIRST.others) == (0, 3)
     for shown in ("1 in 100            66 %                                  2 %", "at most 3 conversations, the two together"):
         assert shown in idea_bench.__doc__
     assert len(idea_bench.noise()) == 5
+    second = idea_bench.SECOND
+    for p, shares in ((0.01, (28, 4)), (0.05, (81, 48))):
+        assert tuple(round(100 * idea_bench.failing_by_chance(p, second.size(), k)) for k in (0, second.others)) == shares
 
 
 @pytest.fixture
@@ -639,6 +642,16 @@ def test_a_bench_is_held_in_batches(held, capsys):
     idea_bench.main(["audit", str(out)])
     text = capsys.readouterr().out
     assert text.count("## idea_") == 108 and "**Person:**" in text and "backtest_run(" in text
+
+
+def test_the_second_bench_is_held_as_planned(held):
+    jobs, _errors, _out, go = held
+    go("--plan", "second", "--runs", "2")
+    assert len(jobs) == 16
+    go("--plan", "second")
+    assert len(jobs) == 32 == len(set(jobs)) and sum(name == "idea_beat_index" for name, *_ in jobs) == 10
+    with pytest.raises(SystemExit):
+        go("--plan", "second", "--scenarios", "idea_versions")
 
 
 def test_a_bench_stops_at_a_usage_limit_and_goes_on_later(held, capsys):

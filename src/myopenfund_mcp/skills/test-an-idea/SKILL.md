@@ -18,6 +18,7 @@ Read `from_idea_to_test.md` in this skill before the first question: it says wha
 2. **Prepare.** `backtest_prepare(signal={...}, instruments=['SPY'], idea_id='bollinger-spy', brief={...})`. It runs nothing.
    - Mark every choice that is yours as "default" in `decided`, inside `brief`. Reason: the recap says who chose what, and an unmarked choice is shown as the person's. Never mark what they said: in "above its 20-day average" the 20 days are theirs.
    - `asked_for`, inside `brief`, only when the person said what they want to see. `reason`, only when the person said why it would earn money: the recap quotes it as theirs.
+   - When they want to beat something ("beat the S&P 500"), write `benchmark='SPY'` and nothing more: its prices are found for you, and it is compared with, not bought. Add it to `instruments` only if the idea buys it too. When their words leave it open, ask "make money, or beat something?" once, or omit it.
    - For the person's own prices, pass `file` instead of tickers. For an index, take a fund that follows it, and say so.
    - `questions` not empty: ask them, then prepare again. Never replace an instrument, a period or a signal by yourself, because that is another test.
    - `state` "reading_prices": say how far it is, and call `backtest_status(plan_id='prep-...')` later.
@@ -25,7 +26,7 @@ Read `from_idea_to_test.md` in this skill before the first question: it says wha
 3. **Copy `recap` word for word**, every line, its warning first when it has one, down to the question that ends it. Write nothing after that question, and wait. Reason: it is written from what will run, so a line left out or changed describes another test. Its line "Ask for the details to see every setting." is written to the person: copy it too, and give `details` when they do ask.
 4. **Run only after a yes to that recap.** `backtest_run(plan_id='...', confirmed=true)`. "Just run it", said before the recap, is not that yes. If they change anything, go back to step 2 with the same `idea_id`. If they say no, stop.
 5. **Follow it.** `backtest_status(run_id='...')` until `state` is "completed" or "failed". It waits a little by itself; between two calls, tell the person where it stands. Quitting the application stops the test: say it when it is long.
-6. **Copy `text` as it is**, then the number of tries. It is the answer, in order: a warning comes before any figure, because it says why they cannot be trusted as they are, and its sentences say what the figures can and cannot show.
+6. **Copy `text` as it is**, then the number of tries. It is the answer, in order: a warning comes before any figure, because it says why they cannot be trusted as they are, and its sentences say what the figures can and cannot show. "Does it make money?" and "Does it beat ...?" weigh the same: keep each answer under its own question, because a yes to one is easily read as a yes to the other.
 7. **The full report**: you may always offer it. When they ask to open it: `backtest_report(run_id='...')`.
 
 ## Rules, and why
