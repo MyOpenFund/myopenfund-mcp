@@ -988,6 +988,15 @@ them `0700` for its own uid). Configuration:
   needing a value the company did not file is absent (no row), never computed another way.
   `sum_of_quarters` instead takes FY minus Q1, Q2 and Q3 whenever those three quarters exist, filed or
   derived.
+- **Currency.** Each period of `companies_fundamentals` is in the currency it was first published in, and every
+  row says which (`currency`: null on a value that is not money, such as a share count; on a ratio, the
+  currency of its period). A company that changes its reporting currency therefore changes currency from one year
+  to the next: never compare or sum its rows across the change. When it restated earlier periods in its latest
+  currency, `restated_periods` lists them, and `include_restated=true` adds those figures as rows of kind
+  `restated_concept` and `restated_metric`, with the filing that restated them: the company's own figures, never an
+  exchange-rate conversion, and unknown before that filing (`as_of`). `currency_dropped` lists, per period, the
+  concepts filed only in another currency: they have no row, which is not "not reported". Both lists follow the
+  period, frequency and concept filters and are empty for a company that never changed currency.
 - **Ready-to-copy fields.** Added next to the existing ones (no field changed): every `companies_facts` and
   `companies_fundamentals` row carries `display`, the value scaled with its unit (currencies in bn or M with at least
   three significant digits, `$198.3bn`, `$2.52bn`, `-$12.3bn`, `512.3M EUR`: a `$` only for USD; `$6.13/share`; `15.2bn shares`; `36.2%`, `1.85x`,

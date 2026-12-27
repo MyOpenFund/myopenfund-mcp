@@ -100,6 +100,15 @@ def display_value(value, unit: str | None, *, digits: int = 1) -> str | None:
     return f"{number} {unit}" if unit and unit != "pure" else number
 
 
+def unit_currency(unit: str | None) -> str | None:
+    """The currency a unit names: ``EUR`` for ``EUR`` and ``EUR/shares``; None for ``shares``, ``pure``..."""
+    unit = unit or ""
+    if _CURRENCY.fullmatch(unit):
+        return unit
+    per_share = _PER_SHARE.fullmatch(unit)
+    return per_share.group(1) if per_share else None
+
+
 def _day(value) -> str:
     return value.isoformat() if hasattr(value, "isoformat") else str(value)
 
@@ -165,4 +174,4 @@ def derived_note(row: dict) -> str | None:
     return _NOT_FILED + str(mark)
 
 
-__all__ = ["derived_note", "display_value"]
+__all__ = ["derived_note", "display_value", "unit_currency"]

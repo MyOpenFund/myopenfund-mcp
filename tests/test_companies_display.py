@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from myopenfund_mcp.companies.display import derived_note, display_value
+from myopenfund_mcp.companies.display import derived_note, display_value, unit_currency
 from myopenfund_mcp.companies.store import filing_url
 
 
@@ -154,3 +154,9 @@ def test_a_metric_takes_the_latest_filing_of_its_period():
     mixed = _latest_filings([row("annual", "0000000001-25-000007", None), row("annual", "0000000001-25-000006", t1)])
     assert _metric_filing(mixed, {"period_end": end, "frequency": "annual"}) == "0000000001-25-000006"
     assert _metric_filing(latest, {"period_end": dt.date(2023, 12, 31), "frequency": "annual"}) is None
+
+
+@pytest.mark.parametrize("unit, currency", [("EUR", "EUR"), ("EUR/shares", "EUR"), ("shares", None), ("%", None),
+                                            ("pure", None), ("", None), (None, None)])
+def test_unit_currency(unit, currency):
+    assert unit_currency(unit) == currency

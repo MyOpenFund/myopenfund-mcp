@@ -24,6 +24,12 @@ to its version and date. The upgrade notes of each release, with the commands to
   without a filing day is left out; when every fetched filing was filed later the answer is `[not_found]`, saying
   so. The result repeats `filed_to`.
 
+- `companies_fundamentals` says which currency each figure is in: every row carries `currency` (`null` on a value
+  that is not money; on a ratio, its period's). For a company that changed its reporting currency:
+  `restated_periods` lists the periods it restated in the latest one, `include_restated` returns those figures
+  (kinds `restated_concept` and `restated_metric`, the filer's own, never converted), and `currency_dropped`
+  names the concepts a period has only in another currency, so without a row.
+
 ### Changed
 
 - Needs `myopenfund-company-corpus` 0.7, `myopenfund-open-data-store` 0.6 and `myopenfund-market-data` 0.3
@@ -68,7 +74,8 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 ### Compatibility
 
-- New keys: `instrument_id` in `market_prices` inputs, `companies_without_rows` / `companies_without_results`
+- New keys: `currency` on every `companies_fundamentals` row, `restated_periods` and `currency_dropped` in its
+  result (always present), `instrument_id` in `market_prices` inputs, `companies_without_rows` / `companies_without_results`
   (always present), `filed_to` in `companies_search_filings` results (`null` when not given) and
   `server_info.libraries`. A client that compares a whole result or an `inputs` entry must
   allow them.
