@@ -162,7 +162,7 @@ jobs:
       - name: Smoke install in a fresh venv
         run: |
           python -m venv "$RUNNER_TEMP/smoke"
-          "$RUNNER_TEMP/smoke/bin/pip" install "$(ls "$PWD"/dist/*.whl)[vault,companies,rag,filings,market]"
+          "$RUNNER_TEMP/smoke/bin/pip" install "$(ls "$PWD"/dist/*.whl)[vault,companies,rag,filings,market,macro]"
           cd "$RUNNER_TEMP"
           export ORT_DISABLE_TELEMETRY=1
           "$RUNNER_TEMP/smoke/bin/python" -c "import myopenfund_mcp; print(myopenfund_mcp.__file__)"

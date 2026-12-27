@@ -356,7 +356,7 @@ def test_smoke_installs_the_extras_and_runs_the_cli():
     # and compares the installed distribution's version with the package's __version__.
     for path in (RELEASE, TESTS):
         text = path.read_text(encoding="utf-8")
-        assert 'dist/*.whl)[vault,companies,rag,filings,market]"' in text, path
+        assert 'dist/*.whl)[vault,companies,rag,filings,market,macro]"' in text, path
         # no-vault mode as the README installs it, and market_prices
         assert "from company_corpus.live.documents import filing_document" in text, path
         assert "from markitdown.converters import HtmlConverter" in text, path
