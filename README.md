@@ -269,6 +269,31 @@ where a quarter derived in a year with a filed quarter ends, a fiscal year-end H
 years of a company that later files quarters get their metrics; and competing derivations of one quarter
 give no quarter rather than one picked by row order (since 0.4.4 they give a gap row, see below). Upgrade with `pip install -U "myopenfund-mcp[companies]"` (with the extras you use).
 
+**Upgrading from 0.5.0.** 0.6.0 needs `myopenfund-company-corpus` 0.7, `myopenfund-open-data-store` 0.6 and
+`myopenfund-market-data` 0.3, together: upgrade with `pip install -U "myopenfund-mcp[companies,market]"` (with
+the extras you use). In this order when you run a store: move the store and its producers to open-data-store
+0.6.0, let them publish a `prices` batch that writes at least one new row, then upgrade this server
+([open-data-store's migration notes](https://github.com/MyOpenFund/open-data-store/blob/main/docs/MIGRATION.md)).
+Without a store there is nothing to wait for, nothing to re-index and no new required setting. What changes for a client:
+
+- **Figures can move** (company-corpus 0.7.0, `dictionary_version` 3.0.0). A company that changed its reporting
+  currency shows each period in the currency it was first published in (Diageo: 2023 in GBP, 2024 in USD), so read
+  `currency` on each `companies_fundamentals` row before comparing years; `include_restated=true` adds the company's
+  own restated figures. `sga_expense` prefers the SG&A total, and `total_debt` counts drawn credit lines and other
+  borrowings.
+- **New keys**, for a client that compares whole results: `currency`, `restated_periods` and `currency_dropped`
+  (`companies_fundamentals`); `companies_without_rows` / `companies_without_results`; `filed_to`
+  (`companies_search_filings`); `instrument_id` (`market_prices` inputs); `server_info.libraries`; and the columns
+  `sic`, `volume_basis` and `volume_exact` in `datasets_*`.
+- **Refused where it was accepted**: a compact `as_of` (`"20250607"`: write `2025-06-07`), and lists over the sizes
+  in the schema.
+- **Filing hits** now give the primary document as `url`, not its EDGAR folder: compare folders to join them with
+  `companies_filings`.
+- **Live Massive prices** from the session of 2026-12-07 on are dated right; 0.5.0 dated them a session early.
+  Fetch again what you kept from it.
+
+The [changelog](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/CHANGELOG.md) has the full list.
+
 **Upgrading from 0.4.4.** 0.5.0 adds `as_of` to `market_prices` (see
 [Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices)): the store is read as known then
 (corrections and corporate actions published later are left out), live rows are marked as known now, with an

@@ -7,6 +7,8 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-29
+
 ### Added
 
 - `myopenfund-mcp --version` prints the installed version and exits, without reading any configuration (#60).
@@ -73,6 +75,8 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 ### Compatibility
 
+- The skills `fact-check`, `filing-text` and `point-in-time` changed (`filed_to`, #62): their `metadata.version` is
+  0.6.0, so clients may ask once to approve them again.
 - New keys: `currency` on every `companies_fundamentals` row, `restated_periods` and `currency_dropped` in its
   result (always present), `instrument_id` in `market_prices` inputs, `companies_without_rows` / `companies_without_results`
   (always present), `filed_to` in `companies_search_filings` results (`null` when not given) and
