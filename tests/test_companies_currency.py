@@ -238,6 +238,8 @@ async def test_a_capex_from_a_broader_line_says_so_with_the_ratios_on_it(ask):
     (capex,) = [r for r in res["rows"] if r["key"] == "capex"]
     assert capex["value"] == 300_000_000 and capex["broad_definition"] is True
     assert "capex" in marked and any(r["kind"] == "metric" for r in res["rows"] if r["key"] in marked)
+    assert capex["display"] == "$300.0M (broad definition)"  # skills copy it as is into tables
+    assert {r["key"] for r in res["rows"] if (r["display"] or "").endswith("(broad definition)")} == marked
     # absent, not false, on every other row
     assert [r["key"] for r in res["rows"] if "broad_definition" in r and r["key"] not in marked] == []
     plain = {r["key"] for r in res["rows"] if "broad_definition" not in r}

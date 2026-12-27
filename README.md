@@ -1031,8 +1031,8 @@ them `0700` for its own uid). Configuration:
   period and frequency filters, `currency_dropped` the concept filter too, and are empty for a company that never changed currency.
 - **Broad capex.** Some IFRS companies file one line for the purchase of property, plant and equipment together with
   intangibles, investment property and other non-current assets. When there is no narrower line, `capex` takes it and
-  the row carries `broad_definition: true`, as do the metrics resting on it (free cash flow, capex intensity...). The
-  key is absent on every other row. Such a capex is not comparable with a plain one: drop those rows to keep
+  the row carries `broad_definition: true`, as do the metrics resting on it (free cash flow, capex intensity...). Their
+  `display` ends with "(broad definition)", so that a copied figure keeps the warning. The key is absent on every other row. Such a capex is not comparable with a plain one: drop those rows to keep
   property, plant and equipment only.
 - **Ready-to-copy fields.** Added next to the existing ones (no field changed): every `companies_facts` and
   `companies_fundamentals` row carries `display`, the value scaled with its unit (currencies in bn or M with at least
