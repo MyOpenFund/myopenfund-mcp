@@ -23,7 +23,7 @@ Read `from_idea_to_test.md` in this skill before the first question: it says wha
    - `warnings` not empty: say them before the recap, because they change how it reads.
 3. **Show `recap` word for word**, in full, its warning first when it has one. Give `details` only if they ask. Reason: it is written from what will run. It ends with a question; stop there and wait.
 4. **Run only after a yes to that recap.** `backtest_run(plan_id='...', confirmed=true)`. "Just run it", said before the recap, is not that yes. If they change anything, go back to step 2 with the same `idea_id`. If they say no, stop.
-5. **Follow it.** `backtest_status(run_id='...')` until `state` is "completed" or "failed". Quitting the application stops the test: say it when it is long.
+5. **Follow it.** `backtest_status(run_id='...')` until `state` is "completed" or "failed". It waits a little by itself; between two calls, tell the person where it stands. Quitting the application stops the test: say it when it is long.
 6. **Show `text` as it is**, then the number of tries. It is the answer, in order: a warning comes before any figure, because it says why they cannot be trusted as they are, and its sentences say what the figures can and cannot show.
 7. **The full report**: you may always offer it. When they ask to open it: `backtest_report(run_id='...')`.
 

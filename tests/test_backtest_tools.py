@@ -60,6 +60,7 @@ def market(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def _keys(monkeypatch):
+    monkeypatch.setattr(tools_module, "STATUS_WAIT_S", 0.0)  # the tests that follow a test look for themselves
     monkeypatch.setenv("TIINGO_API_KEY", KEY)
     monkeypatch.setenv("QUANT_LAB_LEDGER", "/nowhere/ledger")  # the server's own is used, never this one
 
@@ -1028,3 +1029,48 @@ def test_an_error_hides_every_secret_of_the_server(monkeypatch, tmp_path):
     for hidden in (*secrets.values(), "dbpass99", "otherpass", str(tmp_path)):
         assert hidden not in str(exc.value)
     assert "close / 2" in str(exc.value)
+
+
+# --- a status that waits a little -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("waits", [0.0, 30.0])
+async def test_a_status_waits_for_the_end_of_a_test(settings, tmp_path, monkeypatch, waits):
+    monkeypatch.setattr(tools_module, "STATUS_WAIT_S", waits)
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
+        run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+        status = await call(c, "status", run_id=run_id)
+        assert status["state"] == ("completed" if waits else "running")
+        started = time.monotonic()
+        if waits:
+            await call(c, "status", run_id=run_id)
+            assert time.monotonic() - started < 10  # nothing to wait for any more
+        text = {t.name: t for t in await c.list_tools()}["backtest_status"].description
+    assert "waits" in text and "call it again" in text
+
+
+async def test_statuses_that_wait_hold_no_place(settings, market, monkeypatch):
+    """More waiting calls than there are threads: another call is answered at once."""
+    import threading
+
+    opened = threading.Event()
+    monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 0.1)
+    monkeypatch.setattr(tools_module, "STATUS_WAIT_S", 30.0)
+    market.live, market.gate = {"SPY"}, lambda: opened.wait(30)
+    seen = []
+    async with Client(build_server(settings)) as c:
+        reading = await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="slow")
+
+        async def wait():
+            seen.append((await call(c, "status", plan_id=reading["plan_id"]))["state"])
+
+        async with anyio.create_task_group() as tg:
+            for _ in range(tools_module.THREADS + 4):
+                tg.start_soon(wait)
+            await anyio.sleep(1)
+            assert seen == []
+            with anyio.fail_after(5):
+                assert (await refused(c, "status", run_id="0" * 16 + "-1")).startswith("[unknown_run]")
+            opened.set()
+    assert seen == ["ready"] * (tools_module.THREADS + 4)

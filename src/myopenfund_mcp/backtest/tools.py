@@ -43,6 +43,10 @@ BROWSER_ENV = frozenset({"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSI
                          "DESKTOP_SESSION", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA"})
 #: preparations at once on this server, and as many of its other backtest calls
 THREADS = 8
+#: seconds a status waits for a test, or a read of prices, to end before it answers; and between two looks. It waits
+#: without a thread, so waiting calls take no place from the others
+STATUS_WAIT_S = 15.0
+STATUS_LOOK_S = 0.5
 YES, NO = "yes", "no"
 QUITTING = "If they quit the application, the server stops and so does the test."
 _ANSWER = {"type": "object", "required": ["answer"], "properties": {"answer": {
@@ -84,7 +88,8 @@ It starts the test and returns a run_id at once. Follow it with backtest_status.
 runs is the plan that was shown. This server may also ask the person itself."""
 
 STATUS = """How a test is going, then its short answer. Give the run_id of backtest_run, or the plan_id of a \
-backtest_prepare that is still reading prices.
+backtest_prepare that is still reading prices. It waits up to 15 seconds for the end. If the test is still running, \
+tell the person where it stands, then call it again.
 
 When state is "completed", `text` is the answer, in order: show it as it is, a warning first. Reason: its sentences \
 say what the figures can and cannot show, and a warning says why they cannot be trusted as they are. Then add the try \
@@ -222,10 +227,13 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
         if (run_id is None) == (plan_id is None):
             raise tool_error(INVALID_ARGUMENT, "give run_id, or plan_id while the prices are being read, not both")
         store = mine()
-        if plan_id is not None:
-            result = await off_loop(_plan_status, store, plan_id, preparer, pool)
-        else:
-            result = await off_loop(_run_status, store, run_id, pool)
+        look = (partial(_plan_status, store, plan_id, preparer, pool) if plan_id is not None
+                else partial(_run_status, store, run_id, pool))
+        until = anyio.current_time() + STATUS_WAIT_S
+        while (result := await off_loop(look))["state"] in ("running", "reading_prices"):
+            if anyio.current_time() >= until:
+                break
+            await anyio.sleep(STATUS_LOOK_S)
         return cap_result(jsonable(result), settings)
 
     @tools.tool(auth=read, description=REPORT, annotations={
@@ -317,7 +325,7 @@ def _run_status(store: PlanStore, run_id: str, pool: JobPool) -> dict[str, Any]:
     runner = JobRunner(store, pool)
     result = runner.status(run_id)
     if result["state"] == "running":
-        return {**result, "do_next": f"Call backtest_status again in half a minute. {QUITTING}"}
+        return {**result, "do_next": f"Tell the person where it stands, then call backtest_status again. {QUITTING}"}
     if result["state"] == "failed":
         return {**result, "do_next": "Tell the person the error. The test gave no result."}
     with coded(store.root):
