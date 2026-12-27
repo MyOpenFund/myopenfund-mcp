@@ -223,7 +223,8 @@ async def test_export_csv_is_inline_text(store):
             "dataset": "entity_observations", "filters": {"subject_value": AAPL}})).data
     lines = res["csv"].splitlines()
     assert lines[0] == ('"entity_id","subject_scheme","subject_value","id_scheme","id_value","name","country",'
-                        '"valid_date","known_at","known_at_kind","source_code","source_doc_id","batch_id"')
+                        '"valid_date","known_at","known_at_kind","source_code","source_doc_id","sic",'
+                        '"batch_id"')
     assert len(lines) == 1 + res["returned"] and res["returned"] > 0
 
 

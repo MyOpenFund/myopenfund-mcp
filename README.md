@@ -1028,8 +1028,8 @@ them `0700` for its own uid). Configuration:
 ### Market prices
 
 `market_prices` (namespace `market`) is mounted whenever the `[market]` extra is installed, with no setting
-needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` and
-`myopenfund-open-data-store` 0.4, from PyPI). Without the extra the server starts without the tool
+needed (`pip install "myopenfund-mcp[market]"`: `myopenfund-market-data` 0.3 and
+`myopenfund-open-data-store` 0.6, from PyPI). Without the extra the server starts without the tool
 (`server_info` reports `"market": "not installed"`), unless `MOF_MARKET_SOURCE` asks for `store` or `live`,
 which refuses to start. Reading the store (mode `store`, or `auto` with a store) also needs the `[companies]`
 extra and `MOF_COMPANIES_CATALOG`: the market datasets live in the same store as the datasets tools. The
@@ -1117,12 +1117,6 @@ for an input fetched live (a live row does not say when its close became known).
   (`MOF_MARKET_MAX_INSTRUMENTS=10`, `MOF_MARKET_LIVE_TIMEOUT_S=60`), ten Massive instruments do not fit the
   budget (the sixth request would wait past it: `[limit_exceeded]`): ask for at most about 5 per call, or
   raise `MOF_MARKET_LIVE_TIMEOUT_S` (and the client's own tool-call timeout).
-- **Live Massive prices stop at Sunday 2026-12-06 until market-data 0.3.0.** Since the session of 2026-12-07
-  Massive stamps a daily bar on the evening before, and an older market-data dates it by that evening: each
-  session would carry the close of the next one. While the installed market-data is older than 0.3.0, a live
-  Massive fetch (`mode` `live`, or `auto` when the store does not answer) whose `end` is 2026-12-07 or later is
-  `[invalid_argument]` before any request: use `tiingo`, or an earlier `end`. Prices read from the store are
-  not concerned by this check.
 - **Removed settings.** `MOF_MARKET_RESTRICTED_ALLOW`, `MOF_MARKET_NO_RESTRICTED_CLIENTS` and
   `MOF_MARKET_TOOL_ONLY_SOURCES` (an earlier draft's per-client gate) no longer exist: a value left in a
   deployment's environment is ignored, with one warning at start naming it.

@@ -26,6 +26,12 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 ### Changed
 
+- Needs `myopenfund-company-corpus` 0.7, `myopenfund-open-data-store` 0.6 and `myopenfund-market-data` 0.3
+  (one set: each accepts the others only at these versions). Figures can move with company-corpus 0.7.0
+  (concept dictionary 3.0.0): each period is in the currency of its first publication, `sga_expense` prefers the
+  SG&A total, and `total_debt` counts more debt lines and finance leases once; its CHANGELOG lists them.
+- `datasets_*`: `entity_observations` gains `sic` and `prices` gains `volume_basis` and `volume_exact`, the
+  store contracts' new columns (null in rows published before them).
 - `rag_search` says what it is not for (listing or counting documents, data series); the `include_undated` rule
   stays in its date sentence and its argument (#56).
 - Filing hits and reads cite the filing's primary document (`<folder>/<document>`) instead of its EDGAR folder;
@@ -51,9 +57,11 @@ to its version and date. The upgrade notes of each release, with the commands to
   after `MOF_SEC_FAILURE_TTL_S` instead of serving stale tables for an hour (#54); SEC's rate-limit page, and
   any SEC error other than 404 or 410, fails the build (`[backend_unavailable]` for that page) instead of
   leaving a filing without statement positions, which could change a figure (#55).
-- Live Massive prices with an `end` on or after 2026-12-07 are refused (`[invalid_argument]`) while the
-  installed market-data (before 0.3.0) dates them a session early; Tiingo, stored prices and earlier ranges are
-  unchanged (#55).
+- Live Massive prices from the session of 2026-12-07 on carry their own session's date (market-data 0.3.0): 0.5.0
+  gave each session the close of the next one. Tiingo, stored prices and earlier ranges are unchanged (#55).
+- Live SEC: an answer with HTTP 200 that is not the filing's file (an error page, an empty body) fails the
+  build (`[sec_unavailable]`) instead of leaving the filing without statement positions, which could change a figure;
+  the page is dropped from the disk cache, so the next build asks SEC again.
 - Resource reads are audited like tool calls (`resource=<uri> client=... outcome=... ms=...`), and the document
   resource refuses a `doc_id` over 200 characters (#54).
 

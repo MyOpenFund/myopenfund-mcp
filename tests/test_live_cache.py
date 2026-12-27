@@ -329,3 +329,17 @@ def test_get_dated_returns_the_body_and_its_mtime(tmp_path):
     os.utime(_entry(cache, URL), (1_700_000_000, 1_700_000_000))
     assert cache.get_dated(key, None) == (b"x", 1_700_000_000)
     assert cache.get(key, None) == b"x"
+
+
+def test_evict_drops_one_url_from_the_disk(tmp_path):
+    """company-corpus asks a caching SecGet to forget a body it found not to be the file (SecNotAFile)."""
+    cache, fake = DiskCache(tmp_path, max_bytes=10**6), FakeSec()
+    sec, other = CachedSec(fake, cache), URL + "?other"
+    sec.get_bytes(URL)
+    sec.get_bytes(other)
+    held = cache.size()
+    sec.evict(URL)
+    assert not _entry(cache, URL).exists() and _entry(cache, other).exists() and 0 < cache.size() < held
+    sec.evict(URL)  # absent: nothing to do
+    sec.get_bytes(URL)
+    assert [u for u, _ in fake.calls] == [URL, other, URL]

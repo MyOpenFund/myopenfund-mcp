@@ -122,6 +122,13 @@ class DiskCache:
             return None
         return body, st.st_mtime
 
+    def drop(self, key: str) -> None:
+        """Remove one entry (nothing when absent)."""
+        _check_key(key)
+        path = self._path(key)
+        if path.parent.resolve() == self.root.resolve() / "http" / key[:2]:  # as get: never outside the cache
+            self._drop(path)
+
     def put(self, key: str, data: bytes) -> None:
         _check_key(key)
         path = self._path(key)
