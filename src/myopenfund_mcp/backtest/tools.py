@@ -321,7 +321,7 @@ def _recap_of(store: PlanStore, plan: Plan) -> str:
     from quant_lab.connect import load_frozen
 
     with coded(store.root):
-        return recap(load_sheet(plan.sheet), load_frozen(plan.data), ledger=store.ledger).to_markdown()
+        return recap(load_sheet(plan.sheet), load_frozen(plan.data), ledger=store.ledger, usual_ledger=True).to_markdown()
 
 
 def _plan_status(store: PlanStore, plan_id: str, preparer: Preparer, pool: JobPool) -> dict[str, Any]:
@@ -344,7 +344,7 @@ def _run_status(store: PlanStore, run_id: str, pool: JobPool) -> dict[str, Any]:
     if result["state"] == "failed":
         return {**result, "do_next": "Tell the person the error. The test gave no result."}
     with coded(store.root):
-        answer = short_answer(runner.out_dir(run_id))
+        answer = short_answer(runner.out_dir(run_id), usual_ledger=True)
         return {**result, "text": answer_markdown(answer), "answer": answer, "do_next": (
             "Copy `text` as it is" + (", its warning before any figure" if answer["warning"] else "")
             + ", then the try number, then offer the full report (backtest_report).")}

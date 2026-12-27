@@ -279,7 +279,8 @@ made-up prices: the figures say nothing about QQQ or SPY.
 >
 > **Assistant:** Return a year -1.9 %, volatility 12.1 %, worst fall -21.8 %.
 >
-> **Does it beat SPY?** No: behind by 9.0 % a year (it gained 7.1 % a year).
+> **Does it beat SPY?** No: behind by 9.0 % a year (SPY gained 7.1 % a year). On average it held 65 % of the money: part of the
+> difference is how much it held, not what it chose.
 >
 > **Does it make money?** No: -1.9 % a year after costs.
 >

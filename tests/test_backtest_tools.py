@@ -143,6 +143,9 @@ async def test_from_a_file_to_a_report(settings, tmp_path, caplog, monkeypatch):
         version = await call(c, "prepare", signal=other, idea_id="dips")
         assert (version["try_number"], version["new_try"]) == (2, True)
         assert (await call(c, "status", plan_id=plan["plan_id"]))["runs"] == [run_id]
+    # the count of tries is the server's own: nothing is said of a ledger in the home folder
+    assert "usual ledger" not in plan["recap"] + status["text"] and "[frozen_not_checked]" not in "".join(
+        p.read_text() for p in files(settings.backtest_dir, "local/runs/*/log.txt"))
     # what ran is the sheet of the plan, and the key is nowhere
     ran = files(settings.backtest_dir, "local/runs/*/out/sheet.yaml")[0].read_text()
     assert "cost_bp: 10" in ran and "average(close, 5" in ran
@@ -169,7 +172,7 @@ async def test_a_warning_is_said_before_any_figure(settings, tmp_path, monkeypat
     from quant_lab import brief
 
     real = brief.short_answer
-    monkeypatch.setattr(brief, "short_answer", lambda run_dir: {**real(run_dir), "warning": "The money ran out."})
+    monkeypatch.setattr(brief, "short_answer", lambda run_dir, **kw: {**real(run_dir, **kw), "warning": "The money ran out."})
     async with Client(build_server(settings)) as c:
         plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
         run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
@@ -418,6 +421,18 @@ async def test_what_to_beat_is_read_by_itself_and_not_bought(settings, market, a
         answer = (await finished(c, run_id))["answer"]
     assert sorted(name for _, name in market.calls) == ["QQQ", "SPY"]
     assert [q["question"] for q in answer["questions"]] == ["Does it beat SPY?", "Does it make money?"]
+
+
+async def test_tries_kept_in_the_home_folder_are_not_ours(settings, market, monkeypatch, tmp_path):
+    """A server keeps its own count, per client: quant-lab is told so, and does not look for tries of the same name."""
+    from quant_lab import brief
+
+    asked = []
+    monkeypatch.setattr(brief, "_tried_in_the_usual_ledger", lambda family: asked.append(family) or True)
+    market.live = {"SPY"}
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, instruments=["SPY"])
+    assert plan["recap"] and asked == []
 
 
 async def test_an_index_the_idea_buys_too_is_bought(settings, market):

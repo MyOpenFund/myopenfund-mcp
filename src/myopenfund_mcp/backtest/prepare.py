@@ -862,7 +862,7 @@ class Preparer:
                     link_or_copy(data / name, Path(tmp) / name)
                 own = load_frozen(tmp)
                 sheet = brief.complete(draft, own, idea_id=request.idea_id)
-                said = brief.recap(sheet, own, ledger=store.ledger)
+                said = brief.recap(sheet, own, ledger=store.ledger, usual_ledger=True)
                 written = brief.write_sheet(sheet, own)
                 text = written.read_text(encoding="utf-8")
                 written.unlink()
