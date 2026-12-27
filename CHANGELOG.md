@@ -7,7 +7,7 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 ## Unreleased
 
-## 0.6.0 — 2026-12-29
+## 0.6.0 — 2026-12-27
 
 ### Added
 
@@ -39,7 +39,7 @@ to its version and date. The upgrade notes of each release, with the commands to
 - Needs `myopenfund-company-corpus` 0.7, `myopenfund-open-data-store` 0.6 and `myopenfund-market-data` 0.3
   (one set: market-data 0.3 needs open-data-store 0.6). Figures can move with company-corpus 0.7.0
   (concept dictionary 3.0.0): each period is in the currency of its first publication, `sga_expense` prefers the
-  SG&A total, `total_debt` counts drawn credit lines and other borrowings, and `total_debt_incl_leases` counts
+  SG&A total, `total_debt` counts drawn credit lines and other borrowings, `total_debt_incl_leases` counts
   finance leases once, and `roe` takes preferred dividends off once (Truist FY2025: 7.63 %, not 7.12 %); its
   CHANGELOG lists them.
 - Filing text keeps the spaces and special characters some 10-Ks lost at conversion (company-corpus 0.6.1): words were

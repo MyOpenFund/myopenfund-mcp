@@ -271,10 +271,10 @@ give no quarter rather than one picked by row order (since 0.4.4 they give a gap
 
 **Upgrading from 0.5.0.** 0.6.0 needs `myopenfund-company-corpus` 0.7, `myopenfund-open-data-store` 0.6 and
 `myopenfund-market-data` 0.3, together: upgrade with `pip install -U "myopenfund-mcp[companies,market]"` (with
-the extras you use). In this order when you run a store: move the store and its producers to open-data-store
-0.6.0, let them publish a `prices` batch that writes at least one new row, then upgrade this server
-([open-data-store's migration notes](https://github.com/MyOpenFund/open-data-store/blob/main/docs/MIGRATION.md)).
-Without a store there is nothing to wait for. No new setting is required. What changes for a client:
+the extras you use). No new setting is required, and it reads a store that is still on an earlier open-data-store:
+only the new columns, asked for by name in `datasets_*`, answer `[unknown_column]` until the store has published a row
+with them. To move the store itself, follow
+[open-data-store's migration notes](https://github.com/MyOpenFund/open-data-store/blob/main/docs/MIGRATION.md). What changes for a client:
 
 - **Figures can move** (company-corpus 0.7.0, `dictionary_version` 3.0.0). A company that changed its reporting
   currency shows each period in the currency it was first published in (Diageo: 2023 in GBP, 2024 in USD), so read
@@ -285,7 +285,7 @@ Without a store there is nothing to wait for. No new setting is required. What c
   old text and stay searchable; to index them again, stop the server, delete `<MOF_CACHE_DIR>/index/` and fetch
   them.
 - **New keys**, for a client that compares whole results: `currency`, `restated_periods` and `currency_dropped`
-  (`companies_fundamentals`); `companies_without_rows` / `companies_without_results`; `filed_to`
+  (`companies_fundamentals`); `companies_without_rows` / `companies_without_results`; `filed_to` and `filing_day_only`
   (`companies_search_filings`); `instrument_id` (`market_prices` inputs); `server_info.libraries`; and the columns
   `sic`, `volume_basis` and `volume_exact` in `datasets_*`.
 - **Refused where it was accepted**: a compact `as_of` (`"20250607"`: write `2025-06-07`), and lists over the sizes
