@@ -16,7 +16,8 @@ source's licence and never gate. Adversarial on purpose:
   the first session: two series of one source disagree, which no precedence resolves;
 - ``seed_market(public_alias=True)``: ``my_broker`` also names I2 by ``BBB``, a public ticker the fake
   live source serves;
-- ``seed_market(etf_alias="TLT")``: ``my_broker`` also names I2 by that ticker of the ETF catalogue;
+- ``seed_market(etf_alias="TLT")``: ``my_broker`` also names I2 (or ``alias_of``) by that ticker of the ETF
+  catalogue;
 - ``seed_market(two_files=True)`` adds a second file source, ``old_broker`` (``OTHER_FILE_SOURCE``), with a
   series of I2 at other closes: two file sources on one instrument, which only a precedence orders;
 - ``seed_market(late=True)``, for ``as_of``: a correction of I1's first close (``CORRECTED_CLOSE``) and a
@@ -92,7 +93,7 @@ OTHER_FILE_CLOSES = tuple(70.0 + i for i in range(len(DAYS)))
 
 def seed_market(tmp_path, *, overlap: bool = False, conflict: bool = False,
                 public_alias: bool = False, two_files: bool = False, late: bool = False,
-                etf_alias: str | None = None) -> StoreConfig:
+                etf_alias: str | None = None, alias_of: str = I2) -> StoreConfig:
     cfg = StoreConfig(data_root=tmp_path / "store", catalog=str(tmp_path / "meta.ducklake"))
     for contract in (*MARKET_CONTRACTS, SOURCES):
         approve_contract(cfg, contract, "test")
@@ -128,7 +129,7 @@ def seed_market(tmp_path, *, overlap: bool = False, conflict: bool = False,
     if public_alias:
         ids.append(_ident(I2, "ticker", "BBB", USER_SOURCE))
     if etf_alias:
-        ids.append(_ident(I2, "ticker", etf_alias, USER_SOURCE))
+        ids.append(_ident(alias_of, "ticker", etf_alias, USER_SOURCE))
     if two_files:
         ids.append(_ident(I2, "source_symbol", f"{OTHER_FILE_SOURCE}:OLD2", OTHER_FILE_SOURCE))
     write_batch(SOURCES, sources_table(declared, known_at=LOADED), landing_root=cfg.landing, run_id="t",

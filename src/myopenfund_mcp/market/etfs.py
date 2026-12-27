@@ -14,6 +14,7 @@ import logging
 import os
 from typing import Annotated, Literal
 
+import market_data
 from fastmcp import FastMCP
 from market_data import api, etf_catalog
 from pydantic import Field
@@ -31,7 +32,8 @@ QUERY_DESCRIPTION = ("What the ETF should hold, in English words, one exposure p
                      "\"emerging markets\", \"iShares gold\". Region, issuer, index and ticker are words too. "
                      "Every word must match")
 DATES_NOTE = ("first_session and last_session: first and last day with a price in that source of the store, as "
-              "stored now, not the ETF's launch; null for a live source: known only once fetched")
+              "stored now, not the ETF's launch; for sessions outside them market_prices may read live. Null: a "
+              "live source (known only once fetched), or a source whose own series disagree")
 INDEX_NOTE = "index: the one tracked today; null means not verified, not that there is none"
 
 
@@ -77,7 +79,7 @@ def add_market_etfs(mk: FastMCP, store, settings: Settings, *, auth_enabled: boo
         except ValueError as exc:  # market-data's own words, about the caller's query only
             raise tool_error(INVALID_ARGUMENT, str(exc)) from None
         groups, info = etf_catalog.load_exposure_groups(), etf_catalog.catalog_info()
-        result = {"source": f"myopenfund-market-data, catalogue {info.code}",
+        result = {"source": f"myopenfund-market-data {market_data.__version__}, catalogue {info.code}",
                   "chosen_on": info.chosen_on.isoformat(), "selection_note": info.selection_note,
                   "returned": len(entries)}
         overview = query is None and asset_class is None

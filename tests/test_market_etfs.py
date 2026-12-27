@@ -10,8 +10,9 @@ from fastmcp.exceptions import ToolError
 
 pytest.importorskip("market_data", reason="the [market] extra is not installed")
 
+import market_data
 from market_data.etf_catalog import catalog_info, load_catalog
-from market_fixture import DAYS, seed_market
+from market_fixture import DAYS, I1, I2, seed_market
 
 from myopenfund_mcp.companies.store import CompaniesStore
 from myopenfund_mcp.config import Settings
@@ -32,7 +33,7 @@ def _no_keys(monkeypatch):
 @pytest.fixture
 def etf_store(tmp_path):
     """TLT is held (the fixture's `my_broker` series of I2, named TLT); VGLT is not."""
-    cfg = seed_market(tmp_path, etf_alias="TLT")
+    cfg = seed_market(tmp_path, etf_alias="TLT", alias_of=I2)
     store = CompaniesStore(str(cfg.data_root), cfg.catalog)
     yield store
     store.close()
@@ -80,7 +81,7 @@ async def test_every_answer_states_its_source_its_date_and_its_bias():
     info = catalog_info()
     for args in ({}, {"query": "gold"}, {"query": "bitcoin"}):
         out = await _call(**args)
-        assert out["source"] == "myopenfund-market-data, catalogue mof_etf_v1"
+        assert out["source"] == f"myopenfund-market-data {market_data.__version__}, catalogue mof_etf_v1"
         assert out["chosen_on"] == info.chosen_on.isoformat()
         assert out["selection_note"] == info.selection_note
 
@@ -181,3 +182,15 @@ async def test_the_exposure_words_and_the_dates_are_the_librarys(monkeypatch, et
     monkeypatch.setattr(api, "price_spans", shifted)
     out = await _call(store=etf_store, query="20 year treasury")
     assert out["etfs"][0]["prices"]["spans"][0]["first_session"] == "1999-01-04"
+
+
+async def test_a_source_whose_series_disagree_has_no_dates_and_says_why(tmp_path):
+    cfg = seed_market(tmp_path, conflict=True, etf_alias="TLT", alias_of=I1)
+    store = CompaniesStore(str(cfg.data_root), cfg.catalog)
+    try:
+        out = await _call(store=store, query="20 year treasury")
+    finally:
+        store.close()
+    assert out["etfs"][0]["prices"] == {"from": "store", "spans": [
+        {"source_code": "tiingo", "first_session": None, "last_session": None}]}
+    assert "disagree" in out["dates_note"]
