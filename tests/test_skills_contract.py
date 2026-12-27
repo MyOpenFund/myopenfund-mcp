@@ -81,7 +81,7 @@ RESULT_FIELDS = frozenset({
     "period_end", "period_published", "report_date", "sec_fetched_at", "sector_relevant", "source", "state", "text", "ttm",
     "unit", "url", "valid_date", "value", "version",
     # the backtest tools' results, and a field of their `brief` argument
-    "conclusion", "decided", "details", "gain", "never_traded", "next", "questions", "reason", "recap", "sentence", "answer", "warnings",
+    "asked_for", "conclusion", "decided", "details", "gain", "never_traded", "next", "questions", "reason", "recap", "sentence", "answer", "warnings",
 })
 ENUM_VALUES_AND_FRAGMENTS = frozenset({"annual", "_ttm"})
 #: the `[code]` every tool error starts with (myopenfund_mcp.errors)

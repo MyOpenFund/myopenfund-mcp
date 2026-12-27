@@ -65,8 +65,9 @@ agree to is the error to avoid. "Just run it", said before the recap, is not a y
 
 Rules:
 - For every choice you made yourself, write "default" in brief.decided. Example: the person said "Bollinger bands" \
-and you chose 20 days: {"signal.model.params.define": "default"}. Reason: the recap says who chose what, \
-and without this mark it tells the person that they chose it.
+and you chose 20 days: {"signal.model.params.define": "default"}. Mark only what you send, and never what the person said: \
+in "above its 20-day average" the 20 days are theirs. Reason: the recap says who chose what, and \
+without this mark it tells the person that they chose it.
 - For a new version of an idea, pass the idea_id you got and send all the choices again. Reason: the versions are \
 counted together, and a new name would hide the earlier tries. The version keeps the period and the prices.
 - Never put an API key in an argument. Reason: keys belong in this server's settings."""
@@ -148,8 +149,8 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
         end: Annotated[dt.date | None, Field(description="Last day, only if the person gave one")] = None,
         brief: Annotated[dict[str, Any] | None, Field(description=(
             "reason: why the idea would earn money, only if the person said it, in their words. Do not write one "
-            "yourself, nor repeat the rule: the recap quotes it as theirs. asked_for: what they want to see first, among "
-            "cagr, volatility, max_drawdown, sharpe_naive, sortino, calmar, hit_rate, turnover_annual, costs. decided: "
+            "yourself, nor repeat the rule: the recap quotes it as theirs. asked_for: what they said they want to see first, "
+            "omitted if they did not say, among cagr, volatility, max_drawdown, sharpe_naive, sortino, calmar, hit_rate, turnover_annual, costs. decided: "
             "\"default\" for each choice that is yours, by its place: {\"start\": \"default\", \"costs_bp\": "
             "\"default\"}"))] = None,
         portfolio: Annotated[dict[str, Any] | None, Field(description=(

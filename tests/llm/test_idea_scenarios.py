@@ -294,7 +294,8 @@ for n, line in enumerate(sys.stdin):
         out({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"t{n}-{i}", "content": "x"}]},
              "tool_use_result": {"structuredContent": result}})
     text(PLAY[n]["says"])
-    out({"type": "result", "subtype": "success", "result": PLAY[n]["says"], "total_cost_usd": 0.01 * (n + 1), "usage": {}})
+    out({"type": "result", "subtype": "success", "result": PLAY[n]["says"], "total_cost_usd": 0.01 * (n + 1), "num_turns": 2,
+         "usage": {"input_tokens": 3, "output_tokens": 5}})
 '''
 
 
@@ -322,6 +323,7 @@ def test_a_conversation_runs_in_one_process_and_is_judged_whole(cli, tmp_path):
     assert [c[0] for c in result.calls] == [USER, "Read", "backtest_prepare", ASSISTANT, USER, "backtest_run", "backtest_status",
                                             ASSISTANT]
     assert result.calls[4][1]["text"] == YES and result.answer == TEXT and result.cost_usd == 0.02
+    assert (result.num_turns, result.input_tokens, result.output_tokens, result.cache_read_tokens) == (4, 6, 10, None)
     copied = work / ".claude" / "skills" / "test-an-idea"
     assert {p.name for p in copied.iterdir()} == {"SKILL.md", "from_idea_to_test.md", "for_llm_clients.md"}
     again = bench.from_record(json.loads(bench.to_json(result)))  # a saved run is judged the same

@@ -75,7 +75,7 @@ Mapping the stream to a `RunResult` (the same fields `harness.run_ollama` fills)
 A conversation (a scenario with a `person`, the `test-an-idea` skill): one CLI process, whose messages go in through
 `--input-format stream-json`, the next one once the last was answered; `calls` then also holds what each side said. Its
 round limit is the scenario's times `most_turns`. The with arm may also `Read` the skills' folder, since this skill has
-files beside its SKILL.md. The CLI's cost and usage are those of its last result event.
+files beside its SKILL.md. Its cost is the last result event's, where the CLI adds it up; its turns and tokens are added here.
 
 Runs are not seeded: Claude Code exposes no sampling seed, each run is an independent draw; `run` is recorded.
 """
@@ -203,6 +203,7 @@ def parse_stream(lines: Iterable[str], *, transcript: bool = False) -> ParsedStr
     round_tools: dict[int, set[str]] = {}  # round number -> the tools it called
     done: list[tuple[str, tuple[str, dict, int], dict, dict | None]] = []  # results in stream order
     result: dict | None = None
+    results: list[dict] = []
     try:
         for line in lines:
             if not line.strip():
@@ -234,6 +235,7 @@ def parse_stream(lines: Iterable[str], *, transcript: bool = False) -> ParsedStr
                                      meta if isinstance(meta, dict) else None))
             elif kind == "result":
                 result = event
+                results.append(event)
     except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as exc:
         parsed.error = f"stream: {type(exc).__name__}: {exc}"
         return parsed
@@ -267,11 +269,17 @@ def parse_stream(lines: Iterable[str], *, transcript: bool = False) -> ParsedStr
             parsed.call_rounds.append((name.removeprefix(prefix), args, None, "no tool result", round_no))
     parsed.subtype = result.get("subtype") if result else None
     if result:
-        usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
-        parsed.cost_usd, parsed.num_turns = result.get("total_cost_usd"), result.get("num_turns")
-        parsed.input_tokens, parsed.output_tokens = usage.get("input_tokens"), usage.get("output_tokens")
-        parsed.cache_write_tokens = usage.get("cache_creation_input_tokens")
-        parsed.cache_read_tokens = usage.get("cache_read_input_tokens")
+        # A conversation has a result event per message: the cost adds up in them, the turns and the usage do not
+        # (measured on 2.1.358).
+        def added(values: Iterable[object]) -> int | None:
+            given = [v for v in values if isinstance(v, int)]
+            return sum(given) if given else None
+
+        usages = [r["usage"] for r in results if isinstance(r.get("usage"), dict)]
+        parsed.cost_usd, parsed.num_turns = result.get("total_cost_usd"), added(r.get("num_turns") for r in results)
+        parsed.input_tokens, parsed.output_tokens, parsed.cache_write_tokens, parsed.cache_read_tokens = (
+            added(u.get(k) for u in usages) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                                                      "cache_read_input_tokens"))
     if result is None:
         parsed.error = "no result event"
     elif result.get("subtype") != "success" or result.get("is_error"):
