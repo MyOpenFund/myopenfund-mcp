@@ -997,6 +997,11 @@ them `0700` for its own uid). Configuration:
   items it restated, never an exchange-rate conversion, and unknown before that filing (`as_of`). `currency_dropped` lists, per period, the
   concepts filed only in another currency: they have no row, which is not "not reported". Both lists follow the
   period and frequency filters, `currency_dropped` the concept filter too, and are empty for a company that never changed currency.
+- **Broad capex.** Some IFRS companies file one line for the purchase of property, plant and equipment together with
+  intangibles, investment property and other non-current assets. When there is no narrower line, `capex` takes it and
+  the row carries `broad_definition: true`, as do the metrics resting on it (free cash flow, capex intensity...). The
+  key is absent on every other row. Such a capex is not comparable with a plain one: drop those rows to keep
+  property, plant and equipment only.
 - **Ready-to-copy fields.** Added next to the existing ones (no field changed): every `companies_facts` and
   `companies_fundamentals` row carries `display`, the value scaled with its unit (currencies in bn or M with at least
   three significant digits, `$198.3bn`, `$2.52bn`, `-$12.3bn`, `512.3M EUR`: a `$` only for USD; `$6.13/share`; `15.2bn shares`; `36.2%`, `1.85x`,

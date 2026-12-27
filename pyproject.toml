@@ -29,7 +29,7 @@ companies = [
   # 0.6.0: the version company-corpus 0.7.0 and market-data 0.3.0 are released with (prices 1.2.0).
   "myopenfund-open-data-store[reader]>=0.6.0,<0.7",
   # [live]: live SEC fetching (no-vault mode). 0.7.0: its live entry point (statement_positions, select_filings,
-  # is_sec_down) and the currency of each period (dictionary 3.0.0).
+  # is_sec_down) and the currency of each period (dictionary 3.1.0).
   "myopenfund-company-corpus[live]>=0.7.0,<0.8",
 ]
 # [onnx]: queries are embedded on the ONNX runtime (CPU), without PyTorch.
