@@ -1,6 +1,6 @@
 ---
 name: backtest-panel
-description: Table of company figures as known at past dates - company x period x concept or ratio at an as_of date (or several), event times (accepted_utc), restatements kept out. Use for "panel as of", "no look-ahead". Not to test a trading idea (test-an-idea), nor for today's figures (company-figures).
+description: Table of company figures as known at past dates - company x period x concept or ratio at an as_of date (or several), event times (accepted_utc), restatements kept out. Use for "panel as of", "no look-ahead". Not to test a trading idea on prices, nor for today's figures (company-figures).
 metadata:
   kind: recipe
   version: 0.6.0

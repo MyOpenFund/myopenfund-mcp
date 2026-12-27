@@ -106,7 +106,9 @@ def test_a_run_completes_and_gets_the_command_of_the_plan(bench):
     assert (run_id, status["state"], status["plan_id"]) == (f"{plan.plan_id}-1", "completed", plan.plan_id)
     assert (status["reason"], status["error"]) == (None, None)
     seen = json.loads((runner.out_dir(run_id).parent / "seen.json").read_text())
-    assert seen["args"] == ["backtest", "run", str(plan.sheet), "--out", str(runner.out_dir(run_id)),
+    sheet = runner.out_dir(run_id).parent / "plan" / "sheet.yaml"  # the run's own, linked before it started
+    assert sheet.read_text() == plan.sheet.read_text()
+    assert seen["args"] == ["backtest", "run", str(sheet), "--out", str(runner.out_dir(run_id)),
                             "--ledger", str(runner.store.ledger), "--degraded-ok"]
     assert seen["stdin"] == "" and seen["session"] is True
     assert jobs.COMMAND == (sys.executable, "-m", "quant_lab.cli")

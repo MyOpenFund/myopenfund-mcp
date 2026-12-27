@@ -3,6 +3,7 @@
 A run outlives the call that started it, and its state is on disk (``runs/<run_id>/``), so any later server
 reads it::
 
+    plan/       the sheet and the prices of the plan, linked when the run started: the plan may be saved again since
     job.json    which plan, when, and how the run was ended when this server ended it (timeout, shutdown)
     log.txt     what the process printed; never sent to a client
     out/        quant-lab's run directory: status.json, then the results
@@ -45,17 +46,20 @@ from fastmcp.exceptions import ToolError
 
 from ..errors import BACKEND_UNAVAILABLE, BACKTEST_BUSY, UNKNOWN_RUN, tool_error
 from .plans import (
+    DATA_DIR,
     PLAN_FILE,
     PLAN_ID,
     PLAN_ID_CHARS,
     READ_FILE,
     READ_ID,
     READ_LOCK,
+    SHEET_FILE,
     Plan,
     PlanStore,
     client_base,
     file_sha256,
     folder_lock,
+    link_or_copy,
     make_dir,
     plan_changed,
     real_dir,
@@ -93,7 +97,7 @@ PRUNE_EVERY_S = 86_400.0
 #: seconds stop_all waits for one killed run to be gone
 STOP_WAIT_S = 10.0
 
-JOB_FILE, LOG_FILE, OUT_DIR = "job.json", "log.txt", "out"
+JOB_FILE, LOG_FILE, OUT_DIR, PLAN_DIR = "job.json", "log.txt", "out", "plan"
 JOB_SCHEMA = "myopenfund-mcp/backtest-job/v1"
 RUN_ID = re.compile(rf"([0-9a-f]{{{PLAN_ID_CHARS}}})-([1-9][0-9]{{0,5}})")
 _CLIENT = re.compile(r"[0-9a-f]{32}")
@@ -256,6 +260,10 @@ class JobPool:
                 for read in _folders(self.root, store.reads, READ_ID):
                     if not lock_held(read / READ_LOCK) and _older(read / READ_FILE, before):
                         shutil.rmtree(read, ignore_errors=True)
+                if real_dir(self.root, store.asks):
+                    for ask in store.asks.iterdir():
+                        if _older(ask, before):
+                            ask.unlink(missing_ok=True)
                 store.drop_unused_prices()
 
     def check_open(self) -> None:
@@ -532,12 +540,32 @@ class JobRunner:
             log.warning("backtest: the status of a run could not be read (%s)", type(exc).__name__)
             return {}
 
+    def _own_plan(self, plan: Plan, folder: Path) -> Path:
+        """The sheet and the prices agreed to, in the run's own folder; its sheet. Checked once there: what runs is
+        what was shown, whatever happens to the plan meanwhile."""
+        try:
+            for name, digest in plan.files.items():
+                target = folder / PLAN_DIR / Path(name).relative_to(DATA_DIR)
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                link_or_copy(plan.folder / name, target)
+                if file_sha256(target) != digest:
+                    raise plan_changed()
+        except OSError as exc:
+            log.warning("backtest: the files of a plan could not be read (%s)", type(exc).__name__)
+            raise plan_changed() from None
+        return folder / PLAN_DIR / SHEET_FILE
+
     def _launch(self, plan: Plan, sheet: str, run_id: str) -> str:
         folder = make_dir(self.store.root, self.store.runs) / run_id
         folder.mkdir(mode=0o700)
         job = {"schema": JOB_SCHEMA, "run_id": run_id, "plan_id": plan.plan_id, "sheet_sha256": sheet,
                "started_at": datetime.now(UTC).isoformat(), "timeout_s": self.pool.timeout_s}
-        arguments = ["backtest", "run", str(plan.sheet), "--out", str(folder / OUT_DIR),
+        try:
+            sheet_file = self._own_plan(plan, folder)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        arguments = ["backtest", "run", str(sheet_file), "--out", str(folder / OUT_DIR),
                      "--ledger", str(self.store.ledger), "--degraded-ok"]
         try:
             self.pool.launch(f"{self.store.key}.{run_id}", arguments, folder, job)

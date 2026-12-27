@@ -451,7 +451,10 @@ def _build_server(settings: Settings, owned: list, *, vault_reader, companies_st
     if settings.skills_enabled:
         from .skills import MountedToolSkills, packaged_skills
 
-        skills_provider = MountedToolSkills(root, packaged_skills())
+        packaged = packaged_skills()
+        if not settings.backtest_skill:
+            packaged.pop("test-an-idea", None)  # its bench has not passed yet: served on request only
+        skills_provider = MountedToolSkills(root, packaged)
         root.add_provider(skills_provider)  # after every mount: it reads the tools they added
 
     # HTTP only: an unauthenticated liveness probe for load balancers and the image HEALTHCHECK.

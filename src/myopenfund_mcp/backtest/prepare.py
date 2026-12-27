@@ -98,7 +98,12 @@ LIMIT_RETRY_S = 600.0
 DRAFT_MAX_CHARS = 20_000
 
 IDEA_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}")
-DATA, CHARGED = "data", "charged.json"
+ASK_ID = re.compile(r"prep-[0-9a-f]{16}")
+DATA, PARTS, CHARGED = "data", "parts", "charged.json"  # parts: where quant-lab saves each instrument
+#: variables of the server whose value never leaves it, whatever an error quotes; values shorter than this are left
+SECRET_NAME = re.compile(r"KEY|TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIAL", re.IGNORECASE)
+SECRET_MIN_CHARS = 6
+_CREDENTIALS = re.compile(r"(\w[\w+.-]*://)[^\s/@]*@")
 #: what a store or a provider may be asked for: a ticker, plain (BRK-B) or with its exchange (SAP GY), an ISIN, a
 #: FIGI, an id such as mof:... Checked before anything is sent
 TICKER = re.compile(r"[A-Za-z0-9^][A-Za-z0-9 .:^=_-]{0,63}")
@@ -153,9 +158,16 @@ class Origin:
     until: str
 
     @classmethod
-    def of(cls, body: Mapping[str, Any]) -> Origin:
-        names = body["instruments"]
-        return cls(**{**body, "instruments": None if names is None else tuple(names)})
+    def of(cls, body: Any) -> Origin:
+        """The origin of a stored record; ValueError for anything else."""
+        try:
+            names = body["instruments"]
+            made = cls(None if names is None else tuple(names), body["file_sha256"], body["options"], body["since"],
+                       body["until"])
+            date.fromisoformat(made.since), date.fromisoformat(made.until)
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"not an origin ({type(exc).__name__})") from None
+        return made
 
     def what(self) -> list[Any]:
         """What is read, whatever the day and the order of the instruments."""
@@ -189,11 +201,28 @@ def coded(root: Path) -> Iterator[None]:
         fixes += [exc.fix] if isinstance(getattr(exc, "fix", None), str) else []
         if fixes:
             text += ". To fix it: " + "; ".join(dict.fromkeys(fixes))
-        text = text.replace(str(root), "<folder>")
-        for name, value in os.environ.items():
-            if name.endswith(("_KEY", "_TOKEN")) and value.strip():
-                text = text.replace(value.strip(), "<redacted>")
-        raise tool_error(exc.code, text) from None
+        raise tool_error(exc.code, _hidden(text.replace(str(root), "<folder>"))) from None
+
+
+def _hidden(text: str) -> str:
+    """``text`` without the server's secrets: the values of its variables that name one or that are an address with
+    credentials, and the credentials of any other address."""
+    for name, value in os.environ.items():
+        value = value.strip()
+        if len(value) >= SECRET_MIN_CHARS and (SECRET_NAME.search(name) or _CREDENTIALS.match(value)):
+            text = text.replace(value, "<redacted>")
+    return _CREDENTIALS.sub(r"\1<redacted>@", text)
+
+
+def _asked(plan: Plan | None) -> dict[str, Any]:
+    """What a stored plan was asked with; empty for a plan that does not say it."""
+    asked = plan.details.get("asked") if plan is not None and isinstance(plan.details, Mapping) else None
+    try:
+        Origin.of(asked["origin"])
+        names = asked["instruments"]
+        return dict(asked) if names is None or all(isinstance(n, str) for n in names) else {}
+    except (KeyError, TypeError, ValueError):
+        return {}
 
 
 def check_draft(signal, portfolio, schedule, other, brief) -> None:
@@ -232,7 +261,10 @@ def signal_lookback(signal: Mapping[str, Any]) -> int:
     model = signal.get("model")
     if isinstance(model, Mapping) and isinstance(model.get("name"), str):
         params = model.get("params") or {}
-        given = {k: v for k, v in params.items() if v is not None} if isinstance(params, Mapping) else params
+        if not isinstance(params, Mapping):
+            raise tool_error(INVALID_ARGUMENT, 'signal.model.params is a mapping, such as {"long_when": "close > '
+                                               'average(close, 20)"}')
+        given = {k: v for k, v in params.items() if v is not None}
         return int(build_model(model["name"], str(model.get("version", "1")), given).info.lookback)
     return 0
 
@@ -265,22 +297,24 @@ def _today() -> date:
 
 
 class _Read:
-    """A read this server is doing."""
+    """A read this server is doing. ``users``: the calls that wait for it or use its prices, and its thread."""
 
     def __init__(self, store: PlanStore, folder: Path, request: Request, origin: Origin, fresh: bool):
         self.store, self.folder, self.request, self.origin, self.fresh = store, folder, request, origin, fresh
-        self.finished = threading.Event()
-        self.left: Request | None = None  # the request whose caller stopped waiting: the thread answers it
+        self.accept_slow = request.accept_slow  # by any of its calls: the same client's
+        self.finished, self.ended = threading.Event(), threading.Event()
+        self.left: dict[str, Request] = {}  # the calls that stopped waiting, by the id they were given
         self.done, self.total, self.note = 0, 0, None
         self.error: Exception | None = None
         self.live = self.holds_a_call = self.planned = False
-        self.users = 1
-        self.ended = threading.Event()
+        self.users = 2
+        self.shelf: Path | None = None  # today's instruments already read for this client
+        self.shelved: set[str] = set()
 
-    def write(self, state: str, **more: Any) -> None:
+    def write(self, state: str) -> None:
         write_json(self.folder / READ_FILE, {
             "read_id": self.folder.name, "idea_id": self.request.idea_id, "origin": asdict(self.origin),
-            "state": state, "done": self.done, "total": self.total, "note": self.note, **more})
+            "state": state, "done": self.done, "total": self.total, "note": self.note})
 
 
 class Preparer:
@@ -320,13 +354,20 @@ class Preparer:
                 return result
             read = self._start(store, request, origin, refresh)
             read.finished.wait(PREPARE_WAIT_S)
+            if isinstance(read.error, _Ask) and request.accept_slow:  # it had asked just before this call joined it
+                read.ended.wait(PREPARE_WAIT_S)
+                self._leave(read, planned=False)
+                read = self._start(store, request, origin, refresh)
+                read.finished.wait(PREPARE_WAIT_S)
             with self._lock:
                 if not read.finished.is_set():
-                    read.left = request
+                    ask_id = self._ask_id(read, request)
+                    read.left[ask_id] = request
                     read.users -= 1
                     if not read.holds_a_call:
                         read.holds_a_call = handed_over = True
-                    return self._reading(read)
+                    self._write_ask(read, ask_id, request, {})
+                    return self._reading(ask_id, request.idea_id, read.done, read.total, read.note)
             result = None
             try:
                 if isinstance(read.error, _Ask):
@@ -342,26 +383,35 @@ class Preparer:
                 with self._lock:
                     self._calls[store.key] -= 1
 
+    @staticmethod
+    def _ask_id(read: _Read, request: Request) -> str:
+        """The id a call follows its read with: the same call gets the same one, another call its own."""
+        body = json.dumps([read.folder.name, asdict(request)], sort_keys=True, default=str)
+        return "prep-" + hashlib.sha256(body.encode()).hexdigest()[:16]
+
+    @staticmethod
+    def _write_ask(read: _Read, ask_id: str, request: Request, answer: Mapping[str, Any]) -> None:
+        with contextlib.suppress(OSError):
+            folder = make_dir(read.store.root, read.store.asks)
+            write_json(folder / f"{ask_id}.json", {"idea_id": request.idea_id, "read": read.folder.name, **answer})
+
     def _leave(self, read: _Read, *, planned: bool) -> None:
-        """A call is done with a read. Its folder goes once a plan holds the prices and nobody else reads it."""
+        """A call, or the thread, is done with a read. The last one removes its folder once a plan holds the
+        prices."""
         with self._lock:
             read.planned = read.planned or planned
             read.users -= 1
             last = read.users == 0
         if last and read.planned:
-            read.ended.wait(PREPARE_WAIT_S)
-            if read.left is None:
-                shutil.rmtree(read.folder, ignore_errors=True)
-            else:  # its answer is still to be read by backtest_status
-                shutil.rmtree(read.folder / DATA, ignore_errors=True)
+            shutil.rmtree(read.folder, ignore_errors=True)
 
     def _settle(self, store: PlanStore, request: Request, refresh: bool) -> tuple[Request, Path | None, Origin]:
         """The request with what an earlier version of the idea gives, and the frozen prices to use again."""
         # what was asked is read from the newest plan even when its prices are damaged: they are then read again,
         # never replaced in silence by those of an older plan
         newest = next((p for p in store.history() if p.idea_id == request.idea_id), None)
-        asked = dict(newest.details.get("asked") or {}) if newest is not None else {}
-        earlier = store.latest(request.idea_id)
+        asked = _asked(newest)
+        earlier = store.latest(request.idea_id) if asked else None
         if earlier is not None and earlier.plan_id != newest.plan_id:
             earlier = None
         if request.file is not None:
@@ -411,8 +461,8 @@ class Preparer:
             store.touch(earlier)  # in use: not to be removed for its age
             return request, earlier.data, Origin.of(asked["origin"])
         for body, folder in self._saved(store, request.idea_id):
-            if body["state"] == "done" and self._holds(Origin.of(body["origin"]), folder / DATA, request, origin):
-                return request, folder / DATA, Origin.of(body["origin"])
+            if body["state"] == "done" and self._holds(body["origin"], folder / DATA, request, origin):
+                return request, folder / DATA, body["origin"]
         return request, None, origin
 
     def _check_count(self, n: int) -> None:
@@ -446,15 +496,16 @@ class Preparer:
 
     @staticmethod
     def _saved(store: PlanStore, idea_id: str) -> list[tuple[dict[str, Any], Path]]:
-        """The reads kept for an idea, newest first."""
+        """The reads kept for an idea, newest first; one whose record is damaged is left aside."""
         reads = store.reads
         found = []
         for folder in reads.iterdir() if real_dir(store.root, reads) else ():
             if READ_ID.fullmatch(folder.name) and real_dir(store.root, folder):
-                with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-                    file = folder / READ_FILE
-                    body = json.loads(file.read_text(encoding="utf-8"))
-                    if body["idea_id"] == idea_id:
+                file = folder / READ_FILE
+                body = read_json(file)
+                with contextlib.suppress(OSError, ValueError):
+                    if body.get("idea_id") == idea_id:
+                        body = {"state": body.get("state"), "origin": Origin.of(body.get("origin"))}
                         found.append((file.stat().st_mtime_ns, body, folder))
         return [(body, folder) for _, body, folder in sorted(found, key=lambda f: f[0], reverse=True)]
 
@@ -465,14 +516,15 @@ class Preparer:
         if self._closing.is_set():
             raise tool_error(BACKTEST_BUSY, "the server is shutting down: call again once it is back")
         stopped = next((folder.name for body, folder in self._saved(store, request.idea_id)
-                        if body["state"] != "done" and Origin.of(body["origin"]).what() == origin.what()), None)
+                        if body["state"] != "done" and body["origin"].what() == origin.what()), None)
         stamp = datetime.now(UTC).isoformat() if refresh else ""
-        name = stopped or "prep-" + hashlib.sha256(
+        name = stopped or "read-" + hashlib.sha256(
             json.dumps([request.idea_id, origin.what(), origin.until, stamp]).encode()).hexdigest()[:16]
         with self._lock:
             going = self._reads.get((store.key, name))
             if going is not None:
                 going.users += 1
+                going.accept_slow = going.accept_slow or request.accept_slow
                 return going
             folder = make_dir(store.root, store.reads / name)
             lock = _take_lock(folder / READ_LOCK)
@@ -501,27 +553,12 @@ class Preparer:
                 read.error = tool_error(BACKEND_UNAVAILABLE, "the prices could not be read on this server")
             with self._lock:
                 read.finished.set()
-                left = read.left
-            state, more = "failed" if read.error is not None else "done", {}
-            if isinstance(read.error, _Ask):
-                more["result"] = self._questions(read.request, [read.error.question])
-            elif read.error is not None:
-                more["error"] = str(read.error)
-            elif left is not None:
-                try:
-                    more["result"] = self._finish(read.store, left, read.folder / DATA, read.origin,
-                                                  fresh=read.fresh)
-                except ToolError as exc:
-                    more["error"] = str(exc)
-                except Exception as exc:  # noqa: BLE001
-                    log.error("backtest: preparing a plan failed (%s)", type(exc).__name__)
-                    more["error"] = f"[{BACKEND_UNAVAILABLE}] the plan could not be prepared on this server"
-            with contextlib.suppress(OSError):
-                read.write(state, **more)
-            with self._lock:
-                unused = read.users == 0
-            if unused and (more.get("result") or {}).get("plan_id"):
-                shutil.rmtree(read.folder / DATA, ignore_errors=True)  # the plan holds the prices now
+                left = dict(read.left)
+            if read.error is not None:
+                with contextlib.suppress(OSError):
+                    read.write("failed")
+            for ask_id, request in left.items():
+                self._write_ask(read, ask_id, request, self._answer(read, request))
         finally:
             with self._lock:
                 self._reads.pop((read.store.key, read.folder.name), None)
@@ -530,6 +567,23 @@ class Preparer:
             if lock is not None:
                 os.close(lock)
             read.ended.set()
+            self._leave(read, planned=False)
+
+    def _answer(self, read: _Read, request: Request) -> dict[str, Any]:
+        """What a call that stopped waiting would have been told."""
+        if isinstance(read.error, _Ask):
+            return {"result": self._questions(request, [read.error.question])}
+        if read.error is not None:
+            return {"error": str(read.error)}
+        try:
+            result = self._finish(read.store, request, read.folder / DATA, read.origin, fresh=read.fresh)
+        except ToolError as exc:
+            return {"error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 -- the class only, as above
+            log.error("backtest: preparing a plan failed (%s)", type(exc).__name__)
+            return {"error": f"[{BACKEND_UNAVAILABLE}] the plan could not be prepared on this server"}
+        read.planned = read.planned or bool(result["plan_id"])
+        return {"result": result}
 
     def _freeze(self, read: _Read) -> None:
         from quant_lab import connect
@@ -550,7 +604,7 @@ class Preparer:
                     self._freeze_market(read, connect, prices)
                     return
                 except QuantLabError as exc:
-                    if exc.code != "provider_limit" or not request.accept_slow or time.monotonic() > until:
+                    if exc.code != "provider_limit" or not read.accept_slow or time.monotonic() > until:
                         raise
             read.note = "the provider's limit is reached: the read goes on by itself when it allows more"
             read.write("reading")
@@ -580,6 +634,8 @@ class Preparer:
         names, warn = list(read.origin.instruments), self.settings.backtest_live_warn
         since, today = date.fromisoformat(read.origin.since), date.fromisoformat(read.origin.until)
 
+        ready = self._open_shelf(read)
+
         def freeze(mode: str):
             read.done, read.total = 0, len(names)
             return connect.freeze_market(names, since, today, out, mode=mode, store=prices, adapter=self._adapter,
@@ -597,11 +653,48 @@ class Preparer:
                 return
             # quant-lab goes live for what the store does not hold over all the years asked
             live = [n for n in names if n in lacking or n in short or not self._whole(found[n], since)]
-        if len(live) > warn and not request.accept_slow:
+        live = [n for n in live if n not in ready]
+        if len(live) > warn and not read.accept_slow:
             raise _Ask(_slow_question(connect.live_estimate(len(live)), len(live)))
         self._take_live_place(read)
         self._charge(read, live)
         freeze("live" if prices is None else "auto")
+
+    def _open_shelf(self, read: _Read) -> set[str]:
+        """Give a read what this client read today over the same years, one instrument at a time as quant-lab saves
+        them, so that a list with one more asks for that one only. The names already read live. A read asked to be
+        fresh takes nothing. Another day's shelf is removed: its prices end too early."""
+        shelves = make_dir(read.store.root, read.store.base / "parts")
+        read.shelf = shelves / f"{read.origin.until}_{read.origin.since}"
+        for old in shelves.iterdir():
+            if not old.name.startswith(read.origin.until):
+                shutil.rmtree(old, ignore_errors=True)
+        read.shelf.mkdir(mode=0o700, exist_ok=True)
+        if read.fresh:
+            return set()
+        parts, live = read.folder / DATA / PARTS, set()
+        parts.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for file in read.shelf.iterdir():
+            with contextlib.suppress(OSError):
+                if not (parts / file.name).exists():
+                    link_or_copy(file, parts / file.name)
+                row = read_json(file).get("row") if file.suffix == ".json" else None
+                if isinstance(row, Mapping) and str(row.get("origin", "")).startswith("live:"):
+                    live.add(row.get("asked"))
+        return live
+
+    @staticmethod
+    def _shelve(read: _Read) -> None:
+        """Keep what was just read for the client's other lists of the day."""
+        parts = read.folder / DATA / PARTS
+        with contextlib.suppress(OSError):
+            for file in sorted(parts.iterdir(), key=lambda f: f.suffix, reverse=True):  # the prices, then their record
+                if file.suffix in (".parquet", ".json") and file.name not in read.shelved:
+                    new = read.shelf / f".new-{file.name}"
+                    new.unlink(missing_ok=True)
+                    link_or_copy(file, new)
+                    os.replace(new, read.shelf / file.name)
+                    read.shelved.add(file.name)
 
     def _take_live_place(self, read: _Read) -> None:
         with self._lock:
@@ -623,11 +716,13 @@ class Preparer:
             return
         most, base = self.settings.backtest_live_per_day, read.store.base
         with folder_lock(base):
-            before = read_json(read.folder / CHARGED).get("names", [])
+            before = read_json(read.folder / CHARGED).get("names")
+            before = before if isinstance(before, list) else []
             new = [n for n in names if n not in before]
             today = _today().isoformat()
             day = read_json(base / "live.json")
-            used = day.get("count", 0) if day.get("day") == today else 0
+            used = day.get("count") if day.get("day") == today else 0
+            used = used if isinstance(used, int) else most  # a damaged count gives nothing more today
             if used + len(new) > most:
                 raise tool_error(LIMIT_EXCEEDED, f"{len(new)} instruments to read live and {max(most - used, 0)} left for you "
                                                  f"today, of {most} a day on this server (MOF_BACKTEST_LIVE_PER_DAY): shorten the "
@@ -651,6 +746,7 @@ class Preparer:
     def _progress(self, read: _Read, done: int, total: int) -> None:
         if self._closing.is_set():
             raise _Stopping
+        self._shelve(read)
         read.done, read.total, read.note = done, total, None
         read.write("reading")
 
@@ -660,38 +756,38 @@ class Preparer:
     def _questions(request: Request, questions: list[str],
                    coverage: Mapping[str, Any] | None = None) -> dict[str, Any]:
         return {"state": "questions", "plan_id": None, "idea_id": request.idea_id, "questions": questions,
-                **(coverage or {}), "next": ASK}
+                **(coverage or {}), "do_next": ASK}
 
     @staticmethod
-    def _reading(read: _Read) -> dict[str, Any]:
-        return {"state": "reading_prices", "plan_id": read.folder.name, "idea_id": read.request.idea_id,
-                "read": read.done, "of": read.total, "note": read.note, "questions": [], "next": READING}
+    def _reading(ask_id: str, idea_id: str, done: int, total: int, note: str | None) -> dict[str, Any]:
+        return {"state": "reading_prices", "plan_id": ask_id, "idea_id": idea_id, "read": done, "of": total,
+                "note": note, "questions": [], "do_next": READING}
 
-    def status(self, store: PlanStore, read_id: str) -> dict[str, Any]:
-        """How a read of this client is going, then what backtest_prepare would have answered."""
-        folder = store.reads / read_id
-        if READ_ID.fullmatch(read_id) is None or not real_dir(store.root, folder):
+    def status(self, store: PlanStore, ask_id: str) -> dict[str, Any]:
+        """How the read a call waited for is going, then what backtest_prepare would have answered."""
+        if ASK_ID.fullmatch(ask_id) is None or not real_dir(store.root, store.asks):
             raise unknown_plan()
-        with self._lock:
-            going = self._reads.get((store.key, read_id))
-            if going is not None:
-                return self._reading(going)
-        going_elsewhere = lock_held(folder / READ_LOCK)
-        try:
-            body = json.loads((folder / READ_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raise unknown_plan() from None
-        if body["state"] == "reading" and going_elsewhere:
-            return {"state": "reading_prices", "plan_id": read_id, "idea_id": body["idea_id"], "read": body["done"],
-                    "of": body["total"], "note": body["note"], "questions": [], "next": READING}
-        if body.get("result"):
-            return body["result"]
+        ask = read_json(store.asks / f"{ask_id}.json")
+        idea_id, name = ask.get("idea_id"), ask.get("read")
+        if not isinstance(idea_id, str) or not isinstance(name, str) or READ_ID.fullmatch(name) is None:
+            raise unknown_plan()
+        if isinstance(ask.get("result"), dict):
+            return ask["result"]
         again = "Call backtest_prepare again with the same arguments: what was read is kept."
-        if body.get("error"):
-            return {"state": "failed", "plan_id": None, "idea_id": body["idea_id"], "error": body["error"],
-                    "next": f"Tell the person the error. {again}"}
-        return {"state": "prices_read" if body["state"] == "done" else "stopped", "plan_id": None,
-                "idea_id": body["idea_id"], "next": again}
+        if isinstance(ask.get("error"), str):
+            return {"state": "failed", "plan_id": None, "idea_id": idea_id, "error": ask["error"],
+                    "do_next": f"Tell the person the error. {again}"}
+        with self._lock:
+            going = self._reads.get((store.key, name))
+            if going is not None:
+                return self._reading(ask_id, idea_id, going.done, going.total, going.note)
+        folder = store.reads / name
+        if real_dir(store.root, folder) and lock_held(folder / READ_LOCK):  # by another server on the same folder
+            body = read_json(folder / READ_FILE)
+            return self._reading(ask_id, idea_id, body.get("done", 0), body.get("total", 0), body.get("note"))
+        if read_json(store.asks / f"{ask_id}.json") != ask:  # answered while this looked elsewhere
+            return self.status(store, ask_id)
+        return {"state": "stopped", "plan_id": None, "idea_id": idea_id, "do_next": again}
 
     def _finish(self, store: PlanStore, request: Request, data: Path, origin: Origin, *,
                 fresh: bool = False) -> dict[str, Any]:
@@ -735,7 +831,7 @@ class Preparer:
                 "recap": said.to_markdown(),
                 "details": [f"{r['what']}: {r['choice']} ({r['by']})" for r in told["details"]],
                 **_coverage(told["data"]), "try_number": said.try_number, "new_try": said.new_try,
-                "minutes": round(said.minutes, 1), "questions": [], "next": (WARN if warnings else "") + SHOW}
+                "minutes": round(said.minutes, 1), "questions": [], "do_next": (WARN if warnings else "") + SHOW}
 
     @staticmethod
     def _draft(request: Request, frozen, entities: list[str]) -> dict[str, Any]:
@@ -785,14 +881,14 @@ def _history_warnings(history: list[Plan], plan: Plan, request: Request, fresh: 
         elif fresh:
             said.append("The prices were read again and are not the same: this counts as a new try, even with the same "
                         "rule")
-        elif file and not same and file != before.details["asked"]["origin"]["file_sha256"]:
+        elif file and not same and (was := _asked(before)) and file != was["origin"]["file_sha256"]:
             said.append("The person's file changed since the last version, so it was read again: this counts as a new "
                         "try, even with the same rule")
     elif not request.named:
         def on(details: Mapping[str, Any]) -> tuple:
             return details.get("file"), sorted(details["instruments"] or ())
 
-        ideas = list(dict.fromkeys(p.idea_id for p in history if on(p.details["asked"]) == on(asked)))
+        ideas = list(dict.fromkeys(p.idea_id for p in history if (was := _asked(p)) and on(was) == on(asked)))
         if ideas:
             said.append(f"Earlier ideas on the same prices: {', '.join(ideas[:IDEAS_NAMED])}. If this is a new version of "
                         "one of them, call again with its idea_id: the versions of an idea are counted together")

@@ -32,8 +32,8 @@ from ..errors import INVALID_ARGUMENT, NOT_CONFIRMED, RUN_NOT_COMPLETED, tool_er
 from ..inputs import MAX_INSTRUMENTS, Name
 from ..paging import cap_result, jsonable
 from .jobs import JobPool, JobRunner, child_env
-from .plans import READ_ID, Plan, PlanStore, plan_changed, store_for
-from .prepare import IDEA_ID, Preparer, Request, check_draft, coded, new_idea_id
+from .plans import Plan, PlanStore, plan_changed, store_for
+from .prepare import ASK_ID, IDEA_ID, Preparer, Request, check_draft, coded, new_idea_id
 
 log = logging.getLogger("myopenfund_mcp.backtest")
 
@@ -86,11 +86,10 @@ runs is the plan that was shown. This server may also ask the person itself."""
 STATUS = """How a test is going, then its short answer. Give the run_id of backtest_run, or the plan_id of a \
 backtest_prepare that is still reading prices.
 
-When state is "completed", show the person `text`. If `answer.warning` is there, say it before any figure. Reason: \
-it says why the figures cannot be trusted as they are. Then, in this order: the figures of answer.asked, answer.worst_fall, \
-answer.gain and answer.conclusion word for word, and the try number. Reason: these sentences say what the figures \
-can and cannot show. If answer.never_traded is true, say answer.sentence instead. Offer only what answer.next \
-offers. Reason: trying versions until one looks good is how a backtest finds luck."""
+When state is "completed", `text` is the answer, in order: show it as it is, a warning first. Reason: its sentences \
+say what the figures can and cannot show, and a warning says why they cannot be trusted as they are. Then add the try \
+number, answer.try_number. You may always offer the full report (backtest_report). Of new tests, offer only what \
+answer.next offers. Reason: trying versions until one looks good is how a backtest finds luck. `do_next` is for you."""
 
 REPORT = """The full report of a completed test, as a page. Call it when the person asks to open or see the report. \
 On the person's own computer it opens in their browser and `path` is the file. On a remote server `uri` is the \
@@ -129,7 +128,7 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
         return await anyio.to_thread.run_sync(partial(fn, *args, **kw), limiter=limiter)
 
     @tools.tool(auth=act, description=PREPARE, annotations={
-        "readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+        "readOnlyHint": False, "destructiveHint": False, "openWorldHint": True})  # refresh_data reads again
     async def prepare(
         signal: Annotated[dict[str, Any], Field(description=SIGNAL)],
         instruments: Annotated[list[Name] | None, Field(max_length=MAX_INSTRUMENTS, description=(
@@ -198,7 +197,7 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
             "true only if the person said yes to the recap of this plan_id"))] = False,
     ) -> dict | InputRequiredResult:
         store = mine()
-        if READ_ID.fullmatch(plan_id):
+        if ASK_ID.fullmatch(plan_id):
             raise tool_error(NOT_CONFIRMED, "the prices of this plan are still to be read, so there is no recap to "
                                             "say yes to: call backtest_status with this plan_id")
         plan = await off_loop(store.get, plan_id)
@@ -209,7 +208,7 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
         if asked is not None:
             return asked
         run_id = await off_loop(JobRunner(store, pool).start, plan)
-        return {"run_id": run_id, "plan_id": plan_id, "state": "started", "next": (
+        return {"run_id": run_id, "plan_id": plan_id, "state": "started", "do_next": (
             f"Tell the person the test is running. {QUITTING} Call backtest_status with this run_id for its progress and "
             "its answer.")}
 
@@ -236,9 +235,9 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
     ) -> dict:
         page = await off_loop(_write_report, mine(), run_id, pool)
         if settings.transport == "http":
-            return {"run_id": run_id, "uri": report_uri(run_id), "next": "Give the person this page."}
+            return {"run_id": run_id, "uri": report_uri(run_id), "do_next": "Give the person this page."}
         opened = settings.backtest_open and await off_loop(open_in_browser, page)
-        return {"run_id": run_id, "path": str(page), "opened": bool(opened), "next": (
+        return {"run_id": run_id, "path": str(page), "opened": bool(opened), "do_next": (
             "Tell the person the report is open in their browser, and where the file is." if opened
             else "Give the person the path of the file: they can open it in a browser.")}
 
@@ -303,11 +302,11 @@ def _recap_of(store: PlanStore, plan: Plan) -> str:
 
 
 def _plan_status(store: PlanStore, plan_id: str, preparer: Preparer, pool: JobPool) -> dict[str, Any]:
-    if READ_ID.fullmatch(plan_id):
+    if ASK_ID.fullmatch(plan_id):
         return preparer.status(store, plan_id)
     plan = store.get(plan_id)
     runs = JobRunner(store, pool).runs_of(plan_id)
-    return {"state": "ready", "plan_id": plan_id, "idea_id": plan.idea_id, "runs": runs, "next": (
+    return {"state": "ready", "plan_id": plan_id, "idea_id": plan.idea_id, "runs": runs, "do_next": (
         "Call backtest_status with the last run_id of `runs`." if runs else
         "Nothing has run. Show the person the recap and wait for their yes before backtest_run.")}
 
@@ -318,14 +317,14 @@ def _run_status(store: PlanStore, run_id: str, pool: JobPool) -> dict[str, Any]:
     runner = JobRunner(store, pool)
     result = runner.status(run_id)
     if result["state"] == "running":
-        return {**result, "next": f"Call backtest_status again in half a minute. {QUITTING}"}
+        return {**result, "do_next": f"Call backtest_status again in half a minute. {QUITTING}"}
     if result["state"] == "failed":
-        return {**result, "next": "Tell the person the error. The test gave no result."}
+        return {**result, "do_next": "Tell the person the error. The test gave no result."}
     with coded(store.root):
         answer = short_answer(runner.out_dir(run_id))
-        return {**result, "text": answer_markdown(answer), "answer": answer, "next": (
-            "Say the warning of the answer first, before any figure. " if answer["warning"] else "") + (
-                "Give the answer, then offer to open the full report (backtest_report).")}
+        return {**result, "text": answer_markdown(answer), "answer": answer, "do_next": (
+            "Show `text`" + (", its warning before any figure" if answer["warning"] else "")
+            + ", then the try number, then offer the full report (backtest_report).")}
 
 
 def _write_report(store: PlanStore, run_id: str, pool: JobPool) -> Path:

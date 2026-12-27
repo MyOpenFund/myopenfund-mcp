@@ -153,7 +153,9 @@ def test_invalid_skill_folder_refuses_to_start(tmp_path):
 REAL_SKILLS = {"company-figures", "point-in-time", "raw-xbrl-facts", "filing-text", "company-tear-sheet",
                "earnings-update", "backtest-panel", "fact-check", "test-an-idea"}
 BACKTEST_SKILLS = {"test-an-idea"} if BACKTEST_INSTALLED else set()
-SERVED_SKILLS = REAL_SKILLS - {"test-an-idea"} | BACKTEST_SKILLS
+MOUNTABLE_SKILLS = REAL_SKILLS - {"test-an-idea"} | BACKTEST_SKILLS
+#: what a server serves unless told otherwise: test-an-idea waits for its bench
+SERVED_SKILLS = REAL_SKILLS - {"test-an-idea"}
 WITHOUT_FILING_TOOLS = {"company-figures", "point-in-time", "raw-xbrl-facts", "backtest-panel"} | BACKTEST_SKILLS
 
 
@@ -175,7 +177,7 @@ async def test_real_skills_are_filtered_by_the_mounted_tools():
     every_tool = await _tool_names(_server())
     companies_only = await _tool_names(build_server(Settings(skills_enabled=True), companies_store=_ListingOnlyStore()))
     assert "companies_fetch_filings" in every_tool and "companies_fetch_filings" not in companies_only
-    assert set(served_skills(real, every_tool)) == SERVED_SKILLS
+    assert set(served_skills(real, every_tool)) == MOUNTABLE_SKILLS
     assert set(served_skills(real, companies_only)) == WITHOUT_FILING_TOOLS
     assert served_skills(real, frozenset()) == {}
 
@@ -199,13 +201,25 @@ async def test_the_guide_of_quant_lab_is_served_with_the_skill():
 
     from quant_lab.cli import guide_text
 
-    async with Client(_server(), extensions=[SkillsClientExtension()]) as c:
+    async with Client(_server(settings={"backtest_skill": True}), extensions=[SkillsClientExtension()]) as c:
         skill = {s.frontmatter.name: s for s in await c.list_skills()}["test-an-idea"]
         served = {r.uri.rsplit("/", 1)[1] for r in skill.resources}
         guide = (await c.read_resource("skill://test-an-idea/from_idea_to_test.md"))[0].text
     assert served == {"SKILL.md", "from_idea_to_test.md", "for_llm_clients.md"}
     assert guide == guide_text("idea")
     assert set(re.findall(r"\]\(([\w.-]+\.md)\)", guide)) <= served
+
+
+async def test_the_skill_that_tests_ideas_is_served_on_request_only():
+    assert Settings().backtest_skill is False and Settings.from_env({"MOF_BACKTEST_SKILL": "true"}).backtest_skill
+    assert "test-an-idea" not in await _listed(_server())
+    assert ("test-an-idea" in await _listed(_server(settings={"backtest_skill": True}))) is BACKTEST_INSTALLED
+
+
+async def test_no_other_skill_names_the_one_that_waits():
+    for name, skill in packaged_skills().items():
+        if name != "test-an-idea":
+            assert b"test-an-idea" not in b"".join(skill.files.values()), name
 
 
 async def test_the_skill_that_tests_ideas_needs_its_four_tools():

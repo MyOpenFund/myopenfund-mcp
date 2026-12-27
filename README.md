@@ -1194,7 +1194,7 @@ questions with these tools. Base skills explain one family of tools; recipes pro
 | `company-tear-sheet` | recipe | One-page overview: five fiscal years, peers, management quoted, sources. |
 | `earnings-update` | recipe | Latest 10-Q against the prior quarter and the same quarter last year, MD&A changes. |
 | `backtest-panel` | recipe | Table of company figures as known at an `as_of`, event times, reproducibility note; points larger panels to company-corpus. |
-| `test-an-idea` | recipe | A trading idea tested on past prices: questions, a recap to agree to, the test, a short answer, the report. Its guide comes from the installed quant-lab. |
+| `test-an-idea` | recipe | A trading idea tested on past prices: questions, a recap to agree to, the test, a short answer, the report. Its guide comes from the installed quant-lab. Served only with `MOF_BACKTEST_SKILL=true`, until its bench has passed. |
 | `fact-check` | recipe | Each figure of a text: verified, differs, verified as of a date, or not found, with its source. |
 
 A skill is served only when every tool it cites is mounted: without the filing-text tools, `filing-text`,
@@ -1425,6 +1425,7 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_BACKTEST_READ_MAX_H` | `48` | Hours a slow read of live prices may go on in the background, once the person accepted to wait (1-720). |
 | `MOF_BACKTEST_LIVE_PER_DAY` | `100` | Instruments one HTTP client may have read live in a day, UTC (0-100000); more is `[limit_exceeded]`. Prices from the store or a file do not count. Not applied over stdio. |
 | `MOF_BACKTEST_KEEP_DAYS` | `0` | Days without use after which plans, runs and their reports are removed (0-36500; `0` keeps everything). Never a test that is running, never the count of tries. |
+| `MOF_BACKTEST_SKILL` | `false` | Serve the packaged skill `test-an-idea` (with `MOF_SKILLS_ENABLED`). Off until its bench has passed; the four tools work without it. |
 | `MOF_BACKTEST_OPEN` | `true` | Open the finished report in the user's browser, over stdio only. |
 
 Read by `compose.example.yaml` only, not by the server: `MOF_MCP_BIND_ADDR` (host address the port is

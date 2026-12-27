@@ -5,7 +5,9 @@
     <MOF_BACKTEST_DIR>/
       local/                    over stdio: the local user
       clients/<hash of the id>/ over HTTP: one tree per client, never named after what a client sent
-        reads/<read_id>/        prices being read, or read (prepare.py)
+        reads/<read_id>/        prices being read, until a plan holds them (prepare.py)
+        asks/<id>.json          the answer to a call that did not wait for its read (prepare.py)
+        parts/                  the instruments read today, for the next list (prepare.py)
         prices/<sha256>         the files of the plans, each stored once (hard links)
         plans/<plan_id>/        plan.json, data/ (the frozen prices, and the sheet that names them)
         runs/<run_id>/          one folder per run (jobs.py)
@@ -54,7 +56,7 @@ PLAN_SCHEMA = "myopenfund-mcp/backtest-plan/v1"
 #: a plan id is this many characters of a sha256
 PLAN_ID_CHARS = 16
 PLAN_ID = re.compile(rf"[0-9a-f]{{{PLAN_ID_CHARS}}}")
-READ_ID = re.compile(r"prep-[0-9a-f]{16}")
+READ_ID = re.compile(r"read-[0-9a-f]{16}")
 READ_FILE, READ_LOCK = "read.json", ".reading"
 #: the file whose lock serialises the writers of a folder
 LOCK_FILE = ".lock"
@@ -245,6 +247,10 @@ class PlanStore:
     @property
     def reads(self) -> Path:
         return self.base / "reads"
+
+    @property
+    def asks(self) -> Path:
+        return self.base / "asks"
 
     @property
     def plans(self) -> Path:

@@ -242,9 +242,9 @@ async def test_a_warning_is_said_before_any_figure(settings, tmp_path, monkeypat
         run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
         status = await finished(c, run_id)
         tools = {t.name: t for t in await c.list_tools()}
-    assert status["answer"]["warning"] == "The money ran out." and "before any figure" in status["next"]
+    assert status["answer"]["warning"] == "The money ran out." and "before any figure" in status["do_next"]
     assert status["text"].index("The money ran out.") < status["text"].index(status["answer"]["gain"])
-    assert "before any figure" in tools["backtest_status"].description
+    assert "a warning first" in tools["backtest_status"].description
 
 
 async def test_closing_the_server_stops_its_tests(settings, tmp_path):
@@ -697,7 +697,7 @@ async def test_a_damaged_plan_does_not_block_its_idea(settings, market):
             f.write(b"x")
         assert (await refused(c, "status", plan_id=first["plan_id"])).startswith("[plan_changed]")
         again = await call(c, "prepare", signal=RULE, idea_id="t", costs_bp=5)  # the instruments are still known
-        assert (again["state"], again["plan_id"], len(market.calls)) == ("ready", first["plan_id"], 2)
+        assert (again["state"], again["plan_id"], len(market.calls)) == ("ready", first["plan_id"], 1)  # read today
         assert again["try_number"] == first["try_number"] == 1
         assert (await call(c, "status", plan_id=first["plan_id"]))["state"] == "ready"
 
@@ -748,8 +748,8 @@ async def test_warnings_are_said_before_the_recap(settings, tmp_path):
         quiet = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"], idea_id="a")
         other = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
     assert "warnings" in prepare and prepare.index("`warnings`") < prepare.index("`recap` word for word")
-    assert "warnings" not in quiet["next"]
-    assert other["next"].index("`warnings`") < other["next"].index("`recap`")
+    assert "warnings" not in quiet["do_next"]
+    assert other["do_next"].index("`warnings`") < other["do_next"].index("`recap`")
 
 
 def test_prices_are_read_from_early_enough_for_any_formula():
@@ -785,8 +785,8 @@ async def test_quitting_stops_a_test_and_the_status_says_so_first(settings, tmp_
         started = await call(c, "run", plan_id=plan["plan_id"], confirmed=True)
         running = await call(c, "status", run_id=started["run_id"])
         if running["state"] == "running":
-            assert "quit" in running["next"].lower()
-    assert "quit" in started["next"].lower()
+            assert "quit" in running["do_next"].lower()
+    assert "quit" in started["do_next"].lower()
 
 
 @pytest.mark.parametrize(("ask", "code"), [
@@ -904,11 +904,11 @@ def test_two_preparations_at_once_for_one_client(shared_server, monkeypatch):
 
 def test_a_client_reads_so_many_instruments_live_a_day(shared_server, market, monkeypatch):
     monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 20)
-    ask = shared_server(backtest_live_per_day=3)
+    ask = shared_server(backtest_live_per_day=2)
     assert ask("alice", "a", ["SPY", "QQQ"])["state"] == "ready"
     text = said(ask, "alice", "b", ["IWM", "SPY"])
-    assert text.startswith("[limit_exceeded]") and "3" in text and len(market.calls) == 2
-    assert ask("alice", "b", ["IWM"])["state"] == "ready"
+    assert text.startswith("[limit_exceeded]") and "2 a day" in text and len(market.calls) == 2
+    assert ask("alice", "b", ["SPY"])["state"] == "ready"  # read already today
     assert said(ask, "alice", "a", ["SPY"], refresh=True).startswith("[limit_exceeded]")
     assert ask("bob", "a", ["SPY"])["state"] == "ready"
     later = datetime.now(UTC).date() + timedelta(days=1)
@@ -979,3 +979,125 @@ async def test_a_long_preparation_leaves_the_other_tools_free(settings, market, 
             opened.set()
     finally:
         limiter.total_tokens = before
+
+
+# --- the reviewer's minor points ------------------------------------------------------------------------------------
+
+
+async def test_the_answer_is_named_apart_from_what_to_do(settings, tmp_path):
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])
+        run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+        status = await finished(c, run_id)
+        report = await call(c, "report", run_id=run_id)
+        tools = {t.name: t for t in await c.list_tools()}
+    for result in (plan, status, report):
+        assert "next" not in result and result["do_next"]
+    assert isinstance(status["answer"]["next"], list)
+    text = tools["backtest_status"].description
+    assert "`text` is the answer, in order" in text and "try number" in text and "backtest_report" in text
+    assert "answer.worst_fall" not in text  # not listed a second time
+    assert tools["backtest_prepare"].annotations.idempotentHint is None  # refresh_data reads again
+
+
+@pytest.mark.parametrize("params", [[1], "long_when", 3])
+async def test_parameters_that_are_no_mapping_are_said(settings, market, params):
+    async with Client(build_server(settings)) as c:
+        text = await refused(c, "prepare", signal={"model": {"name": "rule", "params": params}}, instruments=["SPY"])
+    assert text.startswith("[invalid_argument]") and "params" in text
+
+
+async def test_a_run_reads_what_was_agreed_to_even_if_the_plan_is_saved_again(settings, tmp_path, monkeypatch):
+    file, ask = price_file(tmp_path), {"signal": RULE, "instruments": ["FUND"], "idea_id": "a"}
+    async with Client(build_server(settings)) as c:
+        plan = await call(c, "prepare", file=file, **ask)
+        run_id = (await call(c, "run", plan_id=plan["plan_id"], confirmed=True))["run_id"]
+        again = await call(c, "prepare", file=file, brief={"reason": "written after the yes"}, **ask)
+        assert again["plan_id"] == plan["plan_id"]
+        assert (await finished(c, run_id))["state"] == "completed"
+    folder = files(settings.backtest_dir, f"local/runs/{run_id}")[0]
+    assert "written after the yes" not in (folder / "out" / "sheet.yaml").read_text()
+    kept = files(settings.backtest_dir, "local/plans/*/data/prices.parquet")[0]
+    assert (folder / "plan" / "prices.parquet").stat().st_ino == kept.stat().st_ino  # a link, not a copy
+
+
+def test_each_call_on_one_read_gets_its_own_plan(shared_server, market):
+    market.gate = lambda: shared_server.opened.wait(20)
+    ask = shared_server()
+    first = ask("alice", "a", costs_bp=1.0)
+    second = ask("alice", "a", costs_bp=2.0)
+    assert first["plan_id"] != second["plan_id"] and len(market.calls) == 1
+    assert ask("alice", "a", costs_bp=1.0)["plan_id"] == first["plan_id"]  # the same call is the same answer
+    shared_server.opened.set()
+    plans = [settle(ask, "alice", r["plan_id"]) for r in (first, second)]
+    assert [p["state"] for p in plans] == ["ready", "ready"] and plans[0]["plan_id"] != plans[1]["plan_id"]
+    assert "0.01 %" in plans[0]["recap"] and "0.02 %" in plans[1]["recap"]
+
+
+def test_accepting_to_wait_counts_whoever_started_the_read(shared_server, market, monkeypatch):
+    monkeypatch.setattr(prepare_module, "LIMIT_RETRY_S", 0.2)
+    market.gate = lambda: shared_server.opened.wait(20)
+    market.limit = 1
+    ask = shared_server()
+    assert ask("alice", "a", ["SPY", "QQQ"])["state"] == "reading_prices"
+    accepted = ask("alice", "a", ["SPY", "QQQ"], accept_slow=True)
+    shared_server.opened.set()
+    time.sleep(0.6)
+    market.limit = None
+    assert settle(ask, "alice", accepted["plan_id"])["state"] == "ready"
+
+
+def test_one_instrument_more_asks_for_that_one_only(shared_server, market, monkeypatch):
+    monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 20)
+    ask = shared_server(backtest_live_per_day=3, backtest_live_warn=1)
+    assert ask("alice", "a", ["SPY", "QQQ"], accept_slow=True)["state"] == "ready"
+    assert ask("alice", "a", ["SPY", "QQQ", "IWM"])["state"] == "ready"  # one live, so no warning, within the day's 3
+    assert [n for _, n in market.calls] == ["SPY", "QQQ", "IWM"]
+    assert ask("alice", "b", ["IWM", "SPY"])["state"] == "ready" and len(market.calls) == 3  # another idea too
+    assert ask("bob", "a", ["SPY"])["state"] == "ready" and len(market.calls) == 4  # another client's are its own
+
+
+@pytest.mark.parametrize("body", ["{", "[]", "{}", '{"idea_id": "a", "state": "done"}',
+                                  '{"idea_id": "a", "state": "done", "origin": {"instruments": 3}}'])
+async def test_a_damaged_read_is_read_again(settings, market, body):
+    market.live = {"SPY"}
+    folder = Path(settings.backtest_dir) / "local" / "reads" / ("read-" + "0" * 16)
+    folder.mkdir(parents=True)
+    (folder / "read.json").write_text(body)
+    asks = Path(settings.backtest_dir) / "local" / "asks"
+    asks.mkdir()
+    (asks / f"prep-{'0' * 16}.json").write_text(body)
+    async with Client(build_server(settings)) as c:
+        assert (await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="a"))["state"] == "ready"
+        assert (await refused(c, "status", plan_id="prep-" + "0" * 16)).startswith("[unknown_plan]")
+
+
+@pytest.mark.parametrize("asked", [None, {}, {"instruments": ["SPY"]}, 3])
+async def test_a_plan_that_does_not_say_what_was_asked_is_a_new_read(settings, market, asked):
+    market.live = {"SPY"}
+    async with Client(build_server(settings)) as c:
+        first = await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="a")
+        record = PlanStore(settings.backtest_dir, None).get(first["plan_id"]).folder / "plan.json"
+        body = json.loads(record.read_text())
+        body["details"] = {} if asked is None else {"asked": asked}
+        record.write_text(json.dumps(body))
+        for idea in ({"idea_id": "a"}, {}):
+            again = await call(c, "prepare", signal=RULE, instruments=["SPY"], **idea)
+            assert again["state"] == "ready"
+        record.write_text(json.dumps(body))
+        assert (await refused(c, "prepare", signal=RULE, idea_id="b")).startswith("[invalid_argument]")
+
+
+def test_an_error_hides_every_secret_of_the_server(monkeypatch, tmp_path):
+    from quant_lab.errors import QuantLabError
+
+    secrets = {"NTFY_TOKEN": "tok-abcdef", "PGPASSWORD": "hunter22", "S3_SECRET_ACCESS": "s3cr3t-value",
+               "MOF_COMPANIES_CATALOG": "postgresql://reader:dbpass99@db.internal:5432/lake", "TIINGO_API_KEY": KEY}
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    said_text = " ".join(secrets.values()) + " or https://u:otherpass@host/x, at close / 2 in " + str(tmp_path)
+    with pytest.raises(ToolError) as exc, prepare_module.coded(tmp_path):
+        raise QuantLabError("live_read_failed", said_text)
+    for hidden in (*secrets.values(), "dbpass99", "otherpass", str(tmp_path)):
+        assert hidden not in str(exc.value)
+    assert "close / 2" in str(exc.value)
