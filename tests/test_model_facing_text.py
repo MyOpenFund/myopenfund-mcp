@@ -15,13 +15,13 @@ pytestmark = pytest.mark.anyio
 
 
 def test_instructions_name_only_mounted_toolsets():
-    vault_only = instructions(skills_enabled=False, companies=False, filings=False)
-    assert "companies_" not in vault_only
+    vault_only = instructions(skills_enabled=False, companies=False, filings=False, market=False)
+    assert "companies_" not in vault_only and "market_" not in vault_only
     assert "server_info" in vault_only and "[code]" in vault_only
     no_filings = instructions(skills_enabled=False, companies=True, filings=False)
     assert "companies_fundamentals" in no_filings and "companies_facts" in no_filings
     assert "companies_search_filings" not in no_filings
-    assert INSTRUCTIONS == instructions(skills_enabled=True, companies=True, filings=True)
+    assert INSTRUCTIONS == instructions(skills_enabled=True, companies=True, filings=True, market=True)
 
 
 def test_a_vault_only_server_never_names_company_tools():

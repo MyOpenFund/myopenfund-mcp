@@ -7,6 +7,17 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 ## Unreleased
 
+### Added
+
+- `market_etfs`: which ETFs are available, found in ordinary words ("long US Treasuries" gives TLT and VGLT), among
+  the 120 US-listed ETFs of market-data's catalogue. Works without a store and without a key. Each ETF says what it
+  holds, its issuer, the index it tracks, and where `market_prices` reads its prices (the store and since when, or
+  live). Every answer states when the list was chosen and its selection bias.
+
+### Changed
+
+- The `[market]` extra needs `myopenfund-market-data` 0.4.
+
 ## 0.6.0 — 2026-12-27
 
 ### Added
