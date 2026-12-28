@@ -2,7 +2,7 @@
 2026-12-03): a client cannot make the server validate and hold an unbounded list. They are outer bounds;
 the tools' own limits (MOF_COMPANIES_MAX_COMPANIES, MOF_MARKET_MAX_INSTRUMENTS...) still apply below them,
 so a list over a setting but under the bound gets the tool's coded error."""
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import Field
 
@@ -22,5 +22,10 @@ MAX_FILTER_VALUES = 1000
 MAX_FORMS = 50
 MAX_FORM_CHARS = 20
 
+#: keys of one block of a backtest draft: far above what a sheet of quant-lab has. What a block holds is of any type,
+#: so its whole size is checked by the tool (backtest.prepare.DRAFT_MAX_CHARS)
+MAX_BLOCK_KEYS = 50
+
 Name = Annotated[str, Field(max_length=MAX_NAME_CHARS)]
 Form = Annotated[str, Field(max_length=MAX_FORM_CHARS)]
+Block = Annotated[dict[Name, Any], Field(max_length=MAX_BLOCK_KEYS)]

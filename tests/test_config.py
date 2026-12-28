@@ -607,3 +607,68 @@ def test_redact_keep_query_replaces_the_list():
 def test_redact_keep_query_refuses_a_bad_entry(raw):
     with pytest.raises(ConfigError, match="MOF_MCP_REDACT_KEEP_QUERY"):
         Settings.from_env({"MOF_MCP_REDACT_KEEP_QUERY": raw})
+
+
+# --- backtests -----------------------------------------------------------------------------------------
+
+
+def test_backtest_defaults():
+    s = Settings.from_env({})
+    assert (s.backtest_dir, s.backtest_data_dir) == (None, None)
+    assert (s.backtest_concurrency, s.backtest_timeout_s, s.backtest_live_warn) == (1, 3600, 40)
+    assert s.backtest_open is True
+
+
+def test_backtest_settings_are_read():
+    s = Settings.from_env({"MOF_BACKTEST_DIR": "/srv/b", "MOF_BACKTEST_DATA_DIR": "/srv/d",
+                           "MOF_BACKTEST_CONCURRENCY": "3", "MOF_BACKTEST_TIMEOUT_S": "60",
+                           "MOF_BACKTEST_LIVE_WARN": "0", "MOF_BACKTEST_OPEN": "false"})
+    assert (s.backtest_path(), s.backtest_data_dir) == ("/srv/b", "/srv/d")
+    assert (s.backtest_concurrency, s.backtest_timeout_s, s.backtest_live_warn) == (3, 60, 0)
+    assert s.backtest_open is False
+
+
+@pytest.mark.parametrize("env", [
+    {"MOF_BACKTEST_DIR": "plans"}, {"MOF_BACKTEST_DIR": "~/plans"}, {"MOF_BACKTEST_DATA_DIR": "../data"},
+    {"MOF_BACKTEST_CONCURRENCY": "0"}, {"MOF_BACKTEST_CONCURRENCY": "65"}, {"MOF_BACKTEST_TIMEOUT_S": "0"},
+    {"MOF_BACKTEST_LIVE_WARN": "-1"}, {"MOF_BACKTEST_OPEN": "maybe"},
+])
+def test_bad_backtest_settings_name_the_variable(env):
+    with pytest.raises(ConfigError, match=next(iter(env))):
+        Settings.from_env(env)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Linux rule")
+def test_the_default_backtest_folder_is_the_users_data_folder(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", "relative")  # ignored, as the XDG specification says
+    assert Settings().backtest_path() == str(tmp_path / ".local/share/myopenfund-mcp/backtest")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "x"))
+    assert Settings().backtest_path() == str(tmp_path / "x/myopenfund-mcp/backtest")
+
+
+def test_no_home_asks_for_the_backtest_folder(monkeypatch):
+    monkeypatch.setattr(os.path, "expanduser", lambda p: p)
+    for name in ("XDG_DATA_HOME", "LOCALAPPDATA"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ConfigError, match="MOF_BACKTEST_DIR"):
+        Settings().backtest_path()
+
+
+def test_backtest_limits_of_a_shared_server():
+    local, shared = Settings(), Settings(transport="http")
+    assert (local.backtest_read_max_h, local.backtest_live_per_day, local.backtest_keep_days) == (48, 100, 0)
+    assert (local.backtest_instruments_limit(), shared.backtest_instruments_limit()) == (1000, 100)
+    s = Settings.from_env({"MOF_BACKTEST_MAX_INSTRUMENTS": "7", "MOF_BACKTEST_READ_MAX_H": "2",
+                           "MOF_BACKTEST_LIVE_PER_DAY": "0", "MOF_BACKTEST_KEEP_DAYS": "30"})
+    assert (s.backtest_instruments_limit(), s.backtest_read_max_h, s.backtest_live_per_day,
+            s.backtest_keep_days) == (7, 2, 0, 30)
+
+
+@pytest.mark.parametrize("env", [
+    {"MOF_BACKTEST_MAX_INSTRUMENTS": "0"}, {"MOF_BACKTEST_MAX_INSTRUMENTS": "1001"},
+    {"MOF_BACKTEST_READ_MAX_H": "0"}, {"MOF_BACKTEST_LIVE_PER_DAY": "-1"}, {"MOF_BACKTEST_KEEP_DAYS": "-1"},
+])
+def test_bad_backtest_limits_name_the_variable(env):
+    with pytest.raises(ConfigError, match=next(iter(env))):
+        Settings.from_env(env)

@@ -63,6 +63,26 @@ def default_cache_dir() -> str:
     return os.path.join(base, "myopenfund-mcp")
 
 
+def default_backtest_dir() -> str:
+    """The per-user data folder of the platform plus ``myopenfund-mcp/backtest``: ``$XDG_DATA_HOME`` or
+    ``~/.local/share`` on Linux, ``~/Library/Application Support`` on macOS, ``%LOCALAPPDATA%`` on Windows. Not
+    the cache folder: plans, reports and the count of tries are not rebuilt once deleted. Relative variables are
+    ignored and a missing home raises ConfigError, as in ``default_cache_dir``."""
+    home = os.path.expanduser("~")
+    if sys.platform == "darwin":
+        base = os.path.join(home, "Library", "Application Support")
+    elif sys.platform.startswith("win"):
+        local = os.environ.get("LOCALAPPDATA", "")
+        base = local if os.path.isabs(local) else os.path.join(home, "AppData", "Local")
+    else:
+        xdg = os.environ.get("XDG_DATA_HOME", "")
+        base = xdg if os.path.isabs(xdg) else os.path.join(home, ".local", "share")
+    if not os.path.isabs(base):
+        raise ConfigError("no home directory found to place the backtests in: set MOF_BACKTEST_DIR to an "
+                          "absolute path")
+    return os.path.join(base, "myopenfund-mcp", "backtest")
+
+
 def _get(env: Mapping[str, str], name: str) -> str | None:
     value = env.get(name)
     return None if value is None or value.strip() == "" else value.strip()
@@ -428,6 +448,38 @@ class Settings:
     macro_live_timeout_s: int = 90  # MOF_MACRO_LIVE_TIMEOUT_S: time budget of a live macro read
     macro_live_concurrency: int = 1  # MOF_MACRO_LIVE_CONCURRENCY: as MOF_MARKET_LIVE_CONCURRENCY
 
+    # MOF_BACKTEST_DIR: absolute path of the plans, runs, reports and counts of tries; None = the platform's
+    # data folder, found by backtest_path() when needed
+    backtest_dir: str | None = None
+    # MOF_BACKTEST_DATA_DIR: absolute path of the folder a caller's own price files are read from; over HTTP
+    # each client has the sub-folder of its id, and `shared` is for all; None = over HTTP no file is read (over
+    # stdio the local user may name any file)
+    backtest_data_dir: str | None = None
+    backtest_concurrency: int = 1  # MOF_BACKTEST_CONCURRENCY: backtests running at once, all clients together
+    backtest_timeout_s: int = 3600  # MOF_BACKTEST_TIMEOUT_S: seconds after which a backtest is stopped
+    # MOF_BACKTEST_LIVE_WARN: instruments read live above which backtest_prepare warns and asks first
+    backtest_live_warn: int = 40
+    # MOF_BACKTEST_MAX_INSTRUMENTS: instruments of one backtest; None = 1000 over stdio, 100 over HTTP
+    backtest_max_instruments: int | None = None
+    backtest_read_max_h: int = 48  # MOF_BACKTEST_READ_MAX_H: hours one read of prices may go on in the background
+    # MOF_BACKTEST_LIVE_PER_DAY: instruments one HTTP client may have read live in a day (UTC); not over stdio
+    backtest_live_per_day: int = 100
+    # MOF_BACKTEST_KEEP_DAYS: days without use after which plans and runs are removed (0 = kept for ever; the
+    # count of tries is always kept)
+    backtest_keep_days: int = 0
+    backtest_open: bool = True  # MOF_BACKTEST_OPEN: open the report in the user's browser (stdio only)
+
+    # MOF_BACKTEST_SKILL: serve the packaged skill test-an-idea (its bench passed on 2026-12-27, tests/llm)
+    backtest_skill: bool = True
+
+    def backtest_instruments_limit(self) -> int:
+        """The most instruments of one backtest: MOF_BACKTEST_MAX_INSTRUMENTS, or the transport's default."""
+        return self.backtest_max_instruments or (100 if self.transport == "http" else 1000)
+
+    def backtest_path(self) -> str:
+        """The backtest folder: MOF_BACKTEST_DIR, or the platform default (ConfigError when there is none)."""
+        return self.backtest_dir or default_backtest_dir()
+
     def cache_path(self) -> str:
         """The cache folder: MOF_CACHE_DIR, or the platform default (ConfigError when there is none)."""
         return self.cache_dir or default_cache_dir()
@@ -532,6 +584,17 @@ class Settings:
             macro_max_rows=_int(env, "MOF_MACRO_MAX_ROWS", 2000, maximum=1_000_000),
             macro_live_timeout_s=_int(env, "MOF_MACRO_LIVE_TIMEOUT_S", 90, maximum=3600),
             macro_live_concurrency=_int(env, "MOF_MACRO_LIVE_CONCURRENCY", 1, maximum=16),
+            backtest_dir=_get(env, "MOF_BACKTEST_DIR"),
+            backtest_data_dir=_get(env, "MOF_BACKTEST_DATA_DIR"),
+            backtest_concurrency=_int(env, "MOF_BACKTEST_CONCURRENCY", 1, maximum=64),
+            backtest_timeout_s=_int(env, "MOF_BACKTEST_TIMEOUT_S", 3600, maximum=604_800),
+            backtest_live_warn=_int(env, "MOF_BACKTEST_LIVE_WARN", 40, minimum=0, maximum=100_000),
+            backtest_max_instruments=_optional_int(env, "MOF_BACKTEST_MAX_INSTRUMENTS", maximum=1000),
+            backtest_read_max_h=_int(env, "MOF_BACKTEST_READ_MAX_H", 48, maximum=720),
+            backtest_live_per_day=_int(env, "MOF_BACKTEST_LIVE_PER_DAY", 100, minimum=0, maximum=100_000),
+            backtest_keep_days=_int(env, "MOF_BACKTEST_KEEP_DAYS", 0, minimum=0, maximum=36_500),
+            backtest_skill=_bool(env, "MOF_BACKTEST_SKILL", True),
+            backtest_open=_bool(env, "MOF_BACKTEST_OPEN", True),
         )
         if settings.market_source not in MARKET_SOURCES:
             raise ConfigError(f"MOF_MARKET_SOURCE must be one of {', '.join(MARKET_SOURCES)}, "
@@ -559,6 +622,11 @@ class Settings:
         if settings.cache_dir is not None and not os.path.isabs(settings.cache_dir):
             raise ConfigError("MOF_CACHE_DIR must be an absolute path ('~' is not expanded): a relative one "
                               "would depend on the directory the server is started from")
+        for name, folder in (("MOF_BACKTEST_DIR", settings.backtest_dir),
+                             ("MOF_BACKTEST_DATA_DIR", settings.backtest_data_dir)):
+            if folder is not None and not os.path.isabs(folder):
+                raise ConfigError(f"{name} must be an absolute path ('~' is not expanded): a relative one would "
+                                  "depend on the directory the server is started from")
         if settings.sec_contact is not None and (
             len(settings.sec_contact) > SEC_CONTACT_MAX_CHARS
             or not all(" " <= c <= "~" for c in settings.sec_contact)

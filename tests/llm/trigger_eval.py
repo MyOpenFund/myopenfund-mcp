@@ -2,7 +2,7 @@
 near-miss?
 
     python tests/llm/trigger_eval.py --runner ollama --model qwen3:8b [--runs 3] [--split all|tune|report]
-        [--out trigger-<runner>-<model>.md] [--force] [--keep-workdirs]
+        [--only 20,21] [--out trigger-<runner>-<model>.md] [--force] [--keep-workdirs]
     python tests/llm/trigger_eval.py --runner claude --model haiku [--claude PATH] [--max-turns 4]
         [--max-budget-usd USD] [--allow-api-key] [--continue-on-isolation] [--max-consecutive-errors 3] ...
 
@@ -11,10 +11,10 @@ to it the `.jsonl` of every run, appended and flushed as each run ends (bench.js
 overwritten only with `--force`. Aborts (exit 3, report and JSONL written) as the bench does: on the first
 IsolationError unless `--continue-on-isolation`, after `--max-consecutive-errors` not-scored runs in a row.
 
-`TRIGGER_QUESTIONS` holds 20 labelled questions: 10 that a skill answers (every recipe at least once) and 10
+`TRIGGER_QUESTIONS` holds 22 labelled questions: 11 that a skill answers (every recipe at least once) and 11
 near-misses on data the server does not serve or no skill covers (share price, screening, consensus,
-ownership, transcripts, valuation, returns, central-bank rates, a non-SEC issuer), which expect no skill.
-Split fixed by index: 0-11 tune (60 %, descriptions are tuned on these, on haiku), 12-19 report (40 %).
+ownership, transcripts, valuation, returns, central-bank rates, a non-SEC issuer, an average price), which expect no skill.
+Split fixed by index: 0-11 and 20 tune (60 %, descriptions are tuned on these, on haiku), 12-19 and 21 report (40 %).
 
 Each question runs `RUNS` times (the Agent Skills trigger-eval convention) in the with arm of the bench
 runners, over a minimal scenario (`trigger_scenario`): the `WORLD` scenario's companies and filings (every
@@ -58,7 +58,7 @@ TRIGGER_MAX_TURNS = 4  # claude --max-turns of a trigger run (not in the spec: a
 WORLD = "tear_sheet"  # the fixture world the questions run over: companies with filings, every skill served
 STOPPED = "(trigger eval: stopped after the first skill load)"
 
-#: (question, expected skill or None). Indexes 0-11 tune, 12-19 report: fixed, do not reorder.
+#: (question, expected skill or None). Indexes 0-11 and 20 tune, 12-19 and 21 report: fixed, do not reorder.
 TRIGGER_QUESTIONS: list[tuple[str, str | None]] = [
     # --- tune (0-11) ---
     (("Give me a tear sheet of Microsoft: five years of key figures, three peers, what management says about "
@@ -88,8 +88,11 @@ TRIGGER_QUESTIONS: list[tuple[str, str | None]] = [
     ("What did the ECB decide on rates in June?", None),
     ("Earnings update on Costco's latest 10-Q, please: what changed since last quarter?", "earnings-update"),
     ("Summarize LVMH's latest annual report.", None),
+    # --- test-an-idea, served by default since 2026-12-27: 20 tune, 21 report ---
+    ("Would buying SPY each time it closes above its 200-day average have beaten holding it since 2005?", "test-an-idea"),
+    ("What is SPY's 200-day average today?", None),
 ]
-SPLITS: dict[str, tuple[int, ...]] = {"tune": tuple(range(12)), "report": tuple(range(12, 20))}
+SPLITS: dict[str, tuple[int, ...]] = {"tune": (*range(12), 20), "report": (*range(12, 20), 21)}
 
 #: One trigger run: (scenario, run index) -> RunResult, the runner and model bound.
 TriggerOne = Callable[[Scenario, int], RunResult]
@@ -117,8 +120,8 @@ def _no_check(_calls, _answer) -> Verdict:
 
 def trigger_scenario(question: str) -> Scenario:
     """The WORLD scenario asking `question`: same name (the Claude Code fake server rebuilds its world by name),
-    no scenario skill, no check."""
-    return dataclasses.replace(SCENARIOS[WORLD], question=question, skill="", check=_no_check)
+    every skill a server serves by default (`preview`), no scenario skill, no check."""
+    return dataclasses.replace(SCENARIOS[WORLD], question=question, skill="", check=_no_check, preview=True)
 
 
 def triggered(result: RunResult) -> str | None:
@@ -263,6 +266,7 @@ def main(argv: list[str] | None = None, *, one_factory: Callable[[argparse.Names
     p.add_argument("--model", required=True, help="e.g. qwen3:8b (ollama), haiku (claude)")
     p.add_argument("--runs", type=int, default=RUNS)
     p.add_argument("--split", default="all", choices=("all", *SPLITS))
+    p.add_argument("--only", help="the indexes of the questions to ask, comma-separated, in place of --split")
     p.add_argument("--out", type=Path, help="markdown report (default trigger-<runner>-<model>.md); the JSONL of "
                                             "runs goes next to it (.jsonl)")
     p.add_argument("--force", action="store_true", help="overwrite an existing JSONL of the same name")
@@ -275,6 +279,12 @@ def main(argv: list[str] | None = None, *, one_factory: Callable[[argparse.Names
     bench.check_caps(p, args)
     if args.max_turns < 1:
         p.error("--max-turns must be at least 1")
+    try:
+        indexes = [int(i) for i in args.only.split(",")] if args.only else None if args.split == "all" else SPLITS[args.split]
+    except ValueError:
+        p.error("--only takes indexes, such as 20,21")
+    if indexes is not None and not set(indexes) <= set(range(len(TRIGGER_QUESTIONS))):
+        p.error(f"--only takes indexes from 0 to {len(TRIGGER_QUESTIONS) - 1}")
     if problem := bench.preflight(args.runner, claude=args.claude):
         print(f"trigger_eval.py: {problem}", file=sys.stderr)
         return 2
@@ -287,7 +297,6 @@ def main(argv: list[str] | None = None, *, one_factory: Callable[[argparse.Names
     if args.runner == "claude":
         bench.log_withheld_env(log, allow_api_key=args.allow_api_key)
     one = one_factory(args)
-    indexes = None if args.split == "all" else SPLITS[args.split]
     aborted: str | None = None
     with bench.jsonl_sink(jsonl, lambda r: json.dumps(dataclasses.asdict(r), ensure_ascii=False)) as keep:
         try:

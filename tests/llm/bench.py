@@ -584,7 +584,7 @@ def run_bench(scenarios: Sequence[Scenario], models: Sequence[str], *, runs: int
 
 def ollama_run_one() -> RunOne:
     def run_one(scenario: Scenario, model: str, arm: Arm, run: int) -> RunResult:
-        with tempfile.TemporaryDirectory(prefix="mof-bench-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="work-") as tmp:
             return anyio.run(functools.partial(harness.run_ollama, scenario, model=model, arm=arm, run=run,
                                                tmp_path=Path(tmp)))
     return run_one
@@ -611,7 +611,7 @@ def fresh_workdir(root: Path | None = None) -> Path:
     """A new empty temp dir for one Claude Code run, under `root` (default: the system temp dir)."""
     root = Path(root if root is not None else workdir_root()).resolve()
     check_workdir_root(root)
-    return Path(tempfile.mkdtemp(prefix="mof-bench-", dir=root))
+    return Path(tempfile.mkdtemp(prefix="work-", dir=root))
 
 
 def claude_run_one(*, claude: str, keep_workdirs: bool, log: Log,

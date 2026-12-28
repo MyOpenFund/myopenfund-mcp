@@ -24,6 +24,7 @@ SIBLINGS = {
     "companies": [("myopenfund-open-data-store", {"reader"}), ("myopenfund-company-corpus", {"live"})],
     "rag": [("myopenfund-rag-engine", {"onnx"})],
     "filings": [("myopenfund-rag-engine", {"local", "graph"})],
+    "backtest": [("myopenfund-quant-lab", {"market"})],
 }
 
 
@@ -167,7 +168,7 @@ def test_sibling_dependencies_are_capped():
     siblings = [r for r in reqs if r.name.startswith("myopenfund-")]
     assert {r.name for r in siblings} == {
         "myopenfund-vault-query", "myopenfund-open-data-store", "myopenfund-company-corpus",
-        "myopenfund-rag-engine", "myopenfund-market-data", "myopenfund-macro-data",
+        "myopenfund-rag-engine", "myopenfund-market-data", "myopenfund-macro-data", "myopenfund-quant-lab",
     }
     for r in siblings:
         _assert_floor_and_cap(r)

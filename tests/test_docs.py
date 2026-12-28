@@ -37,7 +37,7 @@ def test_readme_has_the_no_infrastructure_section():
 
 
 SKILL_NAMES = ("company-figures", "point-in-time", "raw-xbrl-facts", "filing-text", "company-tear-sheet",
-               "earnings-update", "backtest-panel", "fact-check")
+               "earnings-update", "backtest-panel", "fact-check", "test-an-idea")
 
 
 def test_readme_has_the_skills_section():
@@ -103,6 +103,12 @@ FIELDS = {
     "MOF_MACRO_MAX_ROWS": "macro_max_rows", "MOF_MACRO_LIVE_TIMEOUT_S": "macro_live_timeout_s",
     "MOF_MACRO_LIVE_CONCURRENCY": "macro_live_concurrency",
     "MOF_MARKET_PRECEDENCE": "market_precedence",
+    "MOF_BACKTEST_DIR": "backtest_dir", "MOF_BACKTEST_DATA_DIR": "backtest_data_dir",
+    "MOF_BACKTEST_CONCURRENCY": "backtest_concurrency", "MOF_BACKTEST_TIMEOUT_S": "backtest_timeout_s",
+    "MOF_BACKTEST_LIVE_WARN": "backtest_live_warn", "MOF_BACKTEST_OPEN": "backtest_open",
+    "MOF_BACKTEST_MAX_INSTRUMENTS": "backtest_max_instruments", "MOF_BACKTEST_READ_MAX_H": "backtest_read_max_h",
+    "MOF_BACKTEST_LIVE_PER_DAY": "backtest_live_per_day", "MOF_BACKTEST_KEEP_DAYS": "backtest_keep_days",
+    "MOF_BACKTEST_SKILL": "backtest_skill",
     "MOF_MCP_REDACT_KEEP_QUERY": "redact_keep_query",
 }
 

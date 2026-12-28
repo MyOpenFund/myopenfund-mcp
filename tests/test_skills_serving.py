@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
-from extras import MACRO_INSTALLED, MARKET_INSTALLED
+from extras import BACKTEST_INSTALLED, MACRO_INSTALLED, MARKET_INSTALLED
 from fakes import FakeVaultReader
 from fastmcp import Client
 from fastmcp.skills import SkillsClientExtension
@@ -151,13 +151,15 @@ def test_invalid_skill_folder_refuses_to_start(tmp_path):
 
 
 REAL_SKILLS = {"company-figures", "point-in-time", "raw-xbrl-facts", "filing-text", "company-tear-sheet",
-               "earnings-update", "backtest-panel", "fact-check"}
-WITHOUT_FILING_TOOLS = {"company-figures", "point-in-time", "raw-xbrl-facts", "backtest-panel"}
+               "earnings-update", "backtest-panel", "fact-check", "test-an-idea"}
+BACKTEST_SKILLS = {"test-an-idea"} if BACKTEST_INSTALLED else set()
+MOUNTABLE_SKILLS = REAL_SKILLS - {"test-an-idea"} | BACKTEST_SKILLS
+WITHOUT_FILING_TOOLS = {"company-figures", "point-in-time", "raw-xbrl-facts", "backtest-panel"} | BACKTEST_SKILLS
 
 
 def test_packaged_skills_ignore_non_skill_entries():
     assert SKILLS_ROOT.is_dir()
-    # the real package folder (pycache, __init__) loads the 8 skills and nothing else
+    # the real package folder (pycache, __init__) loads the 9 skills and nothing else
     assert set(packaged_skills()) == REAL_SKILLS
 
 
@@ -167,13 +169,13 @@ async def _tool_names(server) -> frozenset[str]:
 
 
 async def test_real_skills_are_filtered_by_the_mounted_tools():
-    """Spec 7.1 on the packaged skills: companies + filings -> all 8; companies only -> the 4 without
-    filing text; nothing mounted -> none."""
+    """Spec 7.1 on the packaged skills: companies + filings -> all (test-an-idea with the
+    [backtest] extra only); companies only -> those without filing text; nothing mounted -> none."""
     real = packaged_skills()
     every_tool = await _tool_names(_server())
     companies_only = await _tool_names(build_server(Settings(skills_enabled=True), companies_store=_ListingOnlyStore()))
     assert "companies_fetch_filings" in every_tool and "companies_fetch_filings" not in companies_only
-    assert set(served_skills(real, every_tool)) == REAL_SKILLS
+    assert set(served_skills(real, every_tool)) == MOUNTABLE_SKILLS
     assert set(served_skills(real, companies_only)) == WITHOUT_FILING_TOOLS
     assert served_skills(real, frozenset()) == {}
 
@@ -182,12 +184,50 @@ async def test_real_skills_through_the_extension():
     """skills/list on the packaged folder: every SKILL.md digest is the sha256 of the bytes read."""
     async with Client(_server(), extensions=[SkillsClientExtension()]) as c:
         listed = {s.frontmatter.name: s for s in await c.list_skills()}
-        assert set(listed) == REAL_SKILLS
+        assert set(listed) == MOUNTABLE_SKILLS
         for name, skill in listed.items():
             md = next(r for r in skill.resources if r.uri.endswith("/SKILL.md"))
             raw = (await c.read_resource(f"skill://{name}/SKILL.md"))[0].text.encode()
             assert raw == (SKILLS_ROOT / name / "SKILL.md").read_bytes()
             assert md.digest == "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.skipif(not BACKTEST_INSTALLED, reason="the [backtest] extra is not installed")
+async def test_the_guide_of_quant_lab_is_served_with_the_skill():
+    """One text only: the bytes of the installed package, and each file the guide links to is there."""
+    import re
+
+    from quant_lab.cli import guide_text
+
+    async with Client(_server(), extensions=[SkillsClientExtension()]) as c:
+        skill = {s.frontmatter.name: s for s in await c.list_skills()}["test-an-idea"]
+        served = {r.uri.rsplit("/", 1)[1] for r in skill.resources}
+        guide = (await c.read_resource("skill://test-an-idea/from_idea_to_test.md"))[0].text
+    assert served == {"SKILL.md", "from_idea_to_test.md", "for_llm_clients.md"}
+    assert guide == guide_text("idea")
+    assert set(re.findall(r"\]\(([\w.-]+\.md)\)", guide)) <= served
+
+
+async def test_the_skill_that_tests_ideas_is_served_by_default_and_can_be_turned_off():
+    assert Settings().backtest_skill and Settings.from_env({}).backtest_skill
+    assert Settings.from_env({"MOF_BACKTEST_SKILL": "false"}).backtest_skill is False
+    assert ("test-an-idea" in await _listed(_server())) is BACKTEST_INSTALLED
+    off = await _listed(_server(settings={"backtest_skill": False}))
+    assert set(off) == REAL_SKILLS - {"test-an-idea"}
+
+
+async def test_no_other_skill_names_the_one_that_can_be_off():
+    for name, skill in packaged_skills().items():
+        if name != "test-an-idea":
+            assert b"test-an-idea" not in b"".join(skill.files.values()), name
+
+
+async def test_the_skill_that_tests_ideas_needs_its_four_tools():
+    skill = packaged_skills()["test-an-idea"]
+    four = {"backtest_prepare", "backtest_run", "backtest_status", "backtest_report"}
+    assert cited_tools(skill) == four
+    for missing in four:
+        assert served_skills({"x": skill}, frozenset(four - {missing})) == {}
 
 
 def test_pyproject_fastmcp_floor():
@@ -214,5 +254,7 @@ def test_the_server_sends_the_instructions_its_settings_call_for():
     on = build_server(Settings(skills_enabled=True), companies_store=_ListingOnlyStore())
     off = build_server(Settings(skills_enabled=False), companies_store=_ListingOnlyStore())
     # A store without SEC access mounts no filing tools, nor a missing extra its own: the instructions do not name them.
-    assert on.instructions == instructions(skills_enabled=True, filings=False, market=MARKET_INSTALLED, macro=MACRO_INSTALLED)
-    assert off.instructions == instructions(skills_enabled=False, filings=False, market=MARKET_INSTALLED, macro=MACRO_INSTALLED)
+    assert on.instructions == instructions(skills_enabled=True, filings=False, market=MARKET_INSTALLED, macro=MACRO_INSTALLED,
+                                        backtest=BACKTEST_INSTALLED)
+    assert off.instructions == instructions(skills_enabled=False, filings=False, market=MARKET_INSTALLED, macro=MACRO_INSTALLED,
+                                        backtest=BACKTEST_INSTALLED)

@@ -157,6 +157,10 @@ async def run_ollama(scenario: Scenario, *, model: str, arm: Arm, run: int, tmp_
                      chat: llm_smoke.Chat | None = None) -> RunResult:
     """One run of `scenario` in `arm`. `chat` defaults to Ollama at MOF_MCP_IT_OLLAMA_URL with `sampling(run)`;
     tests pass a scripted one."""
+    if scenario.person is not None:
+        why = "a conversation runs on Claude Code only"
+        return RunResult(scenario=scenario.name, runner=RUNNER, model=model, arm=arm, run=run,
+                         verdict=Verdict(False, f"error: {why}"), rounds=0, calls=[], skills_loaded=[], error=why)
     limit = max_rounds(scenario)
     with_skills = arm == "with"
     calls: list[Call] = []
