@@ -18,7 +18,11 @@ to its version and date. The upgrade notes of each release, with the commands to
   each became public (`as_of`: as known then, before later revisions), `macro_calendar` the release dates,
   `macro_surprises` whether a release came out above or below what was expected. Values that were not captured in
   their time are withheld and counted unless `allow_tier_c` is set; a live read that would mislead is refused with
-  its reason. New settings `MOF_MACRO_*`.
+  its reason. New settings `MOF_MACRO_*`. `macro_series` and `macro_surprises` give the `latest_period` and
+  `latest_known_at` of the whole series (as known at `as_of`), and a note when the range asked is empty while the
+  series has rows. `macro_calendar` answers `[not_found]` for a `release_id` no calendar covers, naming those covered,
+  or why its calendar was not read. A key FRED refuses is `[macro_key_missing]`, a rate limit `[limit_exceeded]`, and
+  the log gives the HTTP status of a failed live read.
 - **Test a trading idea on past prices** (extra `[backtest]`, computed by quant-lab): `backtest_prepare` finds and freezes the
   prices and returns a recap; `backtest_run` runs it once the person said yes; `backtest_status` gives the short answer;
   `backtest_report` opens the full page. Prices come from the store, live with your own key, or from your own CSV or Parquet
@@ -38,6 +42,14 @@ to its version and date. The upgrade notes of each release, with the commands to
 - `[market]` now asks for `myopenfund-market-data>=0.4.0,<0.5`.
 - The skill `backtest-panel` no longer answers to the word "backtest": it builds a table of company figures as known at past
   dates.
+- `companies_search_filings`: `filing_day_only` is described as what it counts, filings with no acceptance time
+  recorded (an older fetch, or EDGAR gives none); fetching again helps the first case only.
+
+### Fixed
+
+- Redaction: the kept identifier of an official document's URL (`MOF_MCP_REDACT_KEEP_QUERY`) is replaced when it
+  holds an escaped separator (`%26`, `%3B`, `%3D`, `%3F`, `%23`, escaped once or more), which could hide a second
+  parameter and its secret.
 
 ## 0.6.0 — 2026-12-27
 

@@ -52,15 +52,21 @@ def _ics(day: date, title: str) -> bytes:
             f"SUMMARY:{title}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n").encode()
 
 
-def transport(seen: list | None = None, *, down: bool = False, calendars_down: bool = False):
+def transport(seen: list | None = None, *, down: bool = False, calendars_down: bool = False,
+              fred: tuple[int, str] | None = None):
+    """``fred``: the (HTTP status, error message) FRED gives to every request."""
     def answer(req: httpx.Request) -> httpx.Response:
         if seen is not None:
             seen.append(req)
         path = req.url.path
+        if fred and "stlouisfed.org" in req.url.host:
+            return httpx.Response(fred[0], json={"error_message": fred[1]}, headers={"Retry-After": "0"})
         if "bls.gov" in req.url.host and not calendars_down:
             return httpx.Response(200, content=_ics(NEXT_DAY, "Consumer Price Index"))
         if "bea.gov" in req.url.host and not calendars_down:
             return httpx.Response(200, content=_ics(NEXT_DAY, "GDP (Advance Estimate)\\, 4th Quarter 2098"))
+        if "/eurostat/api/dissemination/" in path and not down:  # today's values only: tier C
+            return httpx.Response(200, content=b"TIME_PERIOD,OBS_VALUE\n2024-11,2.7\n2024-12,2.7\n")
         if "stlouisfed.org" not in req.url.host or down:
             return httpx.Response(404, json={"error_message": f"refused for {KEY}"})
         if path.endswith("/series/vintagedates"):
