@@ -45,7 +45,7 @@ from rag_fixture import (
 from myopenfund_mcp.config import ConfigError, Settings
 from myopenfund_mcp.rag import backend as backend_module
 from myopenfund_mcp.rag.backend import EngineRagBackend
-from myopenfund_mcp.rag.tools import build_rag_toolset, citation, human_page
+from myopenfund_mcp.rag.tools import TEXT_WARNING, build_rag_toolset, citation, human_page, text_origin
 from myopenfund_mcp.server import build_server
 
 pytestmark = pytest.mark.anyio
@@ -287,6 +287,46 @@ async def test_a_hit_says_how_precise_its_date_is_and_what_it_marks(backend):
         assert await first(FOMC) == ("us/A3/2022-06-15", "2022-06-15", None, None,  # neither key stored
                                      "Minutes of the Federal Open Market Committee (us A3, 2022-06-15), p. 5")
         assert await first(BOE) == ("gb/B1/undated", None, None, None, "gb/B1/undated (gb B1), p. 3")  # nulls
+
+
+# -- a text taken from an open dataset -----------------------------------------------------------------
+
+DATASET = "kl3m-data-edgar-10-k@db0a4540aaf4"
+CREDIT = "KL3M Data Project, ALEA Institute, CC BY 4.0"
+PAGE = "https://www.sec.gov/Archives/edgar/data/1/000000000115000001/0000000001-15-000001-index.htm"
+
+
+def _report(doc_id, text, **extra):
+    """A 10-K row as company-corpus writes it, invented."""
+    return (doc_id, {"corpus": "company", "source_code": "sec", "doc_type": "A1", "title": f"{doc_id} 10-K",
+                     "date": "2015-03-01", "year": 2015, "language": "en", "source_url": PAGE, **extra}, [(None, text)])
+
+
+async def test_a_text_from_a_dataset_says_its_origin_and_warns_unless_it_is_proven():
+    reports = [_report("ours", "Our own conversion."),
+               _report("proven", "A proven text.", markdown_source=DATASET, text_exact=True, attribution=CREDIT),
+               _report("doubt", "Salary 6,0002.", markdown_source=DATASET, text_exact=False, attribution=CREDIT),
+               _report("silent", "Nothing is said.", markdown_source=DATASET)]
+    store = local_store()
+    fake = seed(store, documents=reports)
+    backend = EngineRagBackend(_settings(), store=store, embedder=fake)
+    hits = {}
+    async with _client(backend) as c:
+        for doc_id, _, [(_, text)] in reports:
+            hits[doc_id] = (await c.call_tool("rag_search", {"query": text, "limit": 1})).data["hits"][0]
+    assert {k: h["doc_id"] for k, h in hits.items()} == {k: k for k in hits}
+    assert list(hits["ours"]) == HIT_KEYS and hits["ours"]["citation"] == "ours 10-K (sec A1, 2015-03-01)"
+    for doc_id, exact, credit in (("proven", True, CREDIT), ("doubt", False, CREDIT), ("silent", False, None)):
+        hit = hits[doc_id]
+        assert list(hit) == [*HIT_KEYS, "text_origin", "source_url", "warning"]
+        assert hit["text_origin"] == {"dataset": DATASET, "attribution": credit, "exact": exact}
+        assert hit["source_url"] == PAGE and hit["warning"] == (None if exact else TEXT_WARNING)
+        assert hit["citation"] == f"{doc_id} 10-K (sec A1, 2015-03-01) [text: {credit or DATASET}]"
+
+
+@pytest.mark.parametrize("stored", [None, False, "true", 1])
+def test_only_a_plain_true_makes_a_text_proven(stored):
+    assert text_origin({"markdown_source": DATASET, "text_exact": stored})["warning"] == TEXT_WARNING
 
 
 # -- arguments ---------------------------------------------------------------------------------------

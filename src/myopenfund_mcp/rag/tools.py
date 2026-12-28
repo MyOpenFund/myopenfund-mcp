@@ -54,7 +54,7 @@ matters. An unknown code is refused with the valid ones listed, never corrected.
 - date_from, date_to: date bounds, "YYYY-MM-DD", both inclusive. With a bound set, {dates}; documents \
 without a date are left out unless include_undated is true.
 - limit: number of passages, from 1 to {max_limit}; omitted = {default_limit}.
-Values of one array are alternatives (OR); different arguments combine (AND). Omit an argument to leave it \
+Values of one array combine as OR, arguments as AND. Omit an argument to leave it \
 unrestricted; never send an empty array.
 
 Result: {{query, filters, count, hits}}. Each hit: rank, score (cosine, higher is closer), text, doc_id, \
@@ -63,7 +63,7 @@ title, date, date_precision, date_kind, source_code, doc_type, language, page, c
 written as its first day. `date_kind` (such as publication or meeting, or null) says what the date marks. \
 `page`, where the passage starts, is counted from 1 (null without pages). Quote `text` and cite each \
 passage with its `citation`, a ready-made reference: title, then source and document-type codes and date \
-in brackets, then the page, each part the document lacks left out. Several hits may share a document."""
+in brackets, then the page, each part the document lacks left out. Hits may share a document. Pass on a hit's `warning`, if any."""
 
 QUERY_DESCRIPTION = "What to look for, in plain language (a question or a topic). Required."
 # No example value on purpose: a small model sends a placeholder as it is written.
@@ -204,15 +204,34 @@ def cited_date(date, precision) -> str | None:
     return text
 
 
+# What a reader of a text that is not proven to be the original must know before quoting a figure.
+TEXT_WARNING = ("This text comes from an open dataset and is not proven identical to the original: a fraction or a "
+                "footnote number may be glued to a figure. Check figures in the original document before using them.")
+
+
 def citation(hit: dict) -> str:
     """`<title> (<source_code> <doc_type>, <date>), p. <page>`, each missing part left out; the date at its
-    precision (`cited_date`)."""
+    precision (`cited_date`). For a text taken from an open dataset, then ` [text: <credit>]`: the source code
+    names the authority the document was filed with, not where this copy of its text comes from."""
     label = hit.get("title") or hit.get("doc_id") or "untitled document"
     origin = " ".join(str(part) for part in (hit.get("source_code"), hit.get("doc_type")) if part)
     date = cited_date(hit.get("date"), hit.get("date_precision"))
     details = ", ".join(str(part) for part in (origin, date) if part)
     page = human_page(hit.get("page"))
-    return f"{label}{f' ({details})' if details else ''}{f', p. {page}' if page is not None else ''}"
+    credit = hit.get("markdown_source") and (hit.get("attribution") or hit["markdown_source"])
+    return (f"{label}{f' ({details})' if details else ''}{f', p. {page}' if page is not None else ''}"
+            f"{f' [text: {credit}]' if credit else ''}")
+
+
+def text_origin(hit: dict) -> dict:
+    """The keys of a hit whose text was taken from an open dataset; none for any other hit. A payload that
+    does not say the text is exact is one that does not know: it gets the warning."""
+    dataset = hit.get("markdown_source")
+    if not dataset:
+        return {}
+    exact = hit.get("text_exact") is True
+    return {"text_origin": {"dataset": dataset, "attribution": hit.get("attribution"), "exact": exact},
+            "source_url": hit.get("source_url"), "warning": None if exact else TEXT_WARNING}
 
 
 def shape_hit(rank: int, hit: dict) -> dict:
@@ -225,7 +244,7 @@ def shape_hit(rank: int, hit: dict) -> dict:
             "date_precision": hit.get("date_precision"), "date_kind": hit.get("date_kind"),
             "source_code": hit.get("source_code"), "doc_type": hit.get("doc_type"),
             "language": hit.get("language"), "page": human_page(hit.get("page")),
-            "chunk_number": hit.get("chunk_number"), "citation": citation(hit)}
+            "chunk_number": hit.get("chunk_number"), "citation": citation(hit), **text_origin(hit)}
 
 
 def _result(query: str, filters: dict, hits: list[dict]) -> dict:

@@ -73,13 +73,13 @@ def embedder() -> FakeEmbedder:
     return FakeEmbedder(ModelSpec(name=MODEL, dim=DIM, passage_prefix="", query_prefix=""))
 
 
-def seed(store: QdrantStore, collection: str = COLLECTION) -> FakeEmbedder:
-    """Create `collection` with its payload indexes and write the fixture; returns the embedder used."""
+def seed(store: QdrantStore, collection: str = COLLECTION, documents=DOCUMENTS) -> FakeEmbedder:
+    """Create `collection` with its payload indexes and write `documents`; returns the embedder used."""
     fake = embedder()
     store.ensure_collection(collection, fake.dim)
     store.ensure_payload_indexes(collection)
     points = []
-    for doc_id, metadata, chunks in DOCUMENTS:
+    for doc_id, metadata, chunks in documents:
         vectors = fake.encode_passage([text for _, text in chunks])
         for number, ((page, text), vector) in enumerate(zip(chunks, vectors, strict=True)):
             payload = build_payload(doc_id, metadata, filename=f"{doc_id}.pdf", chunk_number=number,

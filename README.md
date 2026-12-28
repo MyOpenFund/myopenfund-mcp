@@ -920,6 +920,12 @@ Example call and result (text shortened):
   labels it (`meeting`, `publication`, `period`), or `null`. Both are read from the stored payload as they
   are: **`null` is normal** for a collection whose payloads do not carry them yet (the production
   collection until the orchestrator's `sync-metadata` has run), and an unknown precision is read as a day.
+- **Texts from an open dataset.** A hit whose text was not taken from the authority itself but from an open
+  dataset (the payload has `markdown_source`: the older 10-Ks of company-corpus) has three more fields:
+  `text_origin` (`dataset`, the `attribution` its licence asks for, and `exact`: the text is proven equal to
+  the one the dataset publishes), `source_url` (the page of the original) and `warning`, a sentence to pass on
+  when the text is not proven, else `null`. Its `citation` ends with ` [text: <attribution>]`. Other hits do
+  not have these fields.
 - **Pages.** `page` is the page the passage starts on **as a reader counts it: the first page is 1** (the
   collection stores pages from 0; the server adds one). It is `null` for a document without pages, and the
   `citation` then has no page part. `citation` is `<title> (<source_code> <doc_type>, <date>), p. <page>`,
