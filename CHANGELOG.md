@@ -5,7 +5,7 @@ Every pull request adds its user-visible change under `Unreleased`; the release 
 to its version and date. The upgrade notes of each release, with the commands to run, are in the README
 ([Quick start](README.md#quick-start-stdio)).
 
-## Unreleased
+## 0.6.1 — 2026-12-28
 
 ### Added
 

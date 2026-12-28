@@ -3,7 +3,7 @@ name: test-an-idea
 description: Test a trading idea on past prices, from a vague sentence to a report - ask what is missing, show what will run, wait for a yes, run, give a short answer. Use for "backtest", "test this strategy", "would it have worked", "open the report". Not for a table of company figures (backtest-panel).
 metadata:
   kind: recipe
-  version: 0.6.0
+  version: 0.6.1
 ---
 
 # Test an idea

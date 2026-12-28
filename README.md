@@ -410,6 +410,11 @@ with them. To move the store itself, follow
   (`companies_fundamentals`); `companies_without_rows` / `companies_without_results`; `filed_to` and `filing_day_only`
   (`companies_search_filings`); `instrument_id` (`market_prices` inputs); `server_info.libraries`; and the columns
   `sic`, `volume_basis` and `volume_exact` in `datasets_*`.
+
+**Upgrading from 0.6.0.** Nothing to change for the tools you already use; no setting is required. New: `market_etfs` comes with
+`[market]`, which now needs `myopenfund-market-data` 0.4; official statistics and tests of ideas are two new extras. Upgrade with
+`pip install -U "myopenfund-mcp[companies,market,macro,backtest]"` (keep the extras you use). With `[backtest]`, the skill `test-an-idea` is served by
+default; `MOF_BACKTEST_SKILL=false` turns it off. The skill `backtest-panel` no longer answers to the word "backtest".
 - **Refused where it was accepted**: a compact `as_of` (`"20250607"`: write `2025-06-07`), and lists over the sizes
   in the schema.
 - **Filing hits** now give the primary document as `url`, not its EDGAR folder: compare folders to join them with
