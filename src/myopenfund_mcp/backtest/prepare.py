@@ -558,6 +558,10 @@ class Preparer:
         name = stopped or "read-" + hashlib.sha256(
             json.dumps([request.idea_id, origin.what(), origin.until, stamp]).encode()).hexdigest()[:16]
         with self._lock:
+            over = self._reads.get((store.key, name))
+        if over is not None and over.finished.is_set() and over.error is not None and not isinstance(over.error, _Ask):
+            over.ended.wait(PREPARE_WAIT_S)  # it failed and is being put away: this call reads again, not its error
+        with self._lock:
             going = self._reads.get((store.key, name))
             if going is not None:
                 going.users += 1
