@@ -95,6 +95,9 @@ log = logging.getLogger("myopenfund_mcp.rag")
 #: The clock of the caches (failed check, filter values). Deadlines use `time.monotonic` itself.
 monotonic = time.monotonic
 
+#: What a hit takes from the stored payload beside the engine's own fields: how its date reads, and, for a
+#: text taken from an open dataset, where it comes from (company-corpus writes the last four).
+PAYLOAD_FIELDS = ("date_precision", "date_kind", "markdown_source", "text_exact", "attribution", "source_url")
 #: filter argument -> payload field whose stored values a requested value is checked against
 CODE_FIELDS = {"source_codes": "source_code", "doc_types": "doc_type", "languages": "language"}
 #: Most distinct values read per field. A field with as many (or more) is not checked: its list
@@ -819,9 +822,8 @@ class EngineRagBackend:
              "date_from": applied.date_from.isoformat() if applied.date_from else None,
              "date_to": applied.date_to.isoformat() if applied.date_to else None,
              "include_undated": applied.include_undated},
-            # The engine's hit has no field for these two: they are read from the stored payload.
-            [{**hit.to_dict(), "date_precision": hit.payload.get("date_precision"),
-              "date_kind": hit.payload.get("date_kind")} for hit in hits],
+            # The engine's hit has no field for these: they are read from the stored payload.
+            [{**hit.to_dict(), **{field: hit.payload.get(field) for field in PAYLOAD_FIELDS}} for hit in hits],
         )
 
 
