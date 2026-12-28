@@ -19,7 +19,7 @@ What goes:
 One exception, for official documents whose identity is a long query value (daily review 2026-12-23,
 finding 10): on one http(s) URL whose host is exactly one of `keep_query` and whose path starts with the
 prefix listed with it (no port, no userinfo, no dot segment or escape in the path), the query parameters
-listed for them keep their value when it is made of identifier characters only
+listed for them keep their value when it is made of identifier characters only, no escaped separator
 (`DEFAULT_KEEP_QUERY`: a CNMV document, a Bank of England file hash, a Eurostat code; replaced by
 MOF_MCP_REDACT_KEEP_QUERY). Every other parameter of that host, a secret-named one, a known key shape and
 the userinfo are still redacted; the same value on any other host is too.
@@ -28,7 +28,7 @@ It is a pattern list: a bare secret in a shape it does not know passes through."
 import re
 from collections.abc import Set as AbstractSet
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 MARK = "<redacted>"
 PRIVATE_IP = "<private-ip>"
@@ -184,12 +184,21 @@ def _kept_params(url: str, keep_query: AbstractSet[tuple[str, str, str]]) -> fro
     return frozenset(p for h, prefix, p in keep_query if h == host and (path + "/").startswith(prefix))
 
 
+def _hides_pair(value: str) -> bool:
+    """True when an escape of `value`, however many times escaped (%26, %2526), decodes to a separator of a
+    query: a second parameter, and its secret, may follow it."""
+    plain = value
+    while (decoded := unquote(plain)) != plain:
+        plain = decoded
+    return any(plain.count(c) > value.count(c) for c in "&;=?#")
+
+
 def _query_pair(match: re.Match, kept: AbstractSet[str] = frozenset(), query: tuple[int, int] = (0, 0)) -> str:
     sep, key, value = match.groups()
     lowered = key.lower()
     if (key in kept and query[0] <= match.start() < query[1] and not secret_param(key)
             and _KEPT_VALUE.fullmatch(value)):
-        return f"{sep}{key}={value}"
+        return f"{sep}{key}={MARK if _hides_pair(value) else value}"
     if value and (_secret_key(key, equals=True) or (lowered in _QUERY_SHORT and len(value) >= 8)
                   or _TOKEN_LIKE.fullmatch(value)):
         value = MARK

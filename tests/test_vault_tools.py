@@ -943,6 +943,21 @@ def test_official_hosts_keep_only_their_listed_identifiers(text, secret):
     assert secret not in redact(text)
 
 
+@pytest.mark.parametrize("hidden", [
+    "%26token%3Dhunter2xyz", "%26TOKEN%3dhunter2xyz", "%3Fa%3Dhunter2xyz", "%3fhunter2xyz", "%23hunter2xyz",
+    "%26hunter2xyz", "%3Dhunter2xyz", "%2526token%253Dhunter2xyz", "%25253dhunter2xyz", "%25%32%36hunter2xyz",
+    "%3Bhunter2xyz", "%3bhunter2xyz", "%253Bhunter2xyz", "%25253bhunter2xyz",
+])
+@pytest.mark.parametrize("ident", [BOE_HASH, "7DA912E6"])  # long, and too short to look like a token
+def test_a_kept_value_never_hides_an_escaped_parameter(hidden, ident):
+    from myopenfund_mcp.redact import redact
+
+    for url in ("https://www.bankofengland.co.uk/-/media/x.pdf?la=en&hash=",
+                "https://www.cnmv.es/webservices/verdocumento/ver?e="):
+        assert redact(f"GET {url}{ident}{hidden} failed") == f"GET {url}<redacted> failed"
+        assert redact(f"{url}{ident}") == f"{url}{ident}"  # the same document, nothing hidden
+
+
 def test_the_official_list_is_explicit_and_replaceable():
     from myopenfund_mcp.redact import DEFAULT_KEEP_QUERY, redact
 

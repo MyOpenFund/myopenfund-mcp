@@ -14,12 +14,13 @@ Where a call reads (`mode`, default MOF_MACRO_SOURCE), on the store of MOF_COMPA
 Tier C rows (today's values standing for history) come only with ``allow_tier_c``. A live read runs in one of
 MOF_MACRO_LIVE_CONCURRENCY slots within MOF_MACRO_LIVE_TIMEOUT_S; one past its time is abandoned, not stopped, and
 keeps its slot until it ends. Keys are read from this process's environment by macro-data, never an argument, and
-no provider message is forwarded.
+no provider message is forwarded: a refused key and a rate limit have their own words, the log the HTTP status.
 """
 from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 from functools import partial
 from typing import Annotated, Literal
 
@@ -36,6 +37,7 @@ from ..config import Settings
 from ..errors import (
     BACKEND_UNAVAILABLE,
     INVALID_ARGUMENT,
+    LIMIT_EXCEEDED,
     MACRO_BUSY,
     MACRO_KEY_MISSING,
     MACRO_LIVE_UNSUPPORTED,
@@ -78,6 +80,12 @@ MOVED_NOTE = ("a release moved to another day can still show on its first day; u
 BACKFILL_NOTE = ("initial_backfill: already in the first version the source gives, so public before known_at, which "
                  "dates that version")
 EMPTY_NOTE = "no row: nothing of this series was known at as_of (it starts later, or its first version came later)"
+LATEST_NOTE = ("latest_period, latest_known_at: the newest of the whole series as read, whatever the range; if they are "
+               "old, the source read may be behind")
+RANGE_NOTE = ("no row in the range asked, though the series has others (latest_period): not a sign that nothing was "
+              "published")
+#: macro-data's words for a failed request: the source, then the status (alone, or after its last try)
+_HTTP_FAILED = re.compile(r"(\w+): (?:HTTP (\d{3})\b|gave up after \d+ attempts \(HTTP (\d{3})\))")
 _SURPRISE_KEYS = ("round", "released_at", "actual", "expected", "surprise", "surprise_std", "method_version",
                   "expectation_source", "expectation_known_at", "expectation_flag")
 _EVENT_KEYS = ("scheduled_at", "released_at", "event_status", "release_id", "release_name", "round", "time_basis")
@@ -121,6 +129,39 @@ class _Rows:
         self.about, self.rows, self.findings = about, rows, findings
 
 
+def _live_failure(what: str, text: str):
+    """The answer to a failed live read. ``text``, macro-data's message, is read here and never passed on: the
+    log gets the source and the HTTP status, the caller our own words."""
+    failed = _HTTP_FAILED.match(text)
+    source, status = (failed[1], int(failed[2] or failed[3])) if failed else (None, None)
+    log.warning("macro: live read failed (%s%s)", what, f", {source}: HTTP {status}" if failed else "")
+    if status == 429:
+        return tool_error(LIMIT_EXCEEDED, f"the rate limit of the live source ({source}) is reached (HTTP 429): "
+                                          "try again in a minute")
+    if source == "alfred" and (status == 401 or status == 400 and "variable api_key" in text.lower()):
+        return tool_error(MACRO_KEY_MISSING, "FRED refused the key in this server's FRED_API_KEY: check it (free at "
+                                             "fred.stlouisfed.org; it is never a tool argument)")
+    return tool_error(BACKEND_UNAVAILABLE, "the live macro source cannot be read right now; try again later")
+
+
+def _calendar_of(release_id: str) -> str:
+    """The calendar that would list a release: bls.cpi, bls_calendar."""
+    return f"{release_id.split('.')[0]}_calendar"
+
+
+def _not_covered(release_id: str, covered: list[str], missing: dict[str, str]):
+    """The answer for a release no calendar read lists: unknown, never an empty month."""
+    own = _calendar_of(release_id)
+    if own in missing:
+        contact = ("; it needs MACRO_DATA_CONTACT_EMAIL in this server's environment"
+                   if missing[own] == "no_contact" else "")
+        return tool_error(NOT_FOUND, f"release {release_id!r} is unknown here, not absent: its calendar, {own}, was "
+                                     f"not read ({missing[own]}{contact})")
+    unread = "; not read: " + ", ".join(f"{c} ({why})" for c, why in missing.items()) if missing else ""
+    return tool_error(NOT_FOUND, f"release {release_id!r} is unknown here, not absent: no calendar read lists it. "
+                                 f"Releases covered: {', '.join(covered) or 'none'}{unread}")
+
+
 def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transport=None) -> FastMCP:
     """``store``: the CompaniesStore (its open-data-store holds the macro datasets) or None. ``transport``: an
     httpx transport for every live request (tests only)."""
@@ -152,11 +193,7 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
         except Exception as exc:  # a fixed message: a provider's text may quote the request
             if error_code(exc, "") == TIMEOUT:
                 raise
-            log.warning("macro: live read failed (%s)", type(exc).__name__)
-            raise _live_down() from None
-
-    def _live_down():
-        return tool_error(BACKEND_UNAVAILABLE, "the live macro source cannot be read right now; try again later")
+            raise _live_failure(type(exc).__name__, str(exc)) from None
 
     def pick_mode(mode: str | None) -> str:
         how = mode or settings.macro_source
@@ -200,8 +237,8 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
             reason = answer
         got = await from_live(live_fn, series_id)
         if got.status == "error":
-            log.warning("macro: live read ended in error")
-            raise _live_down()
+            failed = next((f for step in got.steps for f in step.findings if f.code == "fetch_failed"), None)
+            raise _live_failure("ended in error", failed.detail if failed else "")
         said = [f for step in got.steps for f in step.findings]
         return _Rows(got.entry, got.table.to_pylist(), _findings(said)), LIVE, reason
 
@@ -216,14 +253,24 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
             raise tool_error(RESULT_TOO_LARGE, f"{len(kept)} rows (cap {settings.macro_max_rows}); {HINT}")
         return kept, earlier
 
-    def head(got: _Rows, origin: str, reason: str | None, when: dt.datetime, pinned: bool) -> dict:
-        notes = [DATES_NOTE]
+    def head(got: _Rows, kept: list[dict], day: str, label: str, origin: str, reason: str | None,
+             when: dt.datetime, pinned: bool) -> dict:
+        """``day``, ``label``: the columns of a period's first day and name."""
+        notes = [DATES_NOTE, LATEST_NOTE]
         if pinned:
             notes.append(METADATA_NOTE)
         if origin == LIVE:
             notes.append(RULE_NOTE)
+        # tier C rows, when asked for, may have been captured after a pinned as_of: they date nothing here. Without
+        # one every row counts: a live capture is stamped as it is read, after ``when``
+        known = [r for r in got.rows if not pinned or r["known_at"] <= when]
+        newest = max(known, key=lambda r: r[day], default=None)
+        if newest and not kept:
+            notes.append(RANGE_NOTE)
         return {**_describe(got.about), "source": origin, **({"reason": reason} if reason else {}),
                 "as_of": when.isoformat(), "as_known": when.isoformat() if pinned else NOW,
+                "latest_period": newest[label] if newest else None,
+                "latest_known_at": max((r["known_at"] for r in known), default=None),
                 "notes": notes, "findings": got.findings}
 
     def instant(as_of) -> tuple[dt.datetime, bool]:
@@ -245,17 +292,23 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
         def go(s):
             return search.search_series(query, store=s)
 
-        held, failed = {}, None
+        try:  # the catalogue alone: a user file it cannot read is not the query's fault
+            search.search_series()
+        except Exception as exc:  # noqa: BLE001 -- its text may quote the file
+            log.warning("macro: catalogue not read (%s)", type(exc).__name__)
+            raise tool_error(BACKEND_UNAVAILABLE, "this server's series catalogue cannot be read: check the file "
+                                                  "MACRO_DATA_USER_CATALOG names") from None
         try:
             known = {h.series_id: h for h in search.search_series(query)}
-            if store is not None and settings.macro_source != LIVE:
-                try:
-                    held = {h.series_id: h for h in await from_store(go)}
-                except Exception as exc:  # noqa: BLE001 -- the packaged catalogue still answers
-                    log.warning("macro: store catalogue not read (%s)", type(exc).__name__)
-                    failed = error_code(exc, BACKEND_UNAVAILABLE)
         except ValueError as exc:  # macro-data's own words, about the caller's query only
             raise tool_error(INVALID_ARGUMENT, str(exc)) from None
+        held, failed = {}, None
+        if store is not None and settings.macro_source != LIVE:
+            try:
+                held = {h.series_id: h for h in await from_store(go)}
+            except Exception as exc:  # noqa: BLE001 -- the packaged catalogue still answers
+                log.warning("macro: store catalogue not read (%s)", type(exc).__name__)
+                failed = error_code(exc, BACKEND_UNAVAILABLE)
         hits = [*known.values(), *(h for i, h in held.items() if i not in known)]
         rows = [{**_describe(h), "release_id": h.release_id, "surprise_methods": list(h.surprise_methods),
                  "source_codes": list(h.source_codes), "pit_tier": h.pit_tier,
@@ -298,8 +351,8 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
             live.live_series, series_id, view=view, as_of=when if pinned else None, allow_tier_c=allow_tier_c,
             transport=transport))
         kept, earlier = window(got.rows, "period_start", first, last)
-        result = {**head(got, origin, reason, when, pinned), "view": view, "returned": len(kept),
-                  "earlier_periods": earlier}
+        result = {**head(got, kept, "period_start", "period", origin, reason, when, pinned),
+                  "view": view, "returned": len(kept), "earlier_periods": earlier}
         result["notes"].append(KIND_NOTE)
         if any(r["pit_tier"] == "C" for r in kept):
             result["notes"].append(TIER_C_NOTE)
@@ -359,18 +412,21 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
             got = await from_live(partial(live.live_calendar, first, last, release_id=release_id,
                                           transport=transport))
             rows, coverage, missing = got.table.to_pylist(), got.coverage.to_pylist(), got.missing
-            if not coverage:
+            if not coverage and (release_id is None or _calendar_of(release_id) not in missing):
                 raise tool_error(BACKEND_UNAVAILABLE, "none of the official calendars can be read right now; try "
                                                       "again later")
             if missing.get("bls_calendar") == "no_contact":
                 notes.append("the US jobs and CPI calendar (BLS) needs MACRO_DATA_CONTACT_EMAIL in this server's "
                              "environment")
+        covered = sorted({i for c in coverage for i in c["release_ids"]})
+        if release_id is not None and release_id not in covered:
+            raise _not_covered(release_id, covered, missing)
         if len(rows) > settings.macro_max_rows:
             raise tool_error(RESULT_TOO_LARGE, f"{len(rows)} rows (cap {settings.macro_max_rows}); {HINT}")
         return cap_result({
             "start": first, "end": last, "source": how, "as_of": when.isoformat(),
             "as_known": when.isoformat() if pinned else NOW, "returned": len(rows),
-            "releases_covered": sorted({i for c in coverage for i in c["release_ids"]}),
+            "releases_covered": covered,
             "calendars": [{k: c[k] for k in ("source_code", "first_day", "last_day", "captured_at")}
                           for c in coverage],
             "missing": missing, "notes": notes,
@@ -415,8 +471,8 @@ def build_macro_toolset(store, settings: Settings, *, auth_enabled: bool, transp
             raise tool_error(MACRO_NO_SURPRISE, f"{got.about.series_id} has no {method} surprise (it has: "
                                                 f"{offered})")
         kept, earlier = window(got.rows, "valid_date", first, last)
-        result = {**head(got, origin, reason, when, pinned), "method": method,
-                  "measured_as": got.about.headline_transform or "level", "returned": len(kept),
+        result = {**head(got, kept, "valid_date", "reference_period", origin, reason, when, pinned),
+                  "method": method, "measured_as": got.about.headline_transform or "level", "returned": len(kept),
                   "earlier_periods": earlier}
         result["notes"].append(f"expected: {SURPRISE_METHOD_NOTES[method]}")
         result["rows"] = [{"period": r["reference_period"], **{k: r[k] for k in _SURPRISE_KEYS}} for r in kept]

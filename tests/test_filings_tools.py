@@ -583,7 +583,8 @@ async def test_search_filed_to_is_passed_on_and_repeated():
 
 
 async def test_search_counts_the_filings_checked_on_their_filing_day_only():
-    """Fetched by an earlier version, a filing has no acceptance time: `filed_to` could let it through early."""
+    """Without an acceptance time (an older fetch, or EDGAR gives none), `filed_to` could let a filing through
+    early."""
     timed = dataclasses.replace(
         status(MSFT_K24, "ready", 5, 5), accepted=dt.datetime(2024, 7, 30, 20, 0, tzinfo=dt.UTC)
     )

@@ -21,6 +21,7 @@ from macro_fixture import (
     NEXT_DAY,
     PAST_DAY,
     REVISED,
+    REVISED_ON,
     REVISED_TO,
     SERIES,
     TIER_C_SERIES,
@@ -124,6 +125,22 @@ async def test_catalog_says_what_the_store_lists_and_survives_its_failure(store)
     assert "secret" not in json.dumps(broken)
 
 
+async def test_catalog_forwards_the_words_of_a_bad_query_only(monkeypatch, tmp_path, caplog):
+    """A user catalogue that cannot be read is not the caller's argument: its text and path go nowhere."""
+    broken = tmp_path / "user.toml"
+    broken.write_text("[[series]]\nhunter2 = = 1\n")
+    monkeypatch.setenv("MACRO_DATA_USER_CATALOG", str(broken))
+    for query in ("unemployment rate", "the series"):
+        caplog.clear()
+        with pytest.raises(ToolError, match=r"\[backend_unavailable\] .*catalogue.*MACRO_DATA_USER_CATALOG") as err:
+            await _call("catalog", query=query)
+        ours = [r.getMessage() for r in caplog.records if r.name == "myopenfund_mcp.macro"]
+        assert len(ours) == 1 and "Error" in ours[0]  # the class name
+        for text in (str(err.value), caplog.text):
+            assert str(tmp_path) not in text and "user.toml" not in text and "hunter2" not in text
+            assert "at line" not in text
+
+
 # --- series -------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("mode", ["store", "live"])
 @pytest.mark.parametrize("code", [SERIES, FRED_CODE])
@@ -213,6 +230,35 @@ async def test_codes_for_a_missing_key_an_unknown_series_and_a_source_that_fails
         await _call("series", series_id=SERIES, mode="store")
 
 
+KEY_REFUSED = "Bad Request.  The value for variable api_key is not registered."
+
+
+@pytest.mark.parametrize("tool", ["series", "surprises"])
+@pytest.mark.parametrize("code", [SERIES, "NOTLISTED"])  # its values; the description of a code not catalogued
+@pytest.mark.parametrize("answer, said, status", [
+    ((400, KEY_REFUSED), r"\[macro_key_missing\] FRED refused .*FRED_API_KEY", "400"),
+    ((401, "no"), r"\[macro_key_missing\] FRED refused .*FRED_API_KEY", "401"),
+    ((429, f"Too Many Requests for {KEY}"), r"\[limit_exceeded\].*rate limit.*HTTP 429", "429"),
+    ((400, f"Bad Request.  Variable limit for {KEY}"), r"\[backend_unavailable\]", "400"),
+    ((400, "Bad Request.  Variable limit is wrong in ?limit=0&api_key=x"), r"\[backend_unavailable\]", "400"),
+    ((400, "Bad Request.  Variable api_key is not set."), r"\[macro_key_missing\] FRED refused", "400"),
+    ((403, "Access Denied"), r"\[backend_unavailable\]", "403"),  # an address refused, not the key
+    ((500, "down"), r"\[backend_unavailable\]", "500"),
+])
+async def test_a_refused_key_and_a_rate_limit_have_their_own_words(monkeypatch, caplog, tool, code, answer, said,
+                                                                   status):
+    from macro_data.http import RateLimitedClient
+
+    monkeypatch.setattr(RateLimitedClient, "_wait_turn", lambda self: None)  # no second between two tries
+    with caplog.at_level("DEBUG"), pytest.raises(ToolError, match=said) as err:
+        await _call(tool, http=transport(fred=answer), series_id=code)
+    ours = [r.getMessage() for r in caplog.records if r.name == "myopenfund_mcp.macro"]
+    assert any(f"HTTP {status}" in m for m in ours)
+    for text in (str(err.value), *(r.getMessage() for r in caplog.records)):
+        assert KEY not in text and "api_key" not in text and "stlouisfed.org/fred/" not in text
+    assert not any(answer[1] in m for m in ours)
+
+
 async def test_a_listed_series_never_loaded_is_not_an_empty_answer(store):
     with pytest.raises(ToolError, match=r"\[not_found\]"):
         await _call("series", store, series_id="us_payrolls", mode="store")
@@ -267,6 +313,68 @@ async def test_before_the_first_version_the_answer_is_empty_and_says_so(store):
     assert out["rows"] == [] and any(n.startswith("no row") for n in out["notes"])
 
 
+# --- how recent the read is -----------------------------------------------------------------------------
+@pytest.mark.parametrize("mode", ["store", "live"])
+@pytest.mark.parametrize("tool", ["series", "surprises"])
+async def test_the_latest_period_of_the_whole_read_whatever_the_range(store, tool, mode):
+    out = await _call(tool, store, series_id=SERIES, start="2022-01-01", end="2022-03-31", mode=mode)
+    assert [r["period"] for r in out["rows"]] == ["2022-01", "2022-02", "2022-03"]
+    assert out["latest_period"] == "2024-12" and out["latest_known_at"].startswith("2025-01-05")
+    assert not any(n.startswith("no row in the range") for n in out["notes"])
+
+
+@pytest.mark.parametrize("mode", ["store", "live"])
+@pytest.mark.parametrize("tool", ["series", "surprises"])
+async def test_an_empty_range_says_that_the_series_has_rows(store, tool, mode):
+    out = await _call(tool, store, series_id=SERIES, start="2026-01-01", mode=mode)
+    assert out["rows"] == [] and out["latest_period"] == "2024-12"
+    assert any(n.startswith("no row in the range") for n in out["notes"])
+
+
+@pytest.mark.parametrize("mode", ["store", "live"])
+@pytest.mark.parametrize("tool", ["series", "surprises"])
+async def test_the_latest_period_is_the_one_known_at_as_of(store, tool, mode):
+    as_of = "2022-03-04T23:00:00Z"  # the February figure comes out the next day
+    for span in ({}, {"start": "2023-01-01"}):
+        out = await _call(tool, store, series_id=SERIES, as_of=as_of, mode=mode, **span)
+        assert out["latest_period"] == "2022-01" and out["latest_known_at"][:10] == "2022-02-05"
+    before = await _call(tool, store, series_id=SERIES, as_of="2019-01-01", mode=mode)
+    assert before["latest_period"] is None and before["latest_known_at"] is None
+    assert not any(n.startswith("no row in the range") for n in before["notes"])
+
+
+async def test_a_revision_of_an_old_period_moves_latest_known_at_only(store):
+    out = await _call("series", store, series_id=SERIES, as_of="2024-06-21T23:00:00Z", mode="store")
+    assert out["latest_period"] == "2024-05" and out["latest_known_at"][:10] == REVISED_ON.isoformat()
+
+
+async def test_tier_c_values_captured_later_never_give_the_latest_period(store):
+    """allow_tier_c gives them (marked), but at as_of nobody here knew them."""
+    args = {"series_id": TIER_C_SERIES, "allow_tier_c": True, "mode": "store"}
+    then = await _call("series", store, as_of="2025-01-05", **args)
+    assert len(then["rows"]) == 3 and then["latest_period"] is None and then["latest_known_at"] is None
+    now = await _call("series", store, **args)
+    assert now["latest_period"] == "2024-12" and now["latest_known_at"][:10] == CAPTURED.date().isoformat()
+
+
+async def test_a_live_tier_c_read_has_a_latest_period():
+    """Today's values, stamped as they are read: after the call started, and still what is known now."""
+    out = await _call("series", series_id=TIER_C_SERIES, allow_tier_c=True, mode="live")
+    assert [r["pit_tier"] for r in out["rows"]] == ["C", "C"]
+    assert out["latest_period"] == "2024-12"
+    assert out["latest_known_at"] == max(r["known_at"] for r in out["rows"])
+    empty = await _call("series", series_id=TIER_C_SERIES, allow_tier_c=True, mode="live",
+                        start="2026-01-01")
+    assert empty["latest_period"] == "2024-12" and any(n.startswith("no row in the range") for n in empty["notes"])
+
+
+async def test_an_empty_range_never_points_to_values_captured_after_as_of(store):
+    out = await _call("series", store, series_id=TIER_C_SERIES, allow_tier_c=True, mode="store",
+                      as_of="2025-01-05", start="2026-01-01")
+    assert out["rows"] == [] and out["latest_period"] is None and out["latest_known_at"] is None
+    assert not any(n.startswith("no row in the range") for n in out["notes"])
+
+
 # --- calendar -----------------------------------------------------------------------------------------
 FAR = {"start": "2099-01-01", "end": "2099-12-31"}
 
@@ -279,6 +387,37 @@ async def test_the_calendar_is_live_without_as_of_and_names_what_is_missing(stor
     assert out["releases_covered"] == ["bea.gdp"]
     assert out["missing"] == {"bls_calendar": "no_contact", "eurostat_calendar": "unreachable"}
     assert any("MACRO_DATA_CONTACT_EMAIL" in n for n in out["notes"])
+
+
+@pytest.mark.parametrize("wanted", ["dol.claims", "bea.gpd", "gdp", ""])
+async def test_a_release_no_calendar_covers_is_not_an_empty_month(wanted):
+    """In the catalogue but in no calendar; mistyped; not an id."""
+    with pytest.raises(ToolError, match=r"\[not_found\].*unknown here, not absent.*covered: bea\.gdp") as err:
+        await _call("calendar", release_id=wanted, **FAR)
+    assert "bls_calendar (no_contact)" in str(err.value)  # it may be in one that was not read
+
+
+async def test_a_mistyped_release_on_a_store_names_those_it_covers(store):
+    span = {"start": "2025-01-01", "end": "2025-12-31", "mode": "store"}
+    with pytest.raises(ToolError, match=r"\[not_found\].*'bls\.cip'.*covered: bls\.employment_situation"):
+        await _call("calendar", store, release_id="bls.cip", **span)
+    with pytest.raises(ToolError, match=r"\[not_found\].*covered: none"):  # no calendar was stored yet
+        await _call("calendar", store, release_id="bls.employment_situation", as_of="2025-01-15",
+                    start="2025-01-01", end="2025-12-31")
+    held = await _call("calendar", store, release_id="bls.employment_situation", start="2025-04-01",
+                       end="2025-04-30", mode="store")
+    assert held["events"] == []  # covered: a month without it is an answer
+
+
+@pytest.mark.parametrize("wanted, reason", [
+    ("bls.cpi", "bls_calendar.*no_contact.*MACRO_DATA_CONTACT_EMAIL"),
+    ("eurostat.hicp", "eurostat_calendar.*unreachable"),
+])
+@pytest.mark.parametrize("down", [False, True])
+async def test_a_release_whose_calendar_was_not_read_gives_the_reason(wanted, reason, down):
+    with pytest.raises(ToolError, match=rf"\[not_found\].*{reason}") as err:
+        await _call("calendar", http=transport(calendars_down=down), release_id=wanted, **FAR)
+    assert "covered:" not in str(err.value)
 
 
 async def test_the_contact_address_is_used_and_never_shown(monkeypatch):
