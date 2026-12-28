@@ -13,6 +13,11 @@ to its version and date. The upgrade notes of each release, with the commands to
   (dataset, credit, whether the text is proven exact), `source_url`, and a `warning` to check figures in the original
   when it is not proven. The `citation` then ends with the credit. Other hits do not change.
 
+### Fixed
+
+- `backtest_prepare`: asking again right after live prices failed to read (a provider's limit) reads again, instead of
+  giving the same error a second time.
+
 ## 0.6.1 — 2026-12-28
 
 ### Added

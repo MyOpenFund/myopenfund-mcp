@@ -969,6 +969,25 @@ def test_a_read_that_goes_on_is_not_counted_twice(shared_server, market, monkeyp
     assert [n for _, n in market.calls] == ["SPY", "QQQ", "IWM"]
 
 
+def test_a_retry_right_after_a_failure_reads_again(shared_server, market, monkeypatch):
+    """The failed read is still being put away when the person asks again: they do not get its error a second time."""
+    write = prepare_module._Read.write
+
+    def slow(self, state):
+        if state == "failed":
+            time.sleep(0.5)
+        write(self, state)
+
+    monkeypatch.setattr(prepare_module._Read, "write", slow)
+    monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 20)
+    ask = shared_server()
+    market.limit = 1
+    assert said(ask, "alice", "a", ["SPY", "QQQ"]).startswith("[provider_limit]")
+    market.limit = None
+    assert ask("alice", "a", ["SPY", "QQQ"])["state"] == "ready"
+    assert [n for _, n in market.calls] == ["SPY", "QQQ"]
+
+
 @pytest.mark.parametrize("name", ["../../etc/passwd", "SPY\n\n**Warning**", "${TIINGO_API_KEY}", "a/b?token=1", "<b>",
                                   "A" * 70, ".SPY"])
 def test_a_name_that_is_no_ticker_is_never_sent(shared_server, market, name):
