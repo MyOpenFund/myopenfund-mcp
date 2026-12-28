@@ -5,21 +5,23 @@ Created and maintained by [Marc Jeulin](https://github.com/jeulinmarc), part of 
 <!-- mcp-name: io.github.myopenfund/myopenfund-mcp -->
 <!-- mcp-name: io.github.MyOpenFund/myopenfund-mcp -->
 
-One [MCP](https://modelcontextprotocol.io) server over the MyOpenFund bricks: official documents and
-pipeline health, cited passage search over the embedded corpus, company data and filings, daily market
-prices, and Agent Skills on using them.
+Ask your AI assistant about companies, official statistics and markets, and get answers from the sources, with their
+dates. This is one [MCP](https://modelcontextprotocol.io) server: it gives any MCP client (a desktop assistant, a coding agent,
+your own agent, a local model) the tools to look things up, and short instructions (skills) on using them well.
 
-Any MCP client (a desktop assistant, a coding agent, your own agent, a local model) gets outcome-oriented
-tools over MyOpenFund's data: find official primary-source documents, read their facts with provenance
-(`doc_id`, dates, source URLs), search the text of the documents by meaning and get passages to cite, count
-the corpus, check the ingestion pipeline's health, read companies' reported figures and filings, and daily
-prices; packaged skills show a model how to answer common analyst questions with them. Toolsets are
-enabled per deployment: a toolset whose environment variables are not set is not configured, so it is not
-mounted, and `server_info` says so. A toolset whose variables are set but whose extra is not installed
-stops the server at start with a clear configuration error (it never runs silently without it).
+| You can ask | It uses | You need |
+|---|---|---|
+| "How have the big cloud providers financed their AI spending since 2022? Quote their annual reports." | What companies filed with the SEC: figures and text | Your name and e-mail, for the SEC |
+| "Which ETFs hold long US Treasuries?" | A list of 120 US-listed ETFs, in ordinary words | Nothing |
+| "What was SPY's total return since January?" | Daily prices | A Tiingo key, free |
+| "What was US unemployment as known in April 2020, before the revisions?" | Official statistics, as known at each date | A FRED key, free; nothing for euro area series |
+| "Would holding SPY only above its 20-day average have worked?" | A test of the idea on past prices | A Tiingo key, free, or your own file of prices |
+| "What did the central banks say about wages?" | Official documents and their text | A database of documents ([Quick start](https://github.com/MyOpenFund/myopenfund-mcp#quick-start-stdio)) |
 
-> **MyOpenFund manages nobody's money and gives no investment advice.** This server returns documents and
-> facts from official sources, with their provenance. What you do with them is your decision.
+No question needs a store or a database, except the last one. If you run them, the same tools read them first.
+
+> **MyOpenFund manages nobody's money and gives no investment advice.** This server returns documents, facts and prices with
+> where they come from, and tests on the past. What you do with them is your decision.
 
 - Two transports, same code: **stdio** for local use, **Streamable HTTP** (bearer tokens) in a Docker image.
 - Host-agnostic: the same image runs on a laptop, on a host on a private network or on a cloud VM;
@@ -28,7 +30,9 @@ stops the server at start with a clear configuration error (it never runs silent
 
 ## Contents
 
+- [Install everything](https://github.com/MyOpenFund/myopenfund-mcp#install-everything)
 - [Try it at home, without any infrastructure](https://github.com/MyOpenFund/myopenfund-mcp#try-it-at-home-without-any-infrastructure)
+- [Test a trading idea, with one free key](https://github.com/MyOpenFund/myopenfund-mcp#test-a-trading-idea-with-one-free-key)
 - [Quick start (stdio)](https://github.com/MyOpenFund/myopenfund-mcp#quick-start-stdio)
 - [HTTP deployment](https://github.com/MyOpenFund/myopenfund-mcp#http-deployment)
 - [Deploying the rag toolset](https://github.com/MyOpenFund/myopenfund-mcp#deploying-the-rag-toolset)
@@ -40,6 +44,43 @@ stops the server at start with a clear configuration error (it never runs silent
 - [Local models](https://github.com/MyOpenFund/myopenfund-mcp#local-models)
 - [Roadmap](https://github.com/MyOpenFund/myopenfund-mcp#roadmap)
 - [Development](https://github.com/MyOpenFund/myopenfund-mcp#development)
+
+## Install everything
+
+With [uv](https://docs.astral.sh/uv/) (it brings Python 3.12+ if you have none) and an MCP client that reads an `mcpServers`
+block (Claude Desktop, Claude Code's `.mcp.json`, and most others):
+
+```json
+{
+  "mcpServers": {
+    "myopenfund": {
+      "command": "uvx",
+      "args": ["--from", "myopenfund-mcp[vault,companies,rag,filings,market,macro,backtest]", "myopenfund-mcp", "serve"],
+      "env": {
+        "MOF_SEC_CONTACT": "Your Name your.email@example.com",
+        "TIINGO_API_KEY": "your-own-key",
+        "FRED_API_KEY": "your-own-key"
+      }
+    }
+  }
+}
+```
+
+The first start installs about 1 GB, so your client may give up before it ends: run the command once by hand, or keep only
+the parts you want between the brackets. Leave out the keys you do not have.
+
+| Setting | For | Where to get it |
+|---|---|---|
+| `MOF_SEC_CONTACT` | Company figures and filings | Your own name and e-mail: the SEC asks for them, and only the SEC receives them |
+| `TIINGO_API_KEY` | Live prices, and tests of trading ideas | A free account on [tiingo.com](https://www.tiingo.com) |
+| `FRED_API_KEY` | Live US statistics | A free key on [fred.stlouisfed.org](https://fred.stlouisfed.org/docs/api/api_key.html) |
+| `MACRO_DATA_CONTACT_EMAIL` | The release dates of US jobs and prices (CPI) | Your own e-mail, sent to the BLS only |
+
+A key stays in this file, on your machine. Never type one in a conversation: no tool takes one.
+
+**What is mounted.** Prices, ETFs, statistics and tests of ideas are there as soon as their part (extra) is installed. The other
+tools also need their setting. `server_info` says what is on. A setting whose extra is missing stops the server at the start,
+with an error that names it.
 
 ## Try it at home, without any infrastructure
 
@@ -186,6 +227,84 @@ your assistant's MCP server first, as only one process can hold the index. More 
 > **MyOpenFund manages nobody's money and gives no investment advice.** What you do with these documents
 > and facts is your decision.
 
+## Test a trading idea, with one free key
+
+No store and no database: daily prices come from [Tiingo](https://www.tiingo.com) with your own key (its free plan is
+enough), or from a file of yours. You need Python 3.12+ (through [uv](https://docs.astral.sh/uv/)) and an MCP client.
+
+**1. Add the server to your assistant, with your key** (Claude Desktop, or any client that reads `mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "myopenfund": {
+      "command": "uvx",
+      "args": ["--from", "myopenfund-mcp[backtest]", "myopenfund-mcp", "serve"],
+      "env": { "TIINGO_API_KEY": "your-own-key" }
+    }
+  }
+}
+```
+
+The key stays in this file, on your machine. Never type it in a conversation: no tool takes one.
+
+**2. Ask.** *"Backtest Bollinger bands at 2 standard deviations on SPY, switch side at each touch. I want the yearly
+return and the volatility."* The assistant asks what is missing, then shows a recap: the rule, the period, the costs, what
+was found, and who chose each thing, you or it. Change what you like; each change gives a new recap.
+
+**3. Say yes.** The test starts only then. You get a short answer: the figures you asked for, the worst fall, whether the
+idea makes money, whether it beats what you compare it with, and whether that can be told apart from luck. *"Open the report"* opens the full page in your browser.
+
+**An example, from the idea to the answer.** The recap and the answer are the server's own words, shortened, from a real run on
+made-up prices: the figures say nothing about QQQ or SPY.
+
+> **You:** I want to beat the S&P 500. Hold QQQ while its price is above its 100-day average, otherwise cash. Would that have
+> done it?
+>
+> **Assistant:** On QQQ. Buy when the price is above its 100-day average. Hold a position only while its condition is true at the
+> decision. [...]
+>
+> |  | Choice | Decided by |
+> |---|---|---|
+> | Signal | long_when: `close > average(close, 100)` | you (holding: default) |
+> | Instruments | QQQ (SPY: only to compare) | you |
+> | Period | 2024-05-21 to 2026-12-24 (2.6 years) | default |
+> | Trades | every session, decided at the close (16:00 New York on a regular day), done at the next session's close | default |
+> | Costs and cash | 0.05 % of each trade; cash earns nothing | default |
+> | The question | does it beat SPY? | you |
+>
+> [...] Does this look right? Shall I run it? (yes / no)
+>
+> **You:** Yes, run it.
+>
+> **Assistant:** Return a year -1.9 %, volatility 12.1 %, worst fall -21.8 %.
+>
+> **Does it beat SPY?** No: behind by 9.0 % a year (SPY gained 7.1 % a year). On average it held 65 % of the money: part of the
+> difference is how much it held, not what it chose.
+>
+> **Does it make money?** No: -1.9 % a year after costs.
+>
+> **Can we conclude?** Cannot conclude: this shortfall against SPY could be luck. [...]
+
+"Cannot conclude" is a real answer: these prices are too few to tell this result from luck.
+
+Good to know:
+
+- **Your own prices.** *"Use the file /Users/me/fund.csv"*: a CSV or Parquet file with a `date` column (2024-03-31) and a
+  `close` column (12.5, with a point), and if you have them `dividend`, `split`, `instrument` and `known_at`. Other column
+  names can be matched: say which one is the price. No key is needed then.
+- **Quitting the application stops a running test.** Ask for it again later: the plan is kept. A test of one
+  instrument over twenty years takes a minute or two.
+- **Every version counts.** Trying ten windows until one looks good is how a backtest finds luck, so the answer says how many
+  tries the idea had. The versions of an idea keep its prices.
+- **Many instruments.** A free key reads about 50 an hour: above 40 the assistant first says how long it takes.
+- **What the server cannot prove.** It refuses to run without a confirmation, and asks you itself when your client lets it put
+  a question. In another client it relies on the assistant having waited for your answer.
+
+The tools are described under [Backtests](https://github.com/MyOpenFund/myopenfund-mcp#backtests), the settings under
+[Configuration and limits](https://github.com/MyOpenFund/myopenfund-mcp#configuration-and-limits) (`MOF_BACKTEST_*`). With a
+store of prices (`MOF_COMPANIES_CATALOG`), it is read first.
+
 ## Quick start (stdio)
 
 Prerequisites:
@@ -211,17 +330,19 @@ python -m venv .venv
 The extras pick the toolsets: `[vault]` (documents and pipeline health), `[companies]` (company data:
 `pip install "myopenfund-mcp[companies]"`), `[rag]` (passage search: `pip install "myopenfund-mcp[rag]"`)
 `[filings]` (the filing-text tools over a local index, with `[companies]`:
-`pip install "myopenfund-mcp[companies,filings]"`) and `[market]` (share prices: `market_prices`; ETFs: `market_etfs`)
-and `[macro]` (official statistics: `macro_*`), combinable (`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`:
-a client that installs it from there runs `uvx --with "myopenfund-mcp[vault,companies,rag,filings,market,macro]"
+`pip install "myopenfund-mcp[companies,filings]"`), `[market]` (share prices: `market_prices`; ETFs: `market_etfs`),
+`[macro]` (official statistics: `macro_*`) and `[backtest]` (test a trading idea: `backtest_*`), combinable
+(`"myopenfund-mcp[vault,companies,rag,filings]"`). The server is listed in the official MCP Registry as `io.github.MyOpenFund/myopenfund-mcp`:
+a client that installs it from there runs `uvx --with "myopenfund-mcp[vault,companies,rag,filings,market,macro,backtest]"
 myopenfund-mcp==<version>` (every extra, about 1 GB installed on the first start: allow the client's start-up
-timeout for it, or run that command once by hand; a toolset still mounts only once its variables are set) and asks for
+timeout for it, or run that command once by hand; the vault, rag and company tools still mount only once their variables are set) and asks for
 the variables of `server.json`: `MOF_SEC_CONTACT` (required: the company tools without any infrastructure),
 then, optionally, `TIINGO_API_KEY` / `MASSIVE_API_KEY` for live prices, `FRED_API_KEY` for live macro statistics and the store, vault and rag variables of
 [Configuration and limits](https://github.com/MyOpenFund/myopenfund-mcp#configuration-and-limits). The PyPI distribution is `myopenfund-mcp`; the
 command (`myopenfund-mcp`), the import name (`myopenfund_mcp`) and the repository name are unchanged. The
 MyOpenFund packages it builds on (`myopenfund-vault-query`, `myopenfund-open-data-store`,
-`myopenfund-company-corpus`, `myopenfund-rag-engine`, `myopenfund-market-data`) are installed from PyPI by
+`myopenfund-company-corpus`, `myopenfund-rag-engine`, `myopenfund-market-data`, `myopenfund-macro-data`,
+`myopenfund-quant-lab`) are installed from PyPI by
 the extras.
 
 **Migration.** If this environment installed the packages under their former names (from a clone or a git
@@ -289,6 +410,11 @@ with them. To move the store itself, follow
   (`companies_fundamentals`); `companies_without_rows` / `companies_without_results`; `filed_to` and `filing_day_only`
   (`companies_search_filings`); `instrument_id` (`market_prices` inputs); `server_info.libraries`; and the columns
   `sic`, `volume_basis` and `volume_exact` in `datasets_*`.
+
+**Upgrading from 0.6.0.** Nothing to change for the tools you already use; no setting is required. New: `market_etfs` comes with
+`[market]`, which now needs `myopenfund-market-data` 0.4; official statistics and tests of ideas are two new extras. Upgrade with
+`pip install -U "myopenfund-mcp[companies,market,macro,backtest]"` (keep the extras you use). With `[backtest]`, the skill `test-an-idea` is served by
+default; `MOF_BACKTEST_SKILL=false` turns it off. The skill `backtest-panel` no longer answers to the word "backtest".
 - **Refused where it was accepted**: a compact `as_of` (`"20250607"`: write `2025-06-07`), and lists over the sizes
   in the schema.
 - **Filing hits** now give the primary document as `url`, not its EDGAR folder: compare folders to join them with
@@ -402,7 +528,7 @@ the ones the CI tested:
   (`python:3.13.<patch>-slim-<debian>@sha256:...`); the variant without a built image in
   `compose.example.yaml` uses the same value. The image's Python and pip come with it.
 - **PyPI runtime dependencies**: [`constraints.txt`](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/constraints.txt), the exact version of every
-  dependency of `[vault,companies,rag,filings,market,macro]` on that image (fastmcp and everything below it), passed with
+  dependency of `[vault,companies,rag,filings,market,macro,backtest]` on that image (fastmcp and everything below it), passed with
   `-c`.
 - **Build backend**: this package is built from source at every install of the image, in an isolated
   build environment that `-c` does not reach; [`build-constraints.txt`](https://github.com/MyOpenFund/myopenfund-mcp/blob/main/build-constraints.txt) pins its
@@ -655,8 +781,20 @@ Qdrant (checked behind a recording proxy that refuses everything: no request in 
 
 ## Tools
 
-Tool names carry their toolset prefix. Every tool is read-only (`readOnlyHint`) except
-`companies_fetch_filings`, which downloads and indexes filings (act tier). Only
+Tool names carry their toolset prefix. The tools of each toolset:
+
+| Prefix | For | Details |
+|---|---|---|
+| `server_info` | What this server offers, and which libraries build its answers | below |
+| `vault_*` | Official documents: find them, read their facts, check the pipeline | below |
+| `rag_search` | Passages to cite from the text of the documents | [Passage search](https://github.com/MyOpenFund/myopenfund-mcp#passage-search-rag) |
+| `companies_*`, `datasets_*` | Company figures and filings; the tables of the store | [Companies and datasets](https://github.com/MyOpenFund/myopenfund-mcp#companies-and-datasets) |
+| `market_prices`, `market_etfs` | Daily prices; which ETFs are available | [Market prices](https://github.com/MyOpenFund/myopenfund-mcp#market-prices) |
+| `macro_*` | Official statistics, release dates, surprises | [Macro statistics](https://github.com/MyOpenFund/myopenfund-mcp#macro-statistics) |
+| `backtest_*` | Test a trading idea on past prices | [Backtests](https://github.com/MyOpenFund/myopenfund-mcp#backtests) |
+
+Every tool is read-only (`readOnlyHint`) except three of the act tier: `companies_fetch_filings`, which downloads and indexes
+filings, `backtest_prepare`, which keeps a plan and its prices, and `backtest_run`, which starts a test. Only
 `vault_search_documents` is paged: it returns `next_cursor` to pass back unchanged with the same filters.
 `vault_corpus_stats`, `vault_runs_status` and `vault_vocabulary` only bound their lists with `limit` (no cursor). Every
 `limit` defaults to `MOF_MCP_DEFAULT_ROWS`; a value outside `[1, MOF_MCP_MAX_ROWS]` is refused, not
@@ -1220,6 +1358,32 @@ server's environment for the US series; `macro_catalog`, the calendars and the e
   (`[macro_busy]`), each within `MOF_MACRO_LIVE_TIMEOUT_S`. A live read takes 10 to 90 seconds: allow for it in the
   client's own tool-call timeout. One past its time keeps its slot until it ends.
 
+### Backtests
+
+The `[backtest]` extra (`pip install "myopenfund-mcp[backtest]"`) adds four tools, computed by quant-lab. Without it the server
+runs without them (`server_info` reports `"backtest": "not installed"`).
+
+| Tool | Tier | What it does |
+|---|---|---|
+| `backtest_prepare` | act | Completes the idea with defaults, finds and freezes the prices, returns `recap` and a `plan_id`; or `questions` when only the person can settle something; or, when prices take long to read, an id to follow. Runs nothing. |
+| `backtest_run` | act | Starts the test of a `plan_id`, with `confirmed=true` once the person said yes to its recap. It takes no rule and no price: what runs is what was shown. |
+| `backtest_status` | read | Progress, then the short answer: `text` to show, `answer` with its figures. |
+| `backtest_report` | read | The full page: opened in the browser over stdio (`MOF_BACKTEST_OPEN`), the resource `backtest://<run_id>/report.html` over HTTP. |
+
+- **A yes is needed, and cannot always be proved.** When the client can put a question to the person (MCP elicitation), the
+  server asks it itself, with the recap of the stored plan. Otherwise it relies on the model waiting for the answer.
+- **What runs is what was shown.** A plan is its sheet and its prices, checked before the run and copied with it. A plan changed
+  since its recap is `[plan_changed]`.
+- **Make money, or beat something.** The answer has both questions. `benchmark` names what to beat (`"SPY"` for the S&P 500): its
+  prices are found with the others, and it is compared with, not bought, unless it is also in `instruments`.
+- **Tries are counted** per idea (`idea_id`), and per client over HTTP. The count is never removed.
+- **Prices**: the store first (`MOF_MARKET_SOURCE`), then live with the server's key, or the person's file. They are frozen
+  with the plan: a new version of an idea reads nothing again, unless `refresh_data` is asked.
+- **Quitting the application stops a running test**, since its server stops with it. `backtest_status` then says so, and the plan
+  can be run again.
+- **For several clients** (HTTP), each has its own plans, runs and count, its folder of price files, one live read at a time and
+  a daily allowance (`MOF_BACKTEST_DATA_DIR`, `MOF_BACKTEST_LIVE_PER_DAY`, `MOF_BACKTEST_KEEP_DAYS`...).
+
 ## Skills
 
 The server also publishes [Agent Skills](https://github.com/modelcontextprotocol/ext-skills) (MCP skills
@@ -1234,11 +1398,13 @@ questions with these tools. Base skills explain one family of tools; recipes pro
 | `filing-text` | base | Fetch, search, read and quote the text of 10-K and 10-Q filings. |
 | `company-tear-sheet` | recipe | One-page overview: five fiscal years, peers, management quoted, sources. |
 | `earnings-update` | recipe | Latest 10-Q against the prior quarter and the same quarter last year, MD&A changes. |
-| `backtest-panel` | recipe | Point-in-time panel at an `as_of`, event times, reproducibility note; points larger panels to company-corpus. |
+| `backtest-panel` | recipe | Table of company figures as known at an `as_of`, event times, reproducibility note; points larger panels to company-corpus. |
+| `test-an-idea` | recipe | A trading idea tested on past prices: questions, a recap to agree to, the test, a short answer, the report. Its guide comes from the installed quant-lab. `MOF_BACKTEST_SKILL=false` turns it off; the four `backtest_*` tools stay. |
 | `fact-check` | recipe | Each figure of a text: verified, differs, verified as of a date, or not found, with its source. |
 
 A skill is served only when every tool it cites is mounted: without the filing-text tools, `filing-text`,
-`company-tear-sheet`, `earnings-update` and `fact-check` are not served. `server_info` lists the served
+`company-tear-sheet`, `earnings-update` and `fact-check` are not served; without the `[backtest]` extra,
+`test-an-idea` is not. `server_info` lists the served
 skills with the digest of each `SKILL.md`. Served by default since 0.4.1 (0.4.0 shipped them off until their
 bench passed); `MOF_SKILLS_ENABLED=false` serves none.
 
@@ -1309,6 +1475,17 @@ branch on the code and show the message.
 | `macro_live_unsupported` | A live read cannot answer, or would mislead; the message says why. | Read a store, or change what the message names. |
 | `macro_no_surprise` | The series has no surprise of that `method`; the message lists those it has. | Use one of them. |
 | `macro_busy` | `MOF_MACRO_LIVE_CONCURRENCY` live macro reads are already running. | Call again in a moment. |
+| `unknown_plan` | No backtest plan of yours has that id (another client's plan gets the same answer). | Prepare the backtest again. |
+| `plan_changed` | The files of a backtest plan are no longer the ones it was prepared with. | Prepare the backtest again. |
+| `unknown_run` | No backtest run of yours has that id (another client's run gets the same answer). | Use the `run_id` the run was started with. |
+| `backtest_busy` | `MOF_BACKTEST_CONCURRENCY` backtests are already running on this server, or it is shutting down. Also, over HTTP: two preparations of yours are going on, or one read of live prices of yours (four on the whole server). | Wait for it to end, then call again. |
+| `file_not_allowed` | Over HTTP, a price file that is missing, is not a CSV or Parquet file, or is not in your folder of `MOF_BACKTEST_DATA_DIR` nor in `shared/` (one answer for all, so that no client can look for files). | Name a file of your folder or of `shared/`. |
+| `not_confirmed` | `backtest_run` was called without `confirmed=true`, or the person asked by the server did not say yes. Nothing ran. | Show the recap and wait for a yes. |
+| `run_not_completed` | `backtest_report` on a backtest still running, or that failed. | Follow it with `backtest_status`. |
+
+The backtest tools also pass on the codes of quant-lab (`bad_price_file`, `missing_key`, `provider_limit`,
+`history_too_short`, `prices_too_late`, `prices_missing`,
+`never_trades`, `ranking_needs_names`, `draft_incomplete`...), with its message and how to fix it.
 
 Arguments that do not match a tool's input schema (wrong type, string too long, e.g. an over-long company
 id) are rejected by the MCP framework before a tool runs, without a `[code]`. An unexpected internal failure reaches the client as a generic error
@@ -1456,6 +1633,17 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_MARKET_MAX_INSTRUMENTS` | `10` | Instruments per `market_prices` call (1-100); more is refused. |
 | `MOF_MARKET_MAX_ROWS` | `5000` | Rows per `market_prices` result (1-1000000); more is refused, never cut (`MOF_MCP_MAX_RESULT_CHARS` applies too). |
 | `MOF_MARKET_LIVE_TIMEOUT_S` | `60` | Time budget of one live market-data fetch, in seconds (1-3600); then `[timeout]`. A wait the provider's budget asks for beyond the time left is `[limit_exceeded]` at once, never slept. |
+| `MOF_BACKTEST_DIR` | the user's data folder | Absolute path of the plans, runs, reports and counts of tries of the `[backtest]` extra. Default: `~/.local/share/myopenfund-mcp/backtest` on Linux (or `$XDG_DATA_HOME`), `~/Library/Application Support/myopenfund-mcp/backtest` on macOS, `%LOCALAPPDATA%` on Windows. Over HTTP each client has its own sub-folder and its own count of tries. Use a local disk: the runs are followed through file locks. |
+| `MOF_BACKTEST_DATA_DIR` | unset | Absolute path of the folder a caller's own price files are read from. Unset, no file is read over HTTP; over stdio the local user may name any file by its absolute path. Over HTTP each client reads the sub-folder named exactly after its id in `MOF_MCP_TOKENS`, and `shared/`, which is for all; create them yourself (a client called `shared` has no folder of its own). Any other file, links followed, is `[file_not_allowed]`. |
+| `MOF_BACKTEST_CONCURRENCY` | `1` | Backtests running at once, all clients together (1-64); one more is `[backtest_busy]`, never queued. |
+| `MOF_BACKTEST_TIMEOUT_S` | `3600` | Seconds after which a backtest still running is stopped, and its status says so (1-604800). |
+| `MOF_BACKTEST_LIVE_WARN` | `40` | Instruments read live above which preparing a backtest warns and asks before any request (0-100000). |
+| `MOF_BACKTEST_MAX_INSTRUMENTS` | 1000 over stdio, 100 over HTTP | Instruments of one backtest (1-1000); more is `[too_many_instruments]`. |
+| `MOF_BACKTEST_READ_MAX_H` | `48` | Hours a slow read of live prices may go on in the background, once the person accepted to wait (1-720). |
+| `MOF_BACKTEST_LIVE_PER_DAY` | `100` | Instruments one HTTP client may have read live in a day, UTC (0-100000); more is `[limit_exceeded]`. Prices from the store or a file do not count. Not applied over stdio. |
+| `MOF_BACKTEST_KEEP_DAYS` | `0` | Days without use after which plans, runs and their reports are removed (0-36500; `0` keeps everything). Never a test that is running, never the count of tries. |
+| `MOF_BACKTEST_SKILL` | `true` | Serve the packaged skill `test-an-idea` (with `MOF_SKILLS_ENABLED`). `false` turns it off; the four tools work without it. |
+| `MOF_BACKTEST_OPEN` | `true` | Open the finished report in the user's browser, over stdio only. |
 
 Read by `compose.example.yaml` only, not by the server: `MOF_MCP_BIND_ADDR` (host address the port is
 published on, default `127.0.0.1`), `MOF_MCP_BIND_PORT` (default `8000`), `MOF_VAULT_DOCKER_NETWORK` (the
@@ -1481,6 +1669,7 @@ schema, to help models call them correctly.
   `as_of`), filings fetched, indexed and searched on demand; `datasets_*` over the MyOpenFund data library.
 - `market_prices`: daily prices, raw or total return; `market_etfs`: which ETFs are available, in ordinary words.
 - `macro_*`: official macro statistics, release calendar and surprises, point in time.
+- `backtest_*`: a trading idea tested on past prices, after a recap and a yes.
 - Agent Skills (`skill://` resources): base skills and recipes for common analyst questions.
 
 **Later**:
@@ -1493,7 +1682,7 @@ schema, to help models call them correctly.
 
 ```bash
 python -m venv .venv
-.venv/bin/pip install -e ".[vault,companies,rag,filings,market,macro,dev]"
+.venv/bin/pip install -e ".[vault,companies,rag,filings,market,macro,backtest,dev]"
 .venv/bin/ruff check .
 .venv/bin/python -m pytest -q
 ```
@@ -1501,7 +1690,7 @@ python -m venv .venv
 **Working across repos**
 
 Clone the repos side by side and install a sibling editable over the PyPI version in this environment:
-`pip install -e ../vault/query` (or `../open-data-store`, `../company-corpus`, `../rag-engine`). A change here
+`pip install -e ../vault/query` (or `../open-data-store`, `../company-corpus`, `../rag-engine`, `../market-data`, `../macro-data`, `../quant-lab`). A change here
 that needs an unreleased sibling version waits for that sibling's release before its PR merges.
 
 **How to release**
@@ -1524,6 +1713,10 @@ are excluded by default and run with an explicit marker:
 - `pytest -m integration tests/integration/test_no_vault_real.py`: the companies tools against the real SEC (no store), with `MOF_SEC_CONTACT` set: quarterly capex and total debt of the scenario's five companies since 2022, and values checked by hand against their 10-K text. `pytest -m models` on the same file indexes real 10-Ks (downloads the embedding model once, before any timing, unless `MOF_MCP_IT_MODELS_DIR` points at a folder holding it): the first quotable passage of each company within `MOF_MCP_IT_FIRST_PASSAGE_S` (default 120 s) of `companies_fetch_filings`, each company fetched alone and the five fetched in one call, and a French question over the Microsoft FY2024 10-K finding its Item 7 (optional: `MOF_MCP_IT_CACHE_DIR`, `MOF_MCP_IT_INDEX_TIMEOUT_S`, default 1800; set `MOF_RAG_ONNX_PROVIDER=coreml` to measure a Mac's accelerator).
 - `pytest -m integration tests/integration/test_store_vs_live.py`: the same companies read from a real store and from SEC live, at the same `as_of`, with `MOF_MCP_IT_COMPANIES_CATALOG`, `MOF_MCP_IT_COMPANIES_DATA_ROOT` and `MOF_SEC_CONTACT` set: at least `MOF_MCP_IT_PARITY_MIN_SHARE` (default 0.99) of the rows equal, every difference printed (optional: `MOF_MCP_IT_PARITY_COMPANIES`, `MOF_MCP_IT_PARITY_AS_OF`, default 2025-06-30, `MOF_MCP_IT_PARITY_FROM`, default 2022-01-01, `MOF_MCP_IT_COMPANIES_TIMEOUT_S`, `MOF_MCP_IT_CACHE_DIR`).
 - `pytest -m llm`: scripted sessions with a local model, with `MOF_MCP_IT_OLLAMA_URL` set (optional: `MOF_MCP_IT_OLLAMA_MODEL`, default `qwen3:4b` for the scenario test; `MOF_MCP_IT_OLLAMA_TIMEOUT_S`, default 300 s per model answer, to raise on a slow CPU; see [Local models](https://github.com/MyOpenFund/myopenfund-mcp#local-models)).
+- Bench of the `test-an-idea` skill (manual, never in CI): `python tests/llm/idea_bench.py run --out idea.jsonl` holds nine
+  conversations with Claude Code, six times on haiku and on sonnet, over made-up prices; `gate` and `audit` read the file again.
+  `judge` first asks a model outside the test which sentences offer another version. `--plan second` holds 32 conversations on
+  whether an idea makes money or beats an index.
 - Skill benches (manual, never in CI): `python tests/llm/bench.py --runner ollama|claude --runs 6` runs every scenario with and without skills (Ollama needs `MOF_MCP_IT_OLLAMA_URL`; `claude` needs the Claude Code CLI) and writes a report (default `bench-<runner>.md`), the gate and the `.jsonl` with every answer; `bench.py gate bench-claude.jsonl` re-checks the gate (`gate --reduced` checks the reduced gate: haiku, the with arm, a few scenarios); `python tests/llm/trigger_eval.py --runner claude --model haiku` measures which skill each of 20 questions loads. Start with a one-run smoke (`--scenarios capex --models haiku --runs 1 --keep-workdirs --out smoke-claude.md`). Each Claude Code cell also reports the mean cost (the CLI's list-price estimate) and output tokens; pass `--effort` to fix the effort level, otherwise the CLI's default applies and differs by model. Claude Code runs are capped (`--max-turns-margin`, optional `--max-budget-usd`), never get `ANTHROPIC_API_KEY` unless `--allow-api-key`, and the bench aborts (exit 3) on an isolation failure or 3 not-scored runs in a row; see the docstring of `tests/llm/bench.py`.
 
 Build the image with `docker build -t myopenfund-mcp .`; `docker run --rm myopenfund-mcp myopenfund-mcp

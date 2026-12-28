@@ -22,6 +22,8 @@ from myopenfund_mcp.server import build_server
 
 #: One tool call: (tool, arguments, structured result or the result text, the tool's error message or None).
 Call = tuple[str, dict, object, str | None]
+#: Entries of a conversation's transcript beside its tool calls: `(USER | ASSISTANT, {"text": ...}, None, None)`.
+USER, ASSISTANT = "user says", "assistant says"
 
 
 @dataclass
@@ -40,6 +42,16 @@ class Scenario:
     companies: tuple[FixtureCompany, ...]
     documents: Mapping[str, str]  # filing doc_id (as `refs_from_fixtures` gives it) -> markdown
     check: Callable[[list[Call], str], Verdict]
+    #: a conversation: what the person answers to the transcript so far (None: they leave), at most `most_turns` times
+    person: Callable[[list[Call]], str | None] | None = None
+    most_turns: int = 1
+    #: builds the server instead of `make_server`'s fake SEC: `(skills, folder) -> server`
+    server: Callable[[bool, Path], FastMCP] | None = None
+    preview: bool = False  # test-an-idea is among the skills too, as a server serves them by default
+
+    @property
+    def with_preview(self) -> bool:
+        return self.preview or self.person is not None
 
 
 #: A scripted good model: drives a `RecordingClient` through a scenario's tools and returns its final answer.
@@ -61,6 +73,13 @@ class RecordingClient:
         self.calls.append((name, arguments, content, text if result.is_error else None))
         return content
 
+    def say(self, text: str) -> None:
+        """What the scripted model tells the person."""
+        self.calls.append((ASSISTANT, {"text": text}, None, None))
+
+    def hear(self, text: str) -> None:
+        self.calls.append((USER, {"text": text}, None, None))
+
     async def call_paged(self, name: str, arguments: dict) -> dict:
         """Call again with `cursor=next_cursor` until it is null, as the skills say: the first page with
         every page's rows (each page is its own recorded call)."""
@@ -76,13 +95,17 @@ def make_server(scenario: Scenario, *, skills: bool, tmp_path: Path) -> FastMCP:
     """The real server over the scenario's fake SEC, its documents already fetched and indexed (FakeEmbedder,
     no model download, no network), with `skills_enabled=skills`. The caller closes the indexer with
     `close_server(server)` once the server has run."""
+    if scenario.server is not None:
+        return scenario.server(skills, tmp_path)
     from rag_engine.embedding import FakeEmbedder
     from test_filings_indexer import SPEC, WordTokenizer
 
     from myopenfund_mcp.filings.indexer import FilingsIndexer
 
     settings = Settings(sec_contact="someone@example.invalid", cache_dir=str(tmp_path / "cache"),
-                        chunk_max_tokens=60, chunk_overlap_tokens=8, skills_enabled=skills)
+                        chunk_max_tokens=60, chunk_overlap_tokens=8, skills_enabled=skills,
+                        backtest_dir=str(tmp_path / "backtests"), backtest_open=False,
+                        backtest_skill=scenario.with_preview)
     refs = refs_from_fixtures(scenario.companies)
 
     def load(ref: FilingRef, sec) -> FilingDocument:
@@ -112,7 +135,11 @@ def make_server(scenario: Scenario, *, skills: bool, tmp_path: Path) -> FastMCP:
 
 
 def close_server(server: FastMCP) -> None:
-    server._scenario_indexer.close()  # type: ignore[attr-defined]
+    close = getattr(server, "_scenario_close", None)
+    if close is not None:
+        close()
+    else:
+        server._scenario_indexer.close()  # type: ignore[attr-defined]
 
 
 async def run_scripted(scenario: Scenario, script: Script, *, skills: bool, tmp_path: Path) -> tuple[list[Call], str]:

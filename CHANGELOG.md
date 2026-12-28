@@ -5,7 +5,7 @@ Every pull request adds its user-visible change under `Unreleased`; the release 
 to its version and date. The upgrade notes of each release, with the commands to run, are in the README
 ([Quick start](README.md#quick-start-stdio)).
 
-## Unreleased
+## 0.6.1 — 2026-12-28
 
 ### Added
 
@@ -23,10 +23,25 @@ to its version and date. The upgrade notes of each release, with the commands to
   series has rows. `macro_calendar` answers `[not_found]` for a `release_id` no calendar covers, naming those covered,
   or why its calendar was not read. A key FRED refuses is `[macro_key_missing]`, a rate limit `[limit_exceeded]`, and
   the log gives the HTTP status of a failed live read.
+- **Test a trading idea on past prices** (extra `[backtest]`, computed by quant-lab): `backtest_prepare` finds and freezes the
+  prices and returns a recap; `backtest_run` runs it once the person said yes; `backtest_status` gives the short answer;
+  `backtest_report` opens the full page. Prices come from the store, live with your own key, or from your own CSV or Parquet
+  file. The server asks for the yes itself when the client supports MCP elicitation. Quitting the application stops a running
+  test. Settings: `MOF_BACKTEST_*`.
+- The answer says apart whether an idea makes money and whether it beats what it is compared with. `benchmark="SPY"` names what to
+  beat: its prices are found for you, and it is not bought.
+- The skill `test-an-idea`, with quant-lab's guide to the conversation, served by default (`MOF_BACKTEST_SKILL=false` turns it off).
+  Its bench passed on 2026-12-27: 108 conversations on Claude Haiku and Sonnet, no test without a yes, no altered recap, 1 flagged offer.
+  Its limits: a scripted person, made-up prices; at 95 %, fewer than 3 in 100 conversations would run a test without a yes.
+  A shorter bench passed the same day with quant-lab 0.1.1, then again in full on the final texts: 32 conversations each time, none
+  of the three rules broken.
+- `server_info`: `toolsets.backtest`, and the version of quant-lab in `libraries`.
 
 ### Changed
 
-- The `[market]` extra needs `myopenfund-market-data` 0.4.
+- `[market]` now asks for `myopenfund-market-data>=0.4.0,<0.5`.
+- The skill `backtest-panel` no longer answers to the word "backtest": it builds a table of company figures as known at past
+  dates.
 - `companies_search_filings`: `filing_day_only` is described as what it counts, filings with no acceptance time
   recorded (an older fetch, or EDGAR gives none); fetching again helps the first case only.
 

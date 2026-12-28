@@ -21,6 +21,11 @@ from myopenfund_mcp.skills import SKILLS_ROOT, packaged_skills
 
 FIXTURE = Path(__file__).parent / "fixtures" / "claude_stream.jsonl"
 CAPEX = SCENARIOS["capex"]
+
+
+def served_skills() -> list[str]:
+    """The skills the with arm of the recipe bench copies: all but the one that has its own bench."""
+    return sorted(set(packaged_skills()) - {claude_runner.PREVIEW_SKILL})
 ROWS = {"as_of": "2026-01-01T00:00:00+00:00", "returned": 1, "total": 1, "next_cursor": None,
         "rows": [{"cik": "0000789019", "name": "MICROSOFT CORP", "period_end": "2024-06-30", "frequency": "annual",
                   "key": "capex", "value": 44477000000, "unit": "USD", "filing_ref": "0000789019-24-000001"}]}
@@ -121,11 +126,12 @@ def flag(cmd: list[str], name: str) -> str:
 
 
 def test_run_claude_with_arm_copies_every_skill_and_launches_the_fake_server(tmp_path):
-    copied = sorted(packaged_skills())
+    copied = served_skills()
     cli = FakeCli(stream_with(copied))
     result = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=2, workdir=tmp_path, execute=cli)
     (seen,) = cli.seen
-    assert seen["skills"] == copied == sorted(p.parent.name for p in SKILLS_ROOT.glob("*/SKILL.md"))
+    assert seen["skills"] == copied
+    assert {*copied, claude_runner.PREVIEW_SKILL} == {p.parent.name for p in SKILLS_ROOT.glob("*/SKILL.md")}
     assert (tmp_path / ".claude" / "skills" / "company-figures" / "SKILL.md").read_bytes() == (
         SKILLS_ROOT / "company-figures" / "SKILL.md").read_bytes()
     server = seen["mcp"]["mcpServers"][claude_runner.SERVER]
@@ -234,7 +240,7 @@ def test_run_claude_caps_turns_and_budget(tmp_path):
 @pytest.mark.parametrize("returncode", [0, 1])
 def test_a_max_turns_stop_at_the_round_limit_is_a_scored_out_of_rounds_failure(tmp_path, monkeypatch, returncode):
     monkeypatch.setattr(claude_runner, "max_rounds", lambda scenario: 2)  # the fixture's 2 data rounds
-    cli = FakeCli(stream_ending("error_max_turns", sorted(packaged_skills())), returncode=returncode)
+    cli = FakeCli(stream_ending("error_max_turns", sorted(served_skills())), returncode=returncode)
     result = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path, execute=cli)
     assert result.error is None and result.answer == "" and not result.verdict.passed
     assert "out of rounds" in result.verdict.why and "--max-turns" in result.verdict.why
@@ -243,7 +249,7 @@ def test_a_max_turns_stop_at_the_round_limit_is_a_scored_out_of_rounds_failure(t
 
 def test_a_max_turns_stop_inside_the_round_limit_is_not_scored(tmp_path):
     """2 data rounds against capex's 8: the cap, not the round rule, stopped it (skill loads cost turns)."""
-    cli = FakeCli(stream_ending("error_max_turns", sorted(packaged_skills())))
+    cli = FakeCli(stream_ending("error_max_turns", sorted(served_skills())))
     result = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path, execute=cli)
     assert result.error and "max-turns cap hit inside the round limit" in result.error
     assert "--max-turns-margin" in result.error and not result.verdict.passed
@@ -251,7 +257,7 @@ def test_a_max_turns_stop_inside_the_round_limit_is_not_scored(tmp_path):
 
 def test_an_explicit_max_turns_stop_is_scored_inside_the_round_limit(tmp_path):
     """The trigger eval's cap: only the skill loaded matters, the run is scored."""
-    cli = FakeCli(stream_ending("error_max_turns", sorted(packaged_skills())))
+    cli = FakeCli(stream_ending("error_max_turns", sorted(served_skills())))
     result = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path, execute=cli,
                                       max_turns=4)
     assert result.error is None and "out of rounds" in result.verdict.why
@@ -317,12 +323,12 @@ def test_skill_only_rounds_do_not_count_toward_the_round_limit(tmp_path, monkeyp
     assert parsed.rounds == 3 and parsed.skill_rounds == 1  # msg_1 only loads company-figures
     monkeypatch.setattr(claude_runner, "max_rounds", lambda scenario: 2)  # 2 data rounds: within the limit
     within = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path,
-                                      execute=FakeCli(stream_with(sorted(packaged_skills()))))
+                                      execute=FakeCli(stream_with(sorted(served_skills()))))
     assert within.rounds == 3 and within.skill_rounds == 1 and within.answer
     assert "out of rounds" not in within.verdict.why
     monkeypatch.setattr(claude_runner, "max_rounds", lambda scenario: 1)
     cut = claude_runner.run_claude(CAPEX, model="haiku", arm="with", run=0, workdir=tmp_path,
-                                   execute=FakeCli(stream_with(sorted(packaged_skills()))))
+                                   execute=FakeCli(stream_with(sorted(served_skills()))))
     assert "out of rounds" in cut.verdict.why and cut.rounds == 2 and cut.skill_rounds == 1
     assert [c[0] for c in cut.calls] == ["companies_fundamentals", "companies_fundamentals"]  # data round 1
 
@@ -348,15 +354,15 @@ def test_fake_server_cleans_up_its_temp_dir_on_sigterm(tmp_path):
                             env={**os.environ, "TMPDIR": str(tmp_path)})
     try:
         deadline = time.monotonic() + 60
-        while not list(tmp_path.glob("mof-fake-server-*/cache")) and time.monotonic() < deadline:
+        while not list(tmp_path.glob("myopenfund-*/cache")) and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert list(tmp_path.glob("mof-fake-server-*")), "the fake server made no temp dir"
+        assert list(tmp_path.glob("myopenfund-*")), "the fake server made no temp dir"
         time.sleep(3)  # let it reach server.run (its stdin reader thread must not hold the exit)
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=30) == 0
     finally:
         proc.kill()
-    assert not list(tmp_path.glob("mof-fake-server-*"))
+    assert not list(tmp_path.glob("myopenfund-*"))
 
 
 USAGE = {"input_tokens": 120, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 9000,

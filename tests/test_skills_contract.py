@@ -11,10 +11,12 @@ from functools import cache
 from pathlib import Path
 
 import pytest
+from extras import BACKTEST_INSTALLED
 from fastmcp import Client
 
 import myopenfund_mcp
 from myopenfund_mcp import errors
+from myopenfund_mcp.backtest.tools import build_backtest_toolset
 from myopenfund_mcp.config import Settings
 from myopenfund_mcp.server import build_server
 from myopenfund_mcp.skills import TOOL_NAME, cited_tools, packaged_skills
@@ -33,6 +35,10 @@ CHARS_PER_TOKEN = 4
 #: a description is read to decide whether to load the skill: what + when + one near-miss, kept short
 DESCRIPTION_MAX_CHARS = 300
 KINDS = ("base", "recipe")
+#: a skill on other tools than the companies' ends with a scope line of its own
+SCOPE_LINES = {"test-an-idea": (
+    "Out of scope: signals read from texts, intraday prices, company accounts in a formula, live trading; say so, "
+    "offer the closest idea these prices can test, and never present it as theirs.")}
 
 #: Words each skill must say (filled with the skills, Tasks 5-8). A packaged skill without an entry fails.
 MUST_MENTION: dict[str, tuple[str, ...]] = {
@@ -50,6 +56,8 @@ MUST_MENTION: dict[str, tuple[str, ...]] = {
     "raw-xbrl-facts": ("companies_facts(", "tags=", "extension", "filing-text"),
     "backtest-panel": ("as_of", "dictionary_version", "accepted_utc", "10 companies", "20 quarters",
                        "company-corpus"),
+    "test-an-idea": ("word for word", "wait", "confirmed=true", '"default"', "idea_id", "from_idea_to_test.md",
+                     "Never offer another version", "counts as a new try", "say them before the recap", "before any figure", "backtest_report("),
     "fact-check": ("verified", "differs", "not found", "as_of", "url", "filed_to="),
 }
 
@@ -72,6 +80,8 @@ RESULT_FIELDS = frozenset({
     "more", "next_chunk_id", "next_cursor", "next_offset", "not_ready", "original_tag", "period_accession",
     "period_end", "period_published", "report_date", "sec_fetched_at", "sector_relevant", "source", "state", "text", "ttm",
     "unit", "url", "valid_date", "value", "version",
+    # the backtest tools' results, and a field of their `brief` argument
+    "asked_for", "conclusion", "decided", "details", "gain", "never_traded", "next", "plain", "questions", "reason", "recap", "sentence", "answer", "warnings",
 })
 ENUM_VALUES_AND_FRAGMENTS = frozenset({"annual", "_ttm"})
 #: the `[code]` every tool error starts with (myopenfund_mcp.errors)
@@ -86,6 +96,8 @@ def server_facts() -> tuple[dict[str, frozenset[str]], frozenset[str], frozenset
     live = ScenarioLive([MSFT_FIXTURE, GOOGL_FIXTURE])
     server = build_server(Settings(sec_contact="someone@example.invalid"), companies_live=live,
                           filings_indexer=object())
+    if not BACKTEST_INSTALLED:  # their schemas need no quant-lab, so the skill is checked all the same
+        server.mount(build_backtest_toolset(Settings(), None, None, auth_enabled=False), namespace="backtest")
 
     async def listed():
         async with Client(server) as client:
@@ -163,9 +175,9 @@ def check_budget(skill) -> list[str]:
     return [f"{tokens} tokens exceed the {kind} budget of {budget}"] if tokens > budget else []
 
 
-def check_scope_line(text: str) -> list[str]:
+def check_scope_line(text: str, scope: str = SCOPE_LINE) -> list[str]:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    return [] if lines and lines[-1] == SCOPE_LINE else ["the last line is not the scope line"]
+    return [] if lines and lines[-1] == scope else ["the last line is not the scope line"]
 
 
 def check_metadata(skill) -> list[str]:
@@ -226,7 +238,7 @@ def test_token_budget(name):
 
 @skills
 def test_ends_with_scope_line(name):
-    assert check_scope_line(skill_text(PACKAGED[name])) == []
+    assert check_scope_line(skill_text(PACKAGED[name]), SCOPE_LINES.get(name, SCOPE_LINE)) == []
 
 
 @skills
@@ -242,6 +254,12 @@ def test_description_is_short(name):
 @skills
 def test_must_mention(name):
     assert check_must_mention(name, skill_text(PACKAGED[name]), MUST_MENTION) == []
+
+
+def test_only_the_skill_that_tests_ideas_answers_to_the_word_backtest():
+    """Two skills under one word would compete: the panel of company figures no longer claims it."""
+    said = {name: skill.frontmatter.root["description"] for name, skill in PACKAGED.items()}
+    assert '"backtest"' in said["test-an-idea"] and "backtest" not in said["backtest-panel"]
 
 
 def test_every_must_mention_entry_is_a_packaged_skill():

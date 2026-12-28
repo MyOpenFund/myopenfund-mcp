@@ -1,6 +1,7 @@
 """Packaged Agent Skills (SEP-2640) and the provider that serves those whose tools are mounted."""
 from __future__ import annotations
 
+import importlib.util
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -14,7 +15,11 @@ from ..config import ConfigError
 
 SKILLS_ROOT = Path(__file__).resolve().parent
 
-TOOL_NAME = re.compile(r"\b(server_info|(?:vault|rag|companies|datasets)_[a-z_]+)\b")
+TOOL_NAME = re.compile(r"\b(server_info|(?:vault|rag|companies|datasets|backtest)_[a-z_]+)\b")
+
+#: files a skill takes from an installed package, so that a text has one home: quant-lab's guide of the
+#: conversation, and the guide to results it links to
+GUIDES = {"test-an-idea": ("quant_lab", "guides", ("from_idea_to_test.md", "for_llm_clients.md"))}
 
 _TEXT_ERRORS = (UnicodeDecodeError,)
 
@@ -29,12 +34,22 @@ def packaged_skills(root: Path = SKILLS_ROOT) -> dict[str, Skill]:
         if not folder.is_dir() or not (folder / "SKILL.md").is_file():
             continue
         try:
-            skills[folder.name] = Skill.from_directory(folder)
+            skills[folder.name] = _with_guides(Skill.from_directory(folder))
         except (OSError, ValueError) as exc:
             reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
             raise ConfigError(f"packaged skill folder {folder.name!r} is not a valid Agent Skill: "
                               f"{reason}") from None
     return skills
+
+
+def _with_guides(skill: Skill) -> Skill:
+    """The skill with the files of ``GUIDES``. Without their package it stays as it is: its tools are not mounted
+    then, so it is not served."""
+    package, where, names = GUIDES.get(skill.name, (None, "", ()))
+    if package is None or (spec := importlib.util.find_spec(package)) is None:
+        return skill
+    folder = Path(spec.origin).parent / where
+    return Skill.from_files({**skill.files, **{name: (folder / name).read_bytes() for name in names}})
 
 
 def cited_tools(skill: Skill) -> frozenset[str]:
