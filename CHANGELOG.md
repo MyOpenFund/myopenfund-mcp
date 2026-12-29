@@ -28,6 +28,10 @@ to its version and date. The upgrade notes of each release, with the commands to
   of the same day asks nothing twice. It started again from the first instrument each time.
 - A backtest folder that cannot be written is said at start (`server_info`: `not available`, with the reason) and the
   `backtest_*` tools are not served; they failed at the first call. The folder is created at start and named in the log.
+- `backtest_report`: `opened` is true only when a browser took the page; it was true without a desktop or a browser. When the
+  browser has not answered after two seconds, it is said to have been asked.
+- `backtest_report` over HTTP asks the model to read the page and summarise it; it asked to give the person a `backtest://`
+  address, which nobody can open.
 
 ## 0.6.1 — 2026-12-28
 

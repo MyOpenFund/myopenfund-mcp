@@ -875,7 +875,7 @@ def test_the_browser_gets_no_key_and_prints_nothing(monkeypatch, tmp_path):
 
     def popen(command, **kw):
         seen.update(kw, command=command)
-        return SimpleNamespace(wait=lambda: 0)
+        return SimpleNamespace(wait=lambda timeout=None: 0)
 
     def broken(*a, **kw):
         raise FileNotFoundError
@@ -888,6 +888,46 @@ def test_the_browser_gets_no_key_and_prints_nothing(monkeypatch, tmp_path):
         assert tools_module.open_in_browser(tmp_path / "report.html") is False
     assert seen["stdout"] == subprocess.DEVNULL and seen["env"]["DISPLAY"] == ":0"
     assert KEY not in str(seen)
+
+
+@pytest.mark.parametrize(("browser", "wait", "opened"), [
+    ("exit 0", 30, True), ("exit 1", 30, False), ("/bin/sleep 2", 0.3, None), (None, 30, False)])
+def test_a_report_is_open_only_when_the_browser_says_so(monkeypatch, tmp_path, browser, wait, opened):
+    """With real processes: a browser that takes the page, one that fails, one still starting, and none at all."""
+    script = tmp_path / "browser"
+    if browser is not None:
+        script.write_text(f"#!/bin/sh\n{browser}\n")
+        script.chmod(0o700)
+    with monkeypatch.context() as patched:
+        patched.setattr(tools_module, "BROWSER_WAIT_S", wait)
+        for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+            patched.delenv(name, raising=False)
+        patched.setenv("BROWSER", f"{script} %s")
+        patched.setenv("PATH", str(tmp_path))  # no other browser is found
+        assert tools_module.open_in_browser(tmp_path / "report.html") is opened
+
+
+@pytest.mark.parametrize(("answer", "opened", "says"), [
+    (True, True, "is open in their browser"), (None, False, "asked to open"), (False, False, "the path of the file")])
+async def test_what_is_said_of_a_report(settings, tmp_path, monkeypatch, answer, opened, says):
+    monkeypatch.setattr(tools_module, "open_in_browser", lambda page: answer)
+    monkeypatch.setattr(tools_module, "_write_report", lambda store, run_id, pool: tmp_path / "report.html")
+    async with Client(build_server(Settings(backtest_dir=settings.backtest_dir))) as c:
+        report = await call(c, "report", run_id="0" * 16 + "-1")
+    assert report["opened"] is opened and says in report["do_next"]
+    assert ("is open" in report["do_next"]) is opened
+
+
+async def test_over_http_the_model_reads_the_page_for_the_person(settings, tmp_path, monkeypatch):
+    """A person cannot open a backtest:// address."""
+    monkeypatch.setattr(tools_module, "_write_report", lambda store, run_id, pool: tmp_path / "report.html")
+    monkeypatch.setattr(tools_module, "store_for", lambda settings, token: None)
+    http_settings = Settings(transport="http", backtest_dir=settings.backtest_dir)
+    async with Client(tools_module.build_backtest_toolset(http_settings, None, None, auth_enabled=False)) as c:
+        report = (await c.call_tool("report", {"run_id": "0" * 16 + "-1"})).data
+    said_next = report["do_next"]
+    assert report["uri"].startswith("backtest://") and "Give the person this page" not in said_next
+    assert "Read the resource" in said_next and "summarise" in said_next and "If you cannot read" in said_next
 
 
 # --- after the review: the prices kept, the versions, what is said first --------------------------------------------

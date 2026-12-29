@@ -41,6 +41,10 @@ log = logging.getLogger("myopenfund_mcp.backtest")
 BROWSER_ENV = frozenset({"DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
                          "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS", "BROWSER",
                          "DESKTOP_SESSION", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA"})
+#: `python -m webbrowser` ends well even when it found no browser
+OPEN_PAGE = "import sys, webbrowser; sys.exit(not webbrowser.open(sys.argv[1]))"
+#: seconds the browser has to say it took the page
+BROWSER_WAIT_S = 2.0
 #: preparations at once on this server, and as many of its other backtest calls
 THREADS = 8
 #: seconds a status waits for a test, or a read of prices, to end before it answers; and between two looks. It waits
@@ -105,23 +109,27 @@ Then add the try number, answer.try_number. You may always offer the full report
 answer.next offers, in the words of its `plain`. Reason: trying versions until one looks good is how a backtest finds luck. `do_next` is for you."""
 
 REPORT = """The full report of a completed test, as a page. Call it when the person asks to open or see the report. \
-On the person's own computer it opens in their browser and `path` is the file. On a remote server `uri` is the \
-page to read."""
+On the person's own computer it opens in their browser and `path` is the file. On a remote server `uri` is a \
+resource for you to read and summarise: the person cannot open that address."""
 
 
-def open_in_browser(page: Path) -> bool:
+def open_in_browser(page: Path) -> bool | None:
     """Open a page in the person's browser, from a process of its own: a browser may print, and over stdio this
-    server's output is the protocol. False when it cannot be started. It gets no key of the server."""
+    server's output is the protocol. False when no browser took the page, None when it is not known yet. It gets no key
+    of the server."""
     env = {**child_env(os.environ), **{k: v for k, v in os.environ.items() if k.upper() in BROWSER_ENV}}
     try:
-        process = subprocess.Popen([sys.executable, "-m", "webbrowser", page.as_uri()], stdin=subprocess.DEVNULL,
+        process = subprocess.Popen([sys.executable, "-c", OPEN_PAGE, page.as_uri()], stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, cwd=page.parent,
                                    start_new_session=True)
     except OSError as exc:
         log.info("backtest: no browser could be started (%s)", type(exc).__name__)
         return False
-    threading.Thread(target=process.wait, daemon=True, name="backtest-browser").start()  # collected when it ends
-    return True
+    try:
+        return process.wait(BROWSER_WAIT_S) == 0
+    except subprocess.TimeoutExpired:
+        threading.Thread(target=process.wait, daemon=True, name="backtest-browser").start()  # collected when it ends
+        return None
 
 
 def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer, *,
@@ -261,10 +269,14 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
     ) -> dict:
         page = await off_loop(_write_report, mine(), run_id, pool)
         if settings.transport == "http":
-            return {"run_id": run_id, "uri": report_uri(run_id), "do_next": "Give the person this page."}
-        opened = settings.backtest_open and await off_loop(open_in_browser, page)
-        return {"run_id": run_id, "path": str(page), "opened": bool(opened), "do_next": (
+            return {"run_id": run_id, "uri": report_uri(run_id), "do_next": (
+                "Read the resource at `uri` and summarise the page for the person, a warning first: they cannot open that "
+                "address. If you cannot read resources, say so, and give them the short answer of backtest_status.")}
+        opened = await off_loop(open_in_browser, page) if settings.backtest_open else False
+        return {"run_id": run_id, "path": str(page), "opened": opened is True, "do_next": (
             "Tell the person the report is open in their browser, and where the file is." if opened
+            else "Tell the person that their browser was asked to open the report, and where the file is in case it does "
+                 "not show." if opened is None
             else "Give the person the path of the file: they can open it in a browser.")}
 
     return tools

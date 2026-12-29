@@ -1374,7 +1374,7 @@ runs without them (`server_info` reports `"backtest": "not installed"`).
 | `backtest_prepare` | act | Completes the idea with defaults, finds and freezes the prices, returns `recap` and a `plan_id`; or `questions` when only the person can settle something; or, when prices take long to read, an id to follow. Runs nothing. |
 | `backtest_run` | act | Starts the test of a `plan_id`, with `confirmed=true` once the person said yes to its recap. It takes no rule and no price: what runs is what was shown. |
 | `backtest_status` | read | Progress, then the short answer: `text` to show, `answer` with its figures. |
-| `backtest_report` | read | The full page: opened in the browser over stdio (`MOF_BACKTEST_OPEN`), the resource `backtest://<run_id>/report.html` over HTTP. |
+| `backtest_report` | read | The full page: opened in the browser over stdio (`MOF_BACKTEST_OPEN`), the resource `backtest://<run_id>/report.html` over HTTP, for the model to read and summarise. |
 
 - **A yes is needed, and cannot always be proved.** When the client can put a question to the person (MCP elicitation), the
   server asks it itself, with the recap of the stored plan. Otherwise it relies on the model waiting for the answer.
