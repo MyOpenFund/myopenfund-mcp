@@ -69,7 +69,8 @@ class Bench:
 
     def pids(self, runner, run_id):
         folder = runner.out_dir(run_id).parent / "pids"
-        return {p.name: int(p.read_text()) for p in folder.iterdir()} if folder.exists() else {}
+        # a file still empty was created and not written yet: its process is not there to be seen
+        return {p.name: int(pid) for p in folder.iterdir() if (pid := p.read_text())} if folder.exists() else {}
 
 
 @pytest.fixture
