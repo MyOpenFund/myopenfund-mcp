@@ -88,8 +88,6 @@ IDEAS_NAMED = 5
 STOPS_NAMED = 10
 #: days a store's prices may start after they are needed, or end before today, and still do without a live read
 STORE_EDGE_DAYS = 10
-#: sessions without a price, while others have one, after which quant-lab takes an instrument for delisted (its default)
-DELISTED_AFTER = 5
 #: share of missing sessions above which quant-lab looks live for what a store holds
 STORE_MISSING_SHARE = 0.02
 #: seconds a call waits for the prices before it answers with an id to follow
@@ -1025,6 +1023,7 @@ def _history_warnings(history: list[Plan], plan: Plan, fresh: bool) -> list[str]
 def _stopped(rows: list[Any], request: Request, today: date) -> list[Any]:
     """The instruments whose prices stop early: well before the end asked, or, closer to it, long enough before the
     others' for a test to take them for delisted."""
+    from quant_lab.backtest.universe import DelistingPolicy
     from quant_lab.connect.market import CALENDAR
     from quant_lab.pit.calendar import TradingCalendar
 
@@ -1032,7 +1031,7 @@ def _stopped(rows: list[Any], request: Request, today: date) -> list[Any]:
     needed = min(date.fromisoformat(request.end), today) if request.end else today
     ends, calendar = min(needed, max((row.last for row in rows), default=needed)), TradingCalendar(CALENDAR)
     return [row for row in rows if row.last < needed - timedelta(days=STORE_EDGE_DAYS)
-            or calendar.sessions_strictly_between(row.last, ends) >= DELISTED_AFTER]
+            or calendar.sessions_strictly_between(row.last, ends) >= DelistingPolicy().stale_sessions]
 
 
 def _stops(rows: list[Any]) -> str:

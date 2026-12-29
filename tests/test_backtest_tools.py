@@ -710,6 +710,18 @@ async def test_the_question_says_why_so_many_are_read_and_how_to_avoid_it(stale,
         assert "5 instruments would be read live" in question and "start date" not in question
 
 
+def test_the_sessions_before_a_delisting_are_quant_labs(monkeypatch):
+    from quant_lab.backtest import sheet, universe
+
+    assert universe.DelistingPolicy().stale_sessions == sheet.DelistingSpec().stale_sessions  # what a sheet gets
+    rows = [SimpleNamespace(asked=n, found=True, last=date.fromisoformat(d))
+            for n, d in (("T0", "2026-06-08"), ("T1", "2026-06-16"))]
+    request = prepare_module.Request(idea_id="i", signal=RULE)
+    assert [r.asked for r in prepare_module._stopped(rows, request, date(2026, 6, 17))] == ["T0"]
+    monkeypatch.setattr(universe, "DelistingPolicy", lambda: SimpleNamespace(stale_sessions=6))
+    assert prepare_module._stopped(rows, request, date(2026, 6, 17)) == []
+
+
 @pytest.mark.parametrize("accept_slow", [True, False])
 async def test_a_refresh_stopped_at_the_providers_limit_goes_on_where_it_was(stale, market, monkeypatch, accept_slow):
     """Everything is read again, once: by itself after the pause, or when the person asks again."""
