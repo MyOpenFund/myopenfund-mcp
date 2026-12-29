@@ -748,7 +748,10 @@ class Preparer:
         ready = self._open_shelf(read, LOOKED)
         live = [n for n in live if n not in ready]
         if len(live) > warn and not read.accept_slow:
-            raise _Ask(_slow_question(connect.live_estimate(len(live)), len(live), stopped))
+            # without a start, the years asked go back to EARLIEST: few stores do
+            far = 0 if request.start or prices is None else sum(
+                n not in lacking and n not in short and not self._reaches(found[n], since) for n in live)
+            raise _Ask(_slow_question(connect.live_estimate(len(live)), len(live), stopped, far))
         self._take_live_place(read)
         try:
             self._charge(read, live)
@@ -845,8 +848,11 @@ class Preparer:
 
     @staticmethod
     def _whole(row, since: date) -> bool:
-        return (row.found and row.first <= since + timedelta(days=STORE_EDGE_DAYS)
-                and row.missing_sessions <= STORE_MISSING_SHARE * row.sessions)
+        return Preparer._reaches(row, since) and row.missing_sessions <= STORE_MISSING_SHARE * row.sessions
+
+    @staticmethod
+    def _reaches(row, since: date) -> bool:
+        return row.found and row.first <= since + timedelta(days=STORE_EDGE_DAYS)
 
     @staticmethod
     def _starts(row, request: Request) -> bool:
@@ -1045,10 +1051,13 @@ def _unlooked_warnings(rows: list[Any], request: Request, origin: Origin) -> lis
              "still trades, the result can be wrong")]
 
 
-def _slow_question(estimate, n: int, stopped: list[Any]) -> str:
+def _slow_question(estimate, n: int, stopped: list[Any], far: int) -> str:
+    """``far``: how many of the ``n`` are read only because no start was given."""
     beyond = (f" {estimate.beyond_month} of them go beyond what a free key gives in a month." if estimate.beyond_month
               else "")
-    return (f"{n} instruments would be read live. With a free key {estimate.fits_now} fit now and the rest takes about "
+    why = (f", {far} of them only because their history in the store starts after {EARLIEST.year}: giving a start date avoids "
+           f"it where the store goes back {YEARS_BEFORE} years before that date" if far else "")
+    return (f"{n} instruments would be read live{why}. With a free key {estimate.fits_now} fit now and the rest takes about "
             f"{estimate.minutes} minutes in all; a paid key is faster.{beyond} Go on (accept_slow=true), or shorten "
             "the list?" + (f" Or test on the store's prices as they are (store_only=true): those of {_stops(stopped)} stop early, "
                            "and the test may take them for instruments that left the market." if stopped else ""))

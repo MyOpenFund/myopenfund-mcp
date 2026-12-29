@@ -695,6 +695,21 @@ async def test_a_version_that_ends_after_the_stores_prices_looks_them_up(stale, 
         assert live_reads(market) == ["T0"]
 
 
+async def test_the_question_says_why_so_many_are_read_and_how_to_avoid_it(stale, market):
+    market.days = 3000
+    ask = {"signal": RULE, "instruments": LISTED, "idea_id": "many"}
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        (question,) = (await call(c, "prepare", **ask))["questions"]
+        assert "5 instruments would be read live, 4 of them only because" in question and "1980" in question
+        assert "start date" in question and "6 years" in question
+        assert live_reads(market) == []
+        dated = await call(c, "prepare", start=(TODAY - timedelta(days=200)).isoformat(), **ask)
+        assert dated["state"] == "ready" and live_reads(market) == ["T0"]  # as the question says
+        market.live |= {"X0", "X1", "X2", "X3", "X4"}  # not in the store: no start date would avoid it
+        (question,) = (await call(c, "prepare", signal=RULE, instruments=sorted(market.live - market.held)))["questions"]
+        assert "5 instruments would be read live" in question and "start date" not in question
+
+
 @pytest.mark.parametrize("accept_slow", [True, False])
 async def test_a_refresh_stopped_at_the_providers_limit_goes_on_where_it_was(stale, market, monkeypatch, accept_slow):
     """Everything is read again, once: by itself after the pause, or when the person asks again."""
