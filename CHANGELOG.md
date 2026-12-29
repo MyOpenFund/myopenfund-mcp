@@ -26,6 +26,8 @@ to its version and date. The upgrade notes of each release, with the commands to
   When they are not looked up (no key, a refused key, the day's allowance, `MOF_MARKET_SOURCE=store`), a warning names them.
 - `backtest_prepare`: beside a store, a live read that stopped at the provider's limit goes on where it was, and another idea
   of the same day asks nothing twice. It started again from the first instrument each time.
+- A backtest folder that cannot be written is said at start (`server_info`: `not available`, with the reason) and the
+  `backtest_*` tools are not served; they failed at the first call. The folder is created at start and named in the log.
 
 ## 0.6.1 — 2026-12-28
 

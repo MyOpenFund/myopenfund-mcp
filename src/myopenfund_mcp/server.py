@@ -254,15 +254,19 @@ def _backtest(root: FastMCP, settings: Settings, companies_store, owned: list, *
     if importlib.util.find_spec("quant_lab") is None:
         return "not installed"
     from .backtest.jobs import JobPool
+    from .backtest.plans import writable_root
     from .backtest.prepare import Preparer
     from .backtest.tools import build_backtest_toolset, register_backtest_resources
 
     try:
-        pool = JobPool(settings.backtest_path(), concurrency=settings.backtest_concurrency,
+        folder = writable_root(settings.backtest_path())
+        pool = JobPool(folder, concurrency=settings.backtest_concurrency,
                        timeout_s=settings.backtest_timeout_s, keep_days=settings.backtest_keep_days)
-    except (ConfigError, OSError) as exc:  # no home folder, or one that cannot be read: the other tools still serve
-        log.warning("backtest: the folder of the backtests cannot be used (%s)", type(exc).__name__)
-        return "not available: set MOF_BACKTEST_DIR to a folder this server can write"
+    except (ConfigError, OSError) as exc:  # no home folder, or one that cannot be written: the other tools still serve
+        why = "no home folder" if isinstance(exc, ConfigError) else exc.strerror or type(exc).__name__
+        log.warning("backtest: the folder of the backtests cannot be used (%s: %s)", type(exc).__name__, exc)
+        return f"not available: the backtest folder cannot be written ({why}): set MOF_BACKTEST_DIR to a folder this server can write"
+    log.info("backtest: the plans, the runs and the count of tries are kept in %s", folder)
     preparer = Preparer(settings, companies_store)
     owned += [pool, preparer]
     root.mount(build_backtest_toolset(settings, pool, preparer, auth_enabled=auth_enabled), namespace="backtest")

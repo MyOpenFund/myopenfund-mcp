@@ -1,6 +1,7 @@
 """The backtest tools with the real quant-lab, on made-up prices: nothing runs without a yes, what runs is what was
 shown, one client never sees another's, and no key goes anywhere."""
 import csv
+import errno
 import io
 import json
 import logging
@@ -23,6 +24,7 @@ from quant_lab.connect import market as quant_market
 
 from myopenfund_mcp import server as server_module
 from myopenfund_mcp.auth import hash_token
+from myopenfund_mcp.backtest import plans as plans_module
 from myopenfund_mcp.backtest import prepare as prepare_module
 from myopenfund_mcp.backtest import tools as tools_module
 from myopenfund_mcp.backtest.jobs import JobPool
@@ -814,6 +816,33 @@ async def test_without_the_extra_the_server_runs_without_the_tools(settings, mon
         info = (await c.call_tool("server_info", {})).data
         names = {t.name for t in await c.list_tools()}
     assert info["toolsets"]["backtest"] == "not installed" and not [n for n in names if n.startswith("backtest_")]
+
+
+async def test_the_backtest_folder_is_created_at_start_and_said_once(settings, caplog):
+    caplog.set_level(logging.INFO)
+    async with Client(build_server(settings)) as c:
+        assert (await c.call_tool("server_info", {})).data["toolsets"]["backtest"] == "enabled"
+    assert Path(settings.backtest_dir).is_dir() and list(Path(settings.backtest_dir).iterdir()) == []
+    assert [settings.backtest_dir in r.getMessage() for r in caplog.records].count(True) == 1
+
+
+@pytest.mark.parametrize("why", ["Not a directory", "Read-only file system"])
+async def test_a_folder_that_cannot_be_written_is_said_at_start(tmp_path, monkeypatch, why):
+    folder = tmp_path / "file" / "backtest"
+    if why == "Not a directory":
+        folder.parent.write_text("a plain file")
+    else:  # a container with a read-only root: the folder is there
+        folder.mkdir(parents=True)
+
+        def read_only(*a, **kw):
+            raise OSError(errno.EROFS, why, str(kw.get("dir")))
+
+        monkeypatch.setattr(plans_module.tempfile, "NamedTemporaryFile", read_only)
+    async with Client(build_server(Settings(backtest_dir=str(folder)))) as c:
+        status = (await c.call_tool("server_info", {})).data["toolsets"]["backtest"]
+        assert not [t.name for t in await c.list_tools() if t.name.startswith("backtest_")]
+    assert status.startswith("not available: ") and why in status and "MOF_BACKTEST_DIR" in status
+    assert str(tmp_path) not in status
 
 
 async def test_an_unexpected_failure_says_nothing_of_the_server(settings, tmp_path, monkeypatch):
