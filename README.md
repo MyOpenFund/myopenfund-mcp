@@ -922,10 +922,11 @@ Example call and result (text shortened):
   collection until the orchestrator's `sync-metadata` has run), and an unknown precision is read as a day.
 - **Texts from an open dataset.** A hit whose text was not taken from the authority itself but from an open
   dataset (the payload has `markdown_source`: the older 10-Ks of company-corpus) has three more fields:
-  `text_origin` (`dataset`, the `attribution` its licence asks for, and `exact`: the text is proven equal to
-  the one the dataset publishes), `source_url` (the page of the original) and `warning`, a sentence to pass on
-  when the text is not proven, else `null`. Its `citation` ends with ` [text: <attribution>]`. Other hits do
-  not have these fields.
+  `text_origin` (`dataset`, the `attribution` its licence asks for, and `exact`: the text is identical to
+  the dataset's text, not to the original page), `source_url` (the page of the original) and `warning`, a
+  sentence to pass on: check figures in the original, because a figure can be glued to its footnote number
+  (450,000 with note 1 reads 450,0001); it is stronger when the text is not proven identical. Its `citation`
+  ends with ` [text: <attribution>]`. Other hits do not have these fields.
 - **Pages.** `page` is the page the passage starts on **as a reader counts it: the first page is 1** (the
   collection stores pages from 0; the server adds one). It is `null` for a document without pages, and the
   `citation` then has no page part. `citation` is `<title> (<source_code> <doc_type>, <date>), p. <page>`,

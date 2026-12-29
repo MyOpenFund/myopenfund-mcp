@@ -45,7 +45,14 @@ from rag_fixture import (
 from myopenfund_mcp.config import ConfigError, Settings
 from myopenfund_mcp.rag import backend as backend_module
 from myopenfund_mcp.rag.backend import EngineRagBackend
-from myopenfund_mcp.rag.tools import TEXT_WARNING, build_rag_toolset, citation, human_page, text_origin
+from myopenfund_mcp.rag.tools import (
+    DATASET_NOTE,
+    TEXT_WARNING,
+    build_rag_toolset,
+    citation,
+    human_page,
+    text_origin,
+)
 from myopenfund_mcp.server import build_server
 
 pytestmark = pytest.mark.anyio
@@ -302,9 +309,10 @@ def _report(doc_id, text, **extra):
                      "date": "2015-03-01", "year": 2015, "language": "en", "source_url": PAGE, **extra}, [(None, text)])
 
 
-async def test_a_text_from_a_dataset_says_its_origin_and_warns_unless_it_is_proven():
+async def test_a_text_from_a_dataset_says_its_origin_and_to_check_its_figures():
+    """Also a text proven to be the dataset's: the dataset glued a note number to a figure before anyone hashed it."""
     reports = [_report("ours", "Our own conversion."),
-               _report("proven", "A proven text.", markdown_source=DATASET, text_exact=True, attribution=CREDIT),
+               _report("proven", "Purchase price | 450,0001 |", markdown_source=DATASET, text_exact=True, attribution=CREDIT),
                _report("doubt", "Salary 6,0002.", markdown_source=DATASET, text_exact=False, attribution=CREDIT),
                _report("silent", "Nothing is said.", markdown_source=DATASET)]
     store = local_store()
@@ -320,8 +328,15 @@ async def test_a_text_from_a_dataset_says_its_origin_and_warns_unless_it_is_prov
         hit = hits[doc_id]
         assert list(hit) == [*HIT_KEYS, "text_origin", "source_url", "warning"]
         assert hit["text_origin"] == {"dataset": DATASET, "attribution": credit, "exact": exact}
-        assert hit["source_url"] == PAGE and hit["warning"] == (None if exact else TEXT_WARNING)
+        assert hit["source_url"] == PAGE and hit["warning"] == (DATASET_NOTE if exact else TEXT_WARNING)
         assert hit["citation"] == f"{doc_id} 10-K (sec A1, 2015-03-01) [text: {credit or DATASET}]"
+
+
+def test_both_notes_send_to_the_original_and_exact_is_said_of_the_dataset():
+    for note in (DATASET_NOTE, TEXT_WARNING):
+        assert "footnote number" in note and "Check figures in the original document" in note
+    assert "identical to the open dataset's text" in DATASET_NOTE and "not proven" not in DATASET_NOTE
+    assert "not proven identical" in TEXT_WARNING
 
 
 @pytest.mark.parametrize("stored", [None, False, "true", 1])

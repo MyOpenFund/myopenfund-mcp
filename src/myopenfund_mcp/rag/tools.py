@@ -204,7 +204,11 @@ def cited_date(date, precision) -> str | None:
     return text
 
 
-# What a reader of a text that is not proven to be the original must know before quoting a figure.
+# What a reader of a text taken from an open dataset must know before quoting a figure: the standing note, of a text
+# proven to be the dataset's (which is no proof that the dataset read the page right), and the warning of one that is not.
+DATASET_NOTE = ("This text is identical to the open dataset's text, which is not the original page: a figure can be glued to "
+                "its footnote number (450,000 with note 1 reads 450,0001). Check figures in the original document before "
+                "using them.")
 TEXT_WARNING = ("This text comes from an open dataset and is not proven identical to the original: a fraction or a "
                 "footnote number may be glued to a figure. Check figures in the original document before using them.")
 
@@ -224,14 +228,14 @@ def citation(hit: dict) -> str:
 
 
 def text_origin(hit: dict) -> dict:
-    """The keys of a hit whose text was taken from an open dataset; none for any other hit. A payload that
-    does not say the text is exact is one that does not know: it gets the warning."""
+    """The keys of a hit whose text was taken from an open dataset; none for any other hit. ``exact``: identical to the
+    dataset's text. A payload that does not say the text is exact is one that does not know: it gets the warning."""
     dataset = hit.get("markdown_source")
     if not dataset:
         return {}
     exact = hit.get("text_exact") is True
     return {"text_origin": {"dataset": dataset, "attribution": hit.get("attribution"), "exact": exact},
-            "source_url": hit.get("source_url"), "warning": None if exact else TEXT_WARNING}
+            "source_url": hit.get("source_url"), "warning": DATASET_NOTE if exact else TEXT_WARNING}
 
 
 def shape_hit(rank: int, hit: dict) -> dict:

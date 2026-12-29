@@ -10,8 +10,9 @@ to its version and date. The upgrade notes of each release, with the commands to
 ### Added
 
 - `rag_search` says when a text comes from an open dataset and not from the authority itself: `text_origin`
-  (dataset, credit, whether the text is proven exact), `source_url`, and a `warning` to check figures in the original
-  when it is not proven. The `citation` then ends with the credit. Other hits do not change.
+  (dataset, credit, and `exact`: identical to the dataset's text), `source_url`, and a `warning` to check figures in the
+  original, stronger when the text is not proven identical. The `citation` then ends with the credit. Other hits do not
+  change.
 
 ### Fixed
 
