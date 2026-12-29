@@ -56,6 +56,8 @@ class Market:
         self.key, self.calls, self.gate = True, [], None
         self.limit, self.step = None, 0.01
         self.days, self.shape = 300, None  # days of history; `shape(n, seed)` replaces the zigzag
+        self.stopped, self.gone = {}, set()  # days since the store's last price of a name; those that stopped trading
+        self.refusal = None  # what the provider answers to every live read
         self.ApiError, self.MissingKeyError, self.absent = ApiError, MissingKeyError, (Absent,)
 
     def price_history(self, instruments, start, end, *, profile="none", store=None, api_key=None, adapter=None):
@@ -68,10 +70,14 @@ class Market:
                 raise QuotaError("the hourly budget is spent")
             self.limit -= 1
         self.calls.append(("live" if live else "store", name))
+        if live and self.refusal is not None:
+            raise self.refusal
         if live and self.gate is not None:
             assert self.gate(), "the test opened no gate"
         if name not in (self.live if live else self.held):
             raise Absent(f"1 unknown instrument(s): ['{name}']")
+        if not live or name in self.gone:
+            end = min(end, TODAY - timedelta(days=self.stopped.get(name, 0)))
         days = CAL.sessions_in_range(max(start, TODAY - timedelta(days=self.days)), end - timedelta(days=1))
         path = (closes(len(days), self.step + len(name) / 1000) if self.shape is None
                 else self.shape(len(days), sum(map(ord, name)), *((0.024, 0.003) if name == "NVDA" else ())))

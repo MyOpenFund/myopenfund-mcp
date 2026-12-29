@@ -1387,6 +1387,10 @@ runs without them (`server_info` reports `"backtest": "not installed"`).
   since, the run already made is given, `state` `already_run`, with its date.
 - **Prices**: the store first (`MOF_MARKET_SOURCE`), then live with the server's key, or the person's file. They are frozen
   with the plan: a new version of an idea reads nothing again, unless `refresh_data` is asked.
+- **Prices that stop early in the store** (more than 10 days before the test ends) are looked up live before the test takes the
+  instrument for one that left the market, however long the list. Above `MOF_BACKTEST_LIVE_WARN` instruments to read live, the
+  person is asked first and may keep the store's prices (`store_only`). When they are not looked up (that choice, no key or
+  a refused one, the day's allowance, `MOF_MARKET_SOURCE=store`), `warnings` names the instruments and their last day.
 - **Quitting the application stops a running test**, since its server stops with it. `backtest_status` then says so, and the plan
   can be run again.
 - **For several clients** (HTTP), each has its own plans, runs and count, its folder of price files, one live read at a time and
