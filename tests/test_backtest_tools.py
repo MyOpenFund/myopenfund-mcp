@@ -673,6 +673,20 @@ async def test_a_version_that_ends_after_the_stores_prices_looks_them_up(stale, 
         assert live_reads(market) == ["T0"]
 
 
+@pytest.mark.parametrize(("last", "others", "end", "early"), [
+    ("2026-06-08", "2026-06-16", None, True),  # five sessions between the two: quant-lab takes it for delisted
+    ("2026-06-09", "2026-06-16", None, False),
+    ("2026-06-08", "2026-06-08", None, False),  # the whole store is nine days late: the test ends there
+    ("2026-06-05", "2026-06-05", None, True),  # more than ten
+    ("2026-06-08", "2026-06-16", "2026-06-10", False)])
+def test_prices_stop_early_when_a_test_would_take_the_instrument_for_delisted(last, others, end, early):
+    rows = [SimpleNamespace(asked="T0", found=True, last=date.fromisoformat(last)),
+            SimpleNamespace(asked="T1", found=True, last=date.fromisoformat(others)),
+            SimpleNamespace(asked="T2", found=False, last=None)]
+    request = prepare_module.Request(idea_id="i", signal=RULE, end=end)
+    assert ("T0" in [r.asked for r in prepare_module._stopped(rows, request, date(2026, 6, 17))]) is early
+
+
 async def test_what_was_read_live_is_not_asked_again_beside_a_store(stale, market, monkeypatch):
     monkeypatch.setattr(prepare_module, "LIMIT_RETRY_S", 0.2)
     monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 0.1)

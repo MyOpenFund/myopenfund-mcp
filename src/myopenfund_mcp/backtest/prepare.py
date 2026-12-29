@@ -88,6 +88,8 @@ IDEAS_NAMED = 5
 STOPS_NAMED = 10
 #: days a store's prices may start after they are needed, or end before today, and still do without a live read
 STORE_EDGE_DAYS = 10
+#: sessions without a price, while others have one, after which quant-lab takes an instrument for delisted (its default)
+DELISTED_AFTER = 5
 #: share of missing sessions above which quant-lab looks live for what a store holds
 STORE_MISSING_SHARE = 0.02
 #: seconds a call waits for the prices before it answers with an id to follow
@@ -549,9 +551,8 @@ class Preparer:
             return False
         found = {c.asked for c in coverage if c.found}
         # the store was enough for a version that ended before its prices: this one ends later
-        if have.unlooked == ENOUGH and any(
-                _stops_early(c, request, date.fromisoformat(have.until)) for c in coverage
-                if want.instruments is None or c.asked in want.instruments):
+        if have.unlooked == ENOUGH and _stopped(
+                [c for c in coverage if c.asked in (want.instruments or ())], request, date.fromisoformat(have.until)):
             return False
         return set(want.instruments or ()) <= found if want.instruments is not None else bool(found)
 
@@ -732,8 +733,8 @@ class Preparer:
             if request.store_only:
                 return keep_store(CHOSEN)
             lacking = [n for n in names if not found[n].found]
-            short = [n for n in names if n not in lacking and not self._enough(found[n], request, today)]
-            early = [found[n] for n in short if _stops_early(found[n], request, today)]
+            early = _stopped(list(found.values()), request, today)
+            short = [n for n in names if n not in lacking and (found[n] in early or not self._starts(found[n], request))]
             # a later start is said in the recap and assumes nothing: a long list keeps the store's
             if not lacking and not early and (not short or len(names) > warn):
                 return keep_store(ENOUGH)
@@ -846,11 +847,11 @@ class Preparer:
                 and row.missing_sessions <= STORE_MISSING_SHARE * row.sessions)
 
     @staticmethod
-    def _enough(row, request: Request, today: date) -> bool:
+    def _starts(row, request: Request) -> bool:
+        """Whether an instrument's prices start early enough for the start asked."""
         edge = timedelta(days=STORE_EDGE_DAYS)
         before = timedelta(days=math.ceil(signal_lookback(request.signal) * 365.25 / 252))
-        starts = request.start is None or row.first <= date.fromisoformat(request.start) - before + edge
-        return starts and not _stops_early(row, request, today)
+        return request.start is None or row.first <= date.fromisoformat(request.start) - before + edge
 
     def _progress(self, read: _Read, done: int, total: int) -> None:
         if self._closing.is_set():
@@ -1013,10 +1014,17 @@ def _history_warnings(history: list[Plan], plan: Plan, fresh: bool) -> list[str]
     return said
 
 
-def _stops_early(row, request: Request, today: date) -> bool:
-    """Whether an instrument's prices end before the test does: a test takes it for one that left the market."""
-    needed = date.fromisoformat(request.end) if request.end else today
-    return row.found and row.last < min(needed, today) - timedelta(days=STORE_EDGE_DAYS)
+def _stopped(rows: list[Any], request: Request, today: date) -> list[Any]:
+    """The instruments whose prices stop early: well before the end asked, or, closer to it, long enough before the
+    others' for a test to take them for delisted."""
+    from quant_lab.connect.market import CALENDAR
+    from quant_lab.pit.calendar import TradingCalendar
+
+    rows = [row for row in rows if row.found]
+    needed = min(date.fromisoformat(request.end), today) if request.end else today
+    ends, calendar = min(needed, max((row.last for row in rows), default=needed)), TradingCalendar(CALENDAR)
+    return [row for row in rows if row.last < needed - timedelta(days=STORE_EDGE_DAYS)
+            or calendar.sessions_strictly_between(row.last, ends) >= DELISTED_AFTER]
 
 
 def _stops(rows: list[Any]) -> str:
@@ -1027,8 +1035,8 @@ def _stops(rows: list[Any]) -> str:
 
 def _unlooked_warnings(rows: list[Any], request: Request, origin: Origin) -> list[str]:
     """The instruments whose prices stop early in the store, when they were not looked up live."""
-    early = [row for row in rows if _stops_early(row, request, date.fromisoformat(origin.until))]
-    if origin.unlooked is None or not early:
+    early = [] if origin.unlooked is None else _stopped(rows, request, date.fromisoformat(origin.until))
+    if not early:
         return []
     return [(f"Prices that stop early in the store and were not looked up live ({origin.unlooked}): {_stops(early)}. The "
              "test ends there, or takes the instrument for one that left the market and closes it at an assumed loss: if it "
