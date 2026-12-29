@@ -124,8 +124,9 @@ def quant_lab_status(folder: Path) -> dict[str, Any]:
 
 
 def quant_lab_up_to_date(folder: Path, ledger: Path) -> bool:
-    """Whether a completed run would answer the same today: the ledger holds as many tries of its idea as the run
-    counted. The bar a result must clear grows with them. False when either cannot be read."""
+    """Whether a completed run would answer the same today: the ledger holds as many tries as the run counted, of its
+    idea (the bar a result must clear grows with them) and in all (the answer says how many there were, and whether it
+    was the first). False when either cannot be read."""
     from quant_lab.backtest.result import load_strategy_result
     from quant_lab.backtest.search import SearchLedger, family_variant_keys
     from quant_lab.errors import QuantLabError
@@ -134,7 +135,9 @@ def quant_lab_up_to_date(folder: Path, ledger: Path) -> bool:
         counts = (load_strategy_result(folder / "result.json").search or {}).get("counts")
         if not counts:
             return False
-        return len(family_variant_keys(SearchLedger(ledger).entries(), counts["family"])) == counts["family_variants"]
+        entries = SearchLedger(ledger).entries()
+        return (len(family_variant_keys(entries, counts["family"])) == counts["family_variants"]
+                and len(family_variant_keys(entries, None)) == counts["ledger_variants"])
     except (QuantLabError, OSError, ValueError, KeyError) as exc:
         log.warning("backtest: the tries counted by a run could not be read (%s)", type(exc).__name__)
         return False
@@ -470,7 +473,7 @@ class JobRunner:
 
     def start(self, plan: Plan) -> str:
         """Start the plan and return its ``run_id``. A plan already running from the same sheet is that run; one
-        already completed too, as long as the idea had no other try since: its result would be the same. Run again
+        already completed too, as long as no other test was tried since: its result would be the same. Run again
         otherwise, which adds no try. ``[backtest_busy]`` when every place is taken."""
         shown = plan
         plan = self.store.get(plan.plan_id)  # this client's own, its files checked

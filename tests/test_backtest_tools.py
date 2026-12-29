@@ -572,6 +572,28 @@ async def test_many_live_instruments_ask_before_any_request(settings, market):
         assert ready["state"] == "ready" and len(market.calls) == 6
 
 
+async def test_a_test_asked_again_counts_the_ideas_tried_since_under_other_names(settings, tmp_path):
+    """The answer also says how many tests were recorded in all, and whether it was the first."""
+    file = price_file(tmp_path)
+
+    async def test(c, idea, days):
+        plan = await call(c, "prepare", signal={"model": {"name": "rule", "params": {
+            "long_when": f"close > average(close, {days})"}}}, file=file, instruments=["FUND"], idea_id=idea)
+        run = await call(c, "run", plan_id=plan["plan_id"], confirmed=True)
+        return plan, run, await finished(c, run["run_id"])
+
+    async with Client(build_server(settings)) as c:
+        first = await test(c, "trend", 5)
+        assert "first test in this ledger" in first[2]["text"]
+        for days in (6, 7, 8):
+            await test(c, f"trend-{days}", days)
+        plan, run, status = await test(c, "trend", 5)
+        assert "4 tests in all" in plan["recap"] and (plan["try_number"], plan["new_try"]) == (1, False)
+        assert run["state"] == "started" and run["run_id"] != first[1]["run_id"]
+        assert "4 tests in all" in status["text"] and "first test in this ledger" not in status["text"]
+        assert (await test(c, "trend", 5))[1]["run_id"] == run["run_id"]
+
+
 # --- prices that stop early in the store ---------------------------------------------------------------------------
 
 LISTED = [f"T{i}" for i in range(5)]

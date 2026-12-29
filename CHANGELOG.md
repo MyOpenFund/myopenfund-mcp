@@ -18,9 +18,9 @@ to its version and date. The upgrade notes of each release, with the commands to
 
 - `backtest_prepare`: asking again right after live prices failed to read (a provider's limit) reads again, instead of
   giving the same error a second time.
-- `backtest_run`: going back to an earlier version of an idea after other tries runs it again. It gave the answer of the
-  day it first ran, with fewer tries counted and so a lower bar to clear. When nothing changed, the earlier run is still
-  given, now said to be one (`state` `already_run`, `started_at`).
+- `backtest_run`: a test asked again after others were tried, versions of its idea or other ideas, is run again. It gave the
+  answer of the day it first ran, with fewer tries counted and so a lower bar to clear. When none was tried since, the
+  earlier run is still given, now said to be one (`state` `already_run`, `started_at`).
 - `backtest_prepare`: an instrument whose prices stop early in the store is looked up live whatever the length of the list.
   Above `MOF_BACKTEST_LIVE_WARN` names it was tested as delisted, without a question. The setting now counts the instruments
   that would be read live: above it the question comes first, and `store_only` answers "the store's prices as they are".
