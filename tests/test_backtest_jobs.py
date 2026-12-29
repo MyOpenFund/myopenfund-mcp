@@ -60,8 +60,8 @@ class Bench:
         self.pools.append(pool)
         return pool
 
-    def runner(self, pool, client=None):
-        return JobRunner(PlanStore(self.root, client), pool, read_status=read_status)
+    def runner(self, pool, client=None, up_to_date=lambda out, ledger: True):
+        return JobRunner(PlanStore(self.root, client), pool, read_status=read_status, up_to_date=up_to_date)
 
     def plan(self, mode, client=None, note=""):
         return PlanStore(self.root, client).save(f"# {mode}\n{note}", mode.ljust(64, "0"), self.source, "b" * 64,
@@ -255,6 +255,19 @@ def test_a_plan_running_or_completed_is_not_run_twice(bench):
     assert second == f"{plan.plan_id}-2" and finish(runner, second)["state"] == "completed"
 
 
+def test_a_completed_run_whose_answer_would_change_is_run_again(bench):
+    asked = []
+    runner = bench.runner(bench.pool(), up_to_date=lambda *paths: asked.append(paths) or False)
+    plan = bench.plan("waits")
+    first = runner.start(plan)
+    assert runner.start(plan) == first and asked == []  # still running: a second click
+    (runner.store.base / "go").touch()
+    finish(runner, first)
+    second = runner.start(plan)
+    assert second == f"{plan.plan_id}-2" and finish(runner, second)["state"] == "completed"
+    assert asked == [(runner.out_dir(first), runner.store.ledger)]
+
+
 def test_a_failed_run_may_be_run_again(bench):
     runner = bench.runner(bench.pool())
     plan = bench.plan("fails")
@@ -321,7 +334,8 @@ from test_backtest_jobs import Bench, STUB, read_status
 from myopenfund_mcp.backtest.jobs import JobPool, JobRunner
 from myopenfund_mcp.backtest.plans import PlanStore
 store = PlanStore({root!r}, None)
-runner = JobRunner(store, JobPool({root!r}, command=STUB, timeout_s={timeout}), read_status=read_status)
+runner = JobRunner(store, JobPool({root!r}, command=STUB, timeout_s={timeout}), read_status=read_status,
+                   up_to_date=lambda out, ledger: True)
 print(runner.start(store.get({plan!r})), flush=True)
 sys.stdin.read()
 """
@@ -465,3 +479,4 @@ def test_quant_labs_own_status_is_read(bench):
     assert runner.status(run_id)["state"] == "completed"
     real.write_status(out, "running", "nulls", 1, 4)  # its lock is held by nobody
     assert runner.status(run_id)["reason"] == "interrupted"
+    assert jobs.quant_lab_up_to_date(out, runner.store.ledger) is False  # no result to compare: run again

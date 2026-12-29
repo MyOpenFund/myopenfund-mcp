@@ -153,6 +153,36 @@ async def test_from_a_file_to_a_report(settings, tmp_path, caplog, monkeypatch):
     assert not [t for t in texts if KEY.encode() in t]
 
 
+async def test_an_earlier_version_asked_again_counts_the_tries_made_since(settings, tmp_path):
+    """The bar a result must clear grows with the tries of the idea: an answer of before them is not today's."""
+    file = price_file(tmp_path)
+
+    async def version(c, days):
+        plan = await call(c, "prepare", signal={"model": {"name": "rule", "params": {
+            "long_when": f"close > average(close, {days})"}}}, file=file, instruments=["FUND"], idea_id="trend")
+        run = await call(c, "run", plan_id=plan["plan_id"], confirmed=True)
+        assert run["run_id"].startswith(plan["plan_id"])
+        return plan, run, await finished(c, run["run_id"])
+
+    async with Client(build_server(settings)) as c:
+        first = await version(c, 5)
+        assert (first[1]["state"], first[2]["answer"]["try_number"]) == ("started", 1)
+        same = await version(c, 5)  # nothing changed since: the same run, said to be an earlier one
+        assert same[1]["run_id"] == first[1]["run_id"] and same[1]["state"] == "already_run"
+        when = first[2]["started_at"]
+        assert same[1]["started_at"] == when and when[:16].replace("T", " ") in same[1]["do_next"]
+        assert "is running" not in same[1]["do_next"] and "is running" in first[1]["do_next"]
+        for days in (6, 7, 8):
+            last = await version(c, days)
+        assert last[2]["answer"]["try_number"] == 4
+        plan, run, status = await version(c, 5)
+        assert (plan["try_number"], plan["new_try"]) == (4, False)
+        assert run["state"] == "started" and run["run_id"] != first[1]["run_id"]
+        assert status["answer"]["try_number"] == 4 and "4 tries" in status["text"]
+        assert (await version(c, 5))[1]["run_id"] == run["run_id"]  # and this one is today's
+        assert (await version(c, 8))[1]["run_id"] == last[1]["run_id"]
+
+
 async def test_the_answer_is_there_after_the_server_restarts(settings, tmp_path):
     async with Client(build_server(settings)) as c:
         plan = await call(c, "prepare", signal=RULE, file=price_file(tmp_path), instruments=["FUND"])

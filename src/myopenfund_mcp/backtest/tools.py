@@ -90,7 +90,8 @@ RUN = """Run a prepared test. Call it only after the person saw the recap of thi
 nothing may run that the person did not agree to; a question, a change or silence is not a yes.
 
 It starts the test and returns a run_id at once. Follow it with backtest_status. It takes no rule and no price: what \
-runs is the plan that was shown. This server may also ask the person itself."""
+runs is the plan that was shown. This server may also ask the person itself. When the same test was already run and its \
+answer is still the same, nothing starts: `state` is "already_run", and `do_next` says when it was run."""
 
 STATUS = """How a test is going, then its short answer. Give the run_id of backtest_run, or the plan_id of a \
 backtest_prepare that is still reading prices. It waits up to 15 seconds for the end. If the test is still running, \
@@ -229,10 +230,7 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
         asked = await _ask_person(ctx, store, plan, off_loop)
         if asked is not None:
             return asked
-        run_id = await off_loop(JobRunner(store, pool).start, plan)
-        return {"run_id": run_id, "plan_id": plan_id, "state": "started", "do_next": (
-            f"Tell the person the test is running. {QUITTING} Call backtest_status with this run_id for its progress and "
-            "its answer.")}
+        return await off_loop(_start, store, plan, pool)
 
     @tools.tool(auth=read, description=STATUS, annotations={
         "readOnlyHint": True, "destructiveHint": False, "openWorldHint": False})
@@ -314,6 +312,22 @@ async def _ask_person(ctx: Context, store: PlanStore, plan: Plan, off_loop) -> I
     if getattr(answer, "action", None) != "accept" or (answer.content or {}).get("answer") != YES:
         raise refusal
     return None
+
+
+def _start(store: PlanStore, plan: Plan, pool: JobPool) -> dict[str, Any]:
+    """Start a plan, or give the run that already answers it, said to be an earlier one."""
+    runner = JobRunner(store, pool)
+    before = runner.runs_of(plan.plan_id)
+    run_id = runner.start(plan)
+    result = {"run_id": run_id, "plan_id": plan.plan_id}
+    if run_id in before and (status := runner.status(run_id))["state"] == "completed":
+        when = f"{str(status['started_at'])[:16].replace('T', ' ')} UTC"
+        return {**result, "state": "already_run", "started_at": status["started_at"], "do_next": (
+            f"Tell the person that nothing was started: this same test was already run on {when}, and its answer is "
+            "still the same. Call backtest_status with this run_id for the answer.")}
+    return {**result, "state": "started", "do_next": (
+        f"Tell the person the test is running. {QUITTING} Call backtest_status with this run_id for its progress and "
+        "its answer.")}
 
 
 def _recap_of(store: PlanStore, plan: Plan) -> str:

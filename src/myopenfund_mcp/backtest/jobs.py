@@ -123,6 +123,23 @@ def quant_lab_status(folder: Path) -> dict[str, Any]:
     return observed_status(folder)
 
 
+def quant_lab_up_to_date(folder: Path, ledger: Path) -> bool:
+    """Whether a completed run would answer the same today: the ledger holds as many tries of its idea as the run
+    counted. The bar a result must clear grows with them. False when either cannot be read."""
+    from quant_lab.backtest.result import load_strategy_result
+    from quant_lab.backtest.search import SearchLedger, family_variant_keys
+    from quant_lab.errors import QuantLabError
+
+    try:
+        counts = (load_strategy_result(folder / "result.json").search or {}).get("counts")
+        if not counts:
+            return False
+        return len(family_variant_keys(SearchLedger(ledger).entries(), counts["family"])) == counts["family_variants"]
+    except (QuantLabError, OSError, ValueError, KeyError) as exc:
+        log.warning("backtest: the tries counted by a run could not be read (%s)", type(exc).__name__)
+        return False
+
+
 def lock_held(path: Path) -> bool | None:
     """Whether a live process holds the lock of an ``active`` file; None when this system cannot tell."""
     if fcntl is None:
@@ -444,14 +461,17 @@ class JobRunner:
     one per call, on the server's one ``pool``. The methods read and write files: call them in a worker thread."""
 
     def __init__(self, store: PlanStore, pool: JobPool,
-                 *, read_status: Callable[[Path], Mapping[str, Any]] = quant_lab_status):
+                 *, read_status: Callable[[Path], Mapping[str, Any]] = quant_lab_status,
+                 up_to_date: Callable[[Path, Path], bool] = quant_lab_up_to_date):
         self.store = store
         self.pool = pool
         self._read_status = read_status
+        self._up_to_date = up_to_date
 
     def start(self, plan: Plan) -> str:
-        """Start the plan and return its ``run_id``. A plan already running, or already completed from the same
-        sheet, is that run: its result would be the same. ``[backtest_busy]`` when every place is taken."""
+        """Start the plan and return its ``run_id``. A plan already running from the same sheet is that run; one
+        already completed too, as long as the idea had no other try since: its result would be the same. Run again
+        otherwise, which adds no try. ``[backtest_busy]`` when every place is taken."""
         shown = plan
         plan = self.store.get(plan.plan_id)  # this client's own, its files checked
         if plan.files != shown.files:  # another ``brief`` or label was saved under the same id meanwhile
@@ -464,8 +484,11 @@ class JobRunner:
                 numbers = self._numbers(plan.plan_id)
                 for number in reversed(numbers):
                     run_id = f"{plan.plan_id}-{number}"
-                    if (read_json(self.store.runs / run_id / JOB_FILE).get("sheet_sha256") == sheet
-                            and self.status(run_id)["state"] != "failed"):
+                    if read_json(self.store.runs / run_id / JOB_FILE).get("sheet_sha256") != sheet:
+                        continue
+                    state = self.status(run_id)["state"]
+                    if state == "running" or (state == "completed"
+                                              and self._up_to_date(self.out_dir(run_id), self.store.ledger)):
                         return run_id
                 if len(self.pool.going_on()) < self.pool.concurrency:
                     return self._launch(plan, sheet, f"{plan.plan_id}-{max(numbers, default=0) + 1}")

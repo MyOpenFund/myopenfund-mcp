@@ -1382,7 +1382,9 @@ runs without them (`server_info` reports `"backtest": "not installed"`).
   since its recap is `[plan_changed]`.
 - **Make money, or beat something.** The answer has both questions. `benchmark` names what to beat (`"SPY"` for the S&P 500): its
   prices are found with the others, and it is compared with, not bought, unless it is also in `instruments`.
-- **Tries are counted** per idea (`idea_id`), and per client over HTTP. The count is never removed.
+- **Tries are counted** per idea (`idea_id`), and per client over HTTP. The count is never removed. The bar a result must
+  clear grows with them: a test asked again after other tries of its idea is run again (it adds no try). With no other try
+  since, the run already made is given, `state` `already_run`, with its date.
 - **Prices**: the store first (`MOF_MARKET_SOURCE`), then live with the server's key, or the person's file. They are frozen
   with the plan: a new version of an idea reads nothing again, unless `refresh_data` is asked.
 - **Quitting the application stops a running test**, since its server stops with it. `backtest_status` then says so, and the plan
