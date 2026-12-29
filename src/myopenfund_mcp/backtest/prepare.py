@@ -82,7 +82,7 @@ YEARS_BEFORE = 6
 LOOKBACK_MARGIN = 1.1
 #: instruments up to which the answer lists where each one comes from; above, counts and the rows with a problem
 COVERAGE_ROWS = 30
-#: earlier ideas named when a call gives no idea_id
+#: earlier ideas on the same prices named when an idea is new
 IDEAS_NAMED = 5
 #: instruments whose prices stop early named in a warning or a question
 STOPS_NAMED = 10
@@ -162,7 +162,6 @@ class Request:
     costs_bp: float | None = None
     accept_slow: bool = False
     store_only: bool = False
-    named: bool = True  # False: the client gave no idea_id
 
     def read(self) -> tuple[str, ...] | None:
         """The names whose prices are needed: those of the test, and what it must beat. None: all those of the file."""
@@ -938,7 +937,7 @@ class Preparer:
                               "end": request.end, "end_by": request.period_by[1], "file": request.file and Path(request.file).name,
                               "origin": asdict(origin)}})
         warnings = _unlooked_warnings([rows[n] for n in dict.fromkeys([*names, *([beat] if beat else [])])], request, origin)
-        warnings += _history_warnings(history, plan, request, fresh)
+        warnings += _history_warnings(history, plan, fresh)
         if said.minutes * 60 > self.settings.backtest_timeout_s:
             warnings.append(f"This test may take longer than this server allows "
                             f"({self.settings.backtest_timeout_s} s): a shorter period would fit")
@@ -986,7 +985,7 @@ def _coverage(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {"coverage": rows, "coverage_counts": counts}
 
 
-def _history_warnings(history: list[Plan], plan: Plan, request: Request, fresh: bool) -> list[str]:
+def _history_warnings(history: list[Plan], plan: Plan, fresh: bool) -> list[str]:
     """What the client's earlier plans (newest first) say about this one: prices read again, or an idea that may be
     a new version of one it knows."""
     said = []
@@ -1003,7 +1002,7 @@ def _history_warnings(history: list[Plan], plan: Plan, request: Request, fresh: 
         elif file and not same and (was := _asked(before)) and file != was["origin"]["file_sha256"]:
             said.append("The person's file changed since the last version, so it was read again: this counts as a new "
                         "try, even with the same rule")
-    elif not request.named:
+    else:  # a new idea, named or not
         def on(details: Mapping[str, Any]) -> tuple:
             return details.get("file"), sorted(details["instruments"] or ())
 

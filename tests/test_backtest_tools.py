@@ -605,7 +605,8 @@ async def test_an_instrument_that_stops_early_in_the_store_is_looked_up_live_in_
         assert "assumed return" not in plan["recap"]
         market.gone = {"T0"}  # it did leave the market: the provider has no more, so nothing is left to say
         plan = await call(c, "prepare", idea_id="gone", refresh_data=True, **ask)
-        assert live_reads(market) == ["T0", "T0"] and plan["warnings"] == [] and "assumed return" in plan["recap"]
+        assert live_reads(market) == ["T0", "T0"] and "assumed return" in plan["recap"]
+        assert not [w for w in plan["warnings"] if "T0" in w]
 
 
 async def test_more_live_reads_than_agreed_ask_first_and_the_store_may_be_kept(stale, market):
@@ -979,6 +980,19 @@ async def test_an_idea_without_its_id_is_warned_about(settings, tmp_path, market
         assert "own" in lost["warnings"][0]
         same = await call(c, "prepare", signal=other, file=file, instruments=["FUND"])  # the same request
         assert same["idea_id"] == lost["idea_id"]
+
+
+async def test_a_new_name_on_the_same_prices_is_warned_about(settings, market):
+    """The descriptions ask for a name each time: the usual way to lose the count of the earlier tries."""
+    market.live = {"SPY", "QQQ"}
+    other = {"model": {"name": "rule", "params": {"long_when": "close > average(close, 9)"}}}
+    async with Client(build_server(settings)) as c:
+        assert (await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="trend"))["warnings"] == []
+        (warning,) = (await call(c, "prepare", signal=other, instruments=["SPY"], idea_id="trend-b"))["warnings"]
+        assert "trend" in warning and "idea_id" in warning and "trend-b" not in warning
+        assert (await call(c, "prepare", signal=RULE, idea_id="trend-b"))["warnings"] == []  # known by now
+        assert (await call(c, "prepare", signal=other, idea_id="trend"))["warnings"] == []
+        assert (await call(c, "prepare", signal=RULE, instruments=["QQQ"], idea_id="else"))["warnings"] == []
 
 
 async def test_reading_again_counts_only_when_the_prices_changed(settings, market):

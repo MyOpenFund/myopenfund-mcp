@@ -215,8 +215,8 @@ def build_backtest_toolset(settings: Settings, pool: JobPool, preparer: Preparer
         request = Request(
             idea_id=idea_id or new_idea_id(signal, portfolio, names, file), signal=signal, portfolio=portfolio,
             schedule=schedule, other=other, benchmark=beat, brief=brief, instruments=names, file=file, columns=columns,
-            named=idea_id is not None, currency=currency, trust_splits=trust_splits, start=start and start.isoformat(),
-            end=end and end.isoformat(), costs_bp=costs_bp, accept_slow=accept_slow, store_only=store_only)
+            currency=currency, trust_splits=trust_splits, start=start and start.isoformat(), end=end and end.isoformat(),
+            costs_bp=costs_bp, accept_slow=accept_slow, store_only=store_only)
         store = mine()
         await off_loop(pool.prune_if_due)
         result = await off_loop(preparer.prepare, store, request, refresh=refresh_data, limiter=slow)
