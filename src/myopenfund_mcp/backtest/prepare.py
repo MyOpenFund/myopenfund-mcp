@@ -360,11 +360,16 @@ class _Read:
         self.users = 2
         self.shelf: Path | None = None  # today's instruments already read for this client, the half in use
         self.shelved: set[str] = set()
+        # a read asked to be fresh takes nothing read before it was asked, also when it goes on after a stop
+        self.fresh_since = 0.0
+        if fresh:
+            asked = read_json(folder / READ_FILE).get("fresh_since")
+            self.fresh_since = asked if isinstance(asked, float) and asked > 0 else time.time()
 
     def write(self, state: str) -> None:
         write_json(self.folder / READ_FILE, {
             "read_id": self.folder.name, "idea_id": self.request.idea_id, "origin": asdict(self.origin),
-            "state": state, "done": self.done, "total": self.total, "note": self.note})
+            "state": state, "done": self.done, "total": self.total, "note": self.note, "fresh_since": self.fresh_since})
 
 
 class Preparer:
@@ -724,9 +729,6 @@ class Preparer:
         if self.settings.market_source == "store":
             freeze("store")
             return keep_store(STORE_ONLY)
-        if read.live:  # after a pause at the provider's limit: what was read before it is in the folder
-            freeze("live" if prices is None else "auto")
-            return None
         live, stopped = names, []
         if prices is not None:
             found = {c.asked: c for c in freeze("store").coverage}
@@ -774,19 +776,19 @@ class Preparer:
     @staticmethod
     def _open_shelf(read: _Read, half: str) -> set[str]:
         """Give a read what this client read today over the same years, one instrument at a time as quant-lab saves
-        them, so that a list with one more asks for that one only. The names it holds. A read asked to be fresh takes
-        nothing. Another day's shelf is removed: its prices end too early."""
+        them, so that a list with one more asks for that one only, and a read that stopped goes on. The names taken. A
+        read asked to be fresh takes only what was read since. Another day's shelf is removed: its prices end too early."""
         shelves = make_dir(read.store.root, read.store.base / "parts")
         for old in shelves.iterdir():
             if not old.name.startswith(read.origin.until):
                 shutil.rmtree(old, ignore_errors=True)
         read.shelf = make_dir(read.store.root, shelves / f"{read.origin.until}_{read.origin.since}" / half)
-        if read.fresh:
-            return set()
         parts, names = read.folder / DATA / PARTS, set()
         parts.mkdir(mode=0o700, parents=True, exist_ok=True)
         for file in read.shelf.iterdir():
             with contextlib.suppress(OSError):
+                if file.stat().st_mtime < read.fresh_since:
+                    continue
                 if not (parts / file.name).exists():
                     link_or_copy(file, parts / file.name)
                 row = read_json(file).get("row") if file.suffix == ".json" else None

@@ -695,6 +695,44 @@ async def test_a_version_that_ends_after_the_stores_prices_looks_them_up(stale, 
         assert live_reads(market) == ["T0"]
 
 
+@pytest.mark.parametrize("accept_slow", [True, False])
+async def test_a_refresh_stopped_at_the_providers_limit_goes_on_where_it_was(stale, market, monkeypatch, accept_slow):
+    """Everything is read again, once: by itself after the pause, or when the person asks again."""
+    stale = Settings(**{**vars(stale), "backtest_live_warn": 40})
+    monkeypatch.setattr(prepare_module, "LIMIT_RETRY_S", 0.2)
+    ask = {"signal": RULE, "instruments": LISTED, "idea_id": "i", "accept_slow": accept_slow}
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        await call(c, "prepare", **ask)
+        assert live_reads(market) == LISTED
+        market.limit = 2
+        if accept_slow:
+            monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 0.1)
+            reading = await call(c, "prepare", refresh_data=True, **ask)
+            with anyio.fail_after(20):
+                while not (await call(c, "status", plan_id=reading["plan_id"]))["note"]:
+                    await anyio.sleep(0.05)
+            market.limit = None
+            with anyio.fail_after(30):
+                while (now := await call(c, "status", plan_id=reading["plan_id"]))["state"] == "reading_prices":
+                    await anyio.sleep(0.05)
+        else:
+            assert (await refused(c, "prepare", refresh_data=True, **ask)).startswith("[provider_limit]")
+            market.limit = None
+            now = await call(c, "prepare", refresh_data=True, **ask)
+        assert now["state"] == "ready" and live_reads(market) == sorted(LISTED * 2)
+
+
+async def test_a_refresh_takes_nothing_of_a_read_that_stopped_before_it(stale, market):
+    stale = Settings(**{**vars(stale), "backtest_live_warn": 40})
+    ask = {"signal": RULE, "instruments": LISTED, "idea_id": "i"}
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        market.limit = 2
+        assert (await refused(c, "prepare", **ask)).startswith("[provider_limit]")
+        market.limit = None
+        assert (await call(c, "prepare", refresh_data=True, **ask))["state"] == "ready"
+        assert live_reads(market) == ["T0", "T0", "T1", "T1", "T2", "T3", "T4"]
+
+
 @pytest.mark.parametrize(("last", "others", "end", "early"), [
     ("2026-06-08", "2026-06-16", None, True),  # five sessions between the two: quant-lab takes it for delisted
     ("2026-06-09", "2026-06-16", None, False),
