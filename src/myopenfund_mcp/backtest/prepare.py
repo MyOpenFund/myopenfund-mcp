@@ -11,6 +11,9 @@ no text of a client is ever read there.
 what the person changed is a new try. Prices are read again when asked (``refresh_data``), when the version needs
 an instrument or years that were not read, and when the person's own file changed.
 
+**An instrument whose prices stop early in the store is looked up live** before a test takes it for one that left the
+market, however long the list. When it is not (no key, a refusal, the person's choice), a warning names it.
+
 **A read may be long** (a free key gives 50 instruments an hour). It runs in a thread; the call waits for it
 ``PREPARE_WAIT_S`` seconds, then answers with an id to follow. What was read is kept in ``reads/<id>/``, so a read
 that stopped goes on where it was."""
@@ -79,8 +82,10 @@ YEARS_BEFORE = 6
 LOOKBACK_MARGIN = 1.1
 #: instruments up to which the answer lists where each one comes from; above, counts and the rows with a problem
 COVERAGE_ROWS = 30
-#: earlier ideas named when a call gives no idea_id
+#: earlier ideas on the same prices named when an idea is new
 IDEAS_NAMED = 5
+#: instruments whose prices stop early named in a warning or a question
+STOPS_NAMED = 10
 #: days a store's prices may start after they are needed, or end before today, and still do without a live read
 STORE_EDGE_DAYS = 10
 #: share of missing sessions above which quant-lab looks live for what a store holds
@@ -100,6 +105,9 @@ DRAFT_MAX_CHARS = 20_000
 IDEA_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}")
 ASK_ID = re.compile(r"prep-[0-9a-f]{16}")
 DATA, PARTS, CHARGED = "data", "parts", "charged.json"  # parts: where quant-lab saves each instrument
+#: the two halves of a day's shelf: what was read from the store alone, and what was settled with the provider at hand
+#: (the store may still have given the prices)
+STORED, LOOKED = "stored", "looked"
 #: variables of the server whose value never leaves it, whatever an error quotes; values shorter than this are left
 SECRET_NAME = re.compile(r"KEY|TOKEN|PASSWORD|PASSWD|SECRET|CREDENTIAL", re.IGNORECASE)
 SECRET_MIN_CHARS = 6
@@ -120,6 +128,13 @@ SHOW = ("Copy `recap` to the person, every line from the first to the question t
         "exactly what will run. Its line \"Ask for the details to see every setting.\" is written to the person: copy it too, and give "
         "`details` when they do ask. Then wait for their answer. Call backtest_run with this plan_id and confirmed=true only after they say yes to this recap. If they change "
         "anything, call backtest_prepare again with the same idea_id.")
+#: why what stops early in the store was not looked up live, as the warning says it; and the store that was enough then
+STORE_ONLY = "this server reads its store only"
+NO_KEY = "this server has no key to read live prices"
+KEY_REFUSED = "the provider refused this server's key"
+USED_UP = "today's live reads are used up on this server"
+CHOSEN = "the store's prices were chosen as they are"
+ENOUGH = "not needed"
 ASK = "Ask the person the `questions`, then call backtest_prepare again with the same idea_id. No plan is ready yet."
 READING = ("The prices are being read. Tell the person how far it is, and call backtest_status with this plan_id "
            "later: it gives the recap once they are read. Nothing runs meanwhile.")
@@ -146,7 +161,7 @@ class Request:
     period_by: tuple[str, str] = ("person", "person")
     costs_bp: float | None = None
     accept_slow: bool = False
-    named: bool = True  # False: the client gave no idea_id
+    store_only: bool = False
 
     def read(self) -> tuple[str, ...] | None:
         """The names whose prices are needed: those of the test, and what it must beat. None: all those of the file."""
@@ -158,13 +173,15 @@ class Request:
 @dataclass(frozen=True)
 class Origin:
     """What a frozen folder was read from: whether a later version of the idea can use it again. ``since`` is the
-    first day asked, ``until`` the day of the read."""
+    first day asked, ``until`` the day of the read. ``unlooked``: why the store's prices were not looked up live (a
+    reason above), None when they were, or when no store was read."""
 
     instruments: tuple[str, ...] | None
     file_sha256: str | None
     options: str
     since: str
     until: str
+    unlooked: str | None = None
 
     @classmethod
     def of(cls, body: Any) -> Origin:
@@ -172,9 +189,9 @@ class Origin:
         try:
             names = body["instruments"]
             made = cls(None if names is None else tuple(names), body["file_sha256"], body["options"], body["since"],
-                       body["until"])
+                       body["until"], body.get("unlooked"))
             date.fromisoformat(made.since), date.fromisoformat(made.until)
-        except (KeyError, TypeError) as exc:
+        except (KeyError, TypeError, AttributeError) as exc:
             raise ValueError(f"not an origin ({type(exc).__name__})") from None
         return made
 
@@ -339,13 +356,18 @@ class _Read:
         self.error: Exception | None = None
         self.live = self.holds_a_call = self.planned = False
         self.users = 2
-        self.shelf: Path | None = None  # today's instruments already read for this client
+        self.shelf: Path | None = None  # today's instruments already read for this client, the half in use
         self.shelved: set[str] = set()
+        # a read asked to be fresh takes nothing read before it was asked, also when it goes on after a stop
+        self.fresh_since = 0.0
+        if fresh:
+            asked = read_json(folder / READ_FILE).get("fresh_since")
+            self.fresh_since = asked if isinstance(asked, float) and asked > 0 else time.time()
 
     def write(self, state: str) -> None:
         write_json(self.folder / READ_FILE, {
             "read_id": self.folder.name, "idea_id": self.request.idea_id, "origin": asdict(self.origin),
-            "state": state, "done": self.done, "total": self.total, "note": self.note})
+            "state": state, "done": self.done, "total": self.total, "note": self.note, "fresh_since": self.fresh_since})
 
 
 class Preparer:
@@ -385,7 +407,8 @@ class Preparer:
                 return result
             read = self._start(store, request, origin, refresh)
             read.finished.wait(PREPARE_WAIT_S)
-            if isinstance(read.error, _Ask) and request.accept_slow:  # it had asked just before this call joined it
+            # it had asked just before this call joined it
+            if isinstance(read.error, _Ask) and (request.accept_slow or request.store_only):
                 read.ended.wait(PREPARE_WAIT_S)
                 self._leave(read, planned=False)
                 read = self._start(store, request, origin, refresh)
@@ -526,8 +549,13 @@ class Preparer:
         if request.end and _traded_since(have.until, min(request.end, _today().isoformat())):
             return False
         try:
-            found = {c.asked for c in load_frozen(folder).coverage if c.found}
+            coverage = load_frozen(folder).coverage
         except QuantLabError:  # damaged: read again
+            return False
+        found = {c.asked for c in coverage if c.found}
+        # the store was enough for a version that ended before its prices: this one ends later
+        if have.unlooked == ENOUGH and _stopped(
+                [c for c in coverage if c.asked in (want.instruments or ())], request, date.fromisoformat(have.until)):
             return False
         return set(want.instruments or ()) <= found if want.instruments is not None else bool(found)
 
@@ -677,59 +705,97 @@ class Preparer:
                 opened.close()
 
     def _freeze_market(self, read: _Read, connect, prices) -> None:
-        """The store first. When it holds every instrument over the years needed, nothing is read live."""
+        """The store first. When it holds every instrument over the years needed, nothing is read live. One whose prices
+        stop early there is looked up live, or its store's prices are kept with the reason (``Origin.unlooked``)."""
+        from quant_lab.errors import QuantLabError
+
         request, out = read.request, read.folder / DATA
         names, warn = list(read.origin.instruments), self.settings.backtest_live_warn
         since, today = date.fromisoformat(read.origin.since), date.fromisoformat(read.origin.until)
 
-        ready = self._open_shelf(read)
-
         def freeze(mode: str):
             read.done, read.total = 0, len(names)
+            self._open_shelf(read, STORED if mode == "store" else LOOKED)
             return connect.freeze_market(names, since, today, out, mode=mode, store=prices, adapter=self._adapter,
                                          progress=lambda done, total: self._progress(read, done, total))
 
+        def keep_store(why: str) -> None:
+            """The answer is what ``freeze("store")`` wrote."""
+            read.origin = replace(read.origin, unlooked=why)
+
+        read.origin = replace(read.origin, unlooked=None)
         if self.settings.market_source == "store":
             freeze("store")
-            return
-        live = names
+            return keep_store(STORE_ONLY)
+        live, stopped = names, []
         if prices is not None:
             found = {c.asked: c for c in freeze("store").coverage}
+            if request.store_only:
+                return keep_store(CHOSEN)
             lacking = [n for n in names if not found[n].found]
-            short = [n for n in names if n not in lacking and not self._enough(found[n], request, today)]
-            if not lacking and (not short or len(names) > warn):
-                return
+            early = _stopped(list(found.values()), request, today)
+            short = [n for n in names if n not in lacking and (found[n] in early or not self._starts(found[n], request))]
+            # a later start is said in the recap and assumes nothing: a long list keeps the store's
+            if not lacking and not early and (not short or len(names) > warn):
+                return keep_store(ENOUGH)
+            stopped = [] if lacking else early  # the store could do, with a warning
+            if stopped and not self._has_key():
+                return keep_store(NO_KEY)
             # quant-lab goes live for what the store does not hold over all the years asked
             live = [n for n in names if n in lacking or n in short or not self._whole(found[n], since)]
+        ready = self._open_shelf(read, LOOKED)
         live = [n for n in live if n not in ready]
         if len(live) > warn and not read.accept_slow:
-            raise _Ask(_slow_question(connect.live_estimate(len(live)), len(live)))
+            # without a start, the years asked go back to EARLIEST: few stores do
+            far = 0 if request.start or prices is None else sum(
+                n not in lacking and n not in short and not self._reaches(found[n], since) for n in live)
+            raise _Ask(_slow_question(connect.live_estimate(len(live)), len(live), stopped, far))
         self._take_live_place(read)
-        self._charge(read, live)
-        freeze("live" if prices is None else "auto")
+        try:
+            self._charge(read, live)
+        except ToolError:
+            if not stopped:
+                raise
+            return keep_store(USED_UP)
+        try:
+            freeze("live" if prices is None else "auto")
+        except QuantLabError as exc:
+            if exc.code != "bad_key" or not stopped:
+                raise
+            freeze("store")
+            return keep_store(KEY_REFUSED)
+        return None
 
-    def _open_shelf(self, read: _Read) -> set[str]:
+    def _has_key(self) -> bool:
+        """Whether quant-lab can read live: it asks market-data's own default provider."""
+        from market_data.api import DEFAULT_LIVE_SOURCE
+
+        from ..market.tools import KEY_ENVS
+
+        return self._adapter is not None or bool(os.environ.get(KEY_ENVS[DEFAULT_LIVE_SOURCE], "").strip())
+
+    @staticmethod
+    def _open_shelf(read: _Read, half: str) -> set[str]:
         """Give a read what this client read today over the same years, one instrument at a time as quant-lab saves
-        them, so that a list with one more asks for that one only. The names already read live. A read asked to be
-        fresh takes nothing. Another day's shelf is removed: its prices end too early."""
+        them, so that a list with one more asks for that one only, and a read that stopped goes on. The names taken. A
+        read asked to be fresh takes only what was read since. Another day's shelf is removed: its prices end too early."""
         shelves = make_dir(read.store.root, read.store.base / "parts")
-        read.shelf = shelves / f"{read.origin.until}_{read.origin.since}"
         for old in shelves.iterdir():
             if not old.name.startswith(read.origin.until):
                 shutil.rmtree(old, ignore_errors=True)
-        read.shelf.mkdir(mode=0o700, exist_ok=True)
-        if read.fresh:
-            return set()
-        parts, live = read.folder / DATA / PARTS, set()
+        read.shelf = make_dir(read.store.root, shelves / f"{read.origin.until}_{read.origin.since}" / half)
+        parts, names = read.folder / DATA / PARTS, set()
         parts.mkdir(mode=0o700, parents=True, exist_ok=True)
         for file in read.shelf.iterdir():
             with contextlib.suppress(OSError):
+                if file.stat().st_mtime < read.fresh_since:
+                    continue
                 if not (parts / file.name).exists():
                     link_or_copy(file, parts / file.name)
                 row = read_json(file).get("row") if file.suffix == ".json" else None
-                if isinstance(row, Mapping) and str(row.get("origin", "")).startswith("live:"):
-                    live.add(row.get("asked"))
-        return live
+                if isinstance(row, Mapping):
+                    names.add(row.get("asked"))
+        return names
 
     @staticmethod
     def _shelve(read: _Read) -> None:
@@ -780,16 +846,18 @@ class Preparer:
 
     @staticmethod
     def _whole(row, since: date) -> bool:
-        return (row.found and row.first <= since + timedelta(days=STORE_EDGE_DAYS)
-                and row.missing_sessions <= STORE_MISSING_SHARE * row.sessions)
+        return Preparer._reaches(row, since) and row.missing_sessions <= STORE_MISSING_SHARE * row.sessions
 
     @staticmethod
-    def _enough(row, request: Request, today: date) -> bool:
+    def _reaches(row, since: date) -> bool:
+        return row.found and row.first <= since + timedelta(days=STORE_EDGE_DAYS)
+
+    @staticmethod
+    def _starts(row, request: Request) -> bool:
+        """Whether an instrument's prices start early enough for the start asked."""
         edge = timedelta(days=STORE_EDGE_DAYS)
-        needed = date.fromisoformat(request.end) if request.end else today
         before = timedelta(days=math.ceil(signal_lookback(request.signal) * 365.25 / 252))
-        starts = request.start is None or row.first <= date.fromisoformat(request.start) - before + edge
-        return starts and row.last >= min(needed, today) - edge
+        return request.start is None or row.first <= date.fromisoformat(request.start) - before + edge
 
     def _progress(self, read: _Read, done: int, total: int) -> None:
         if self._closing.is_set():
@@ -875,7 +943,8 @@ class Preparer:
                               "start": request.start, "start_by": request.period_by[0],
                               "end": request.end, "end_by": request.period_by[1], "file": request.file and Path(request.file).name,
                               "origin": asdict(origin)}})
-        warnings = _history_warnings(history, plan, request, fresh)
+        warnings = _unlooked_warnings([rows[n] for n in dict.fromkeys([*names, *([beat] if beat else [])])], request, origin)
+        warnings += _history_warnings(history, plan, fresh)
         if said.minutes * 60 > self.settings.backtest_timeout_s:
             warnings.append(f"This test may take longer than this server allows "
                             f"({self.settings.backtest_timeout_s} s): a shorter period would fit")
@@ -923,7 +992,7 @@ def _coverage(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return {"coverage": rows, "coverage_counts": counts}
 
 
-def _history_warnings(history: list[Plan], plan: Plan, request: Request, fresh: bool) -> list[str]:
+def _history_warnings(history: list[Plan], plan: Plan, fresh: bool) -> list[str]:
     """What the client's earlier plans (newest first) say about this one: prices read again, or an idea that may be
     a new version of one it knows."""
     said = []
@@ -940,7 +1009,7 @@ def _history_warnings(history: list[Plan], plan: Plan, request: Request, fresh: 
         elif file and not same and (was := _asked(before)) and file != was["origin"]["file_sha256"]:
             said.append("The person's file changed since the last version, so it was read again: this counts as a new "
                         "try, even with the same rule")
-    elif not request.named:
+    else:  # a new idea, named or not
         def on(details: Mapping[str, Any]) -> tuple:
             return details.get("file"), sorted(details["instruments"] or ())
 
@@ -951,12 +1020,46 @@ def _history_warnings(history: list[Plan], plan: Plan, request: Request, fresh: 
     return said
 
 
-def _slow_question(estimate, n: int) -> str:
+def _stopped(rows: list[Any], request: Request, today: date) -> list[Any]:
+    """The instruments whose prices stop early: well before the end asked, or, closer to it, long enough before the
+    others' for a test to take them for delisted."""
+    from quant_lab.backtest.universe import DelistingPolicy
+    from quant_lab.connect.market import CALENDAR
+    from quant_lab.pit.calendar import TradingCalendar
+
+    rows = [row for row in rows if row.found]
+    needed = min(date.fromisoformat(request.end), today) if request.end else today
+    ends, calendar = min(needed, max((row.last for row in rows), default=needed)), TradingCalendar(CALENDAR)
+    return [row for row in rows if row.last < needed - timedelta(days=STORE_EDGE_DAYS)
+            or calendar.sessions_strictly_between(row.last, ends) >= DelistingPolicy().stale_sessions]
+
+
+def _stops(rows: list[Any]) -> str:
+    """Each instrument with its last price."""
+    more = f" and {len(rows) - STOPS_NAMED} more" if len(rows) > STOPS_NAMED else ""
+    return ", ".join(f"{row.asked} ({row.last})" for row in rows[:STOPS_NAMED]) + more
+
+
+def _unlooked_warnings(rows: list[Any], request: Request, origin: Origin) -> list[str]:
+    """The instruments whose prices stop early in the store, when they were not looked up live."""
+    early = [] if origin.unlooked is None else _stopped(rows, request, date.fromisoformat(origin.until))
+    if not early:
+        return []
+    return [(f"Prices that stop early in the store and were not looked up live ({origin.unlooked}): {_stops(early)}. The "
+             "test ends there, or takes the instrument for one that left the market and closes it at an assumed loss: if it "
+             "still trades, the result can be wrong")]
+
+
+def _slow_question(estimate, n: int, stopped: list[Any], far: int) -> str:
+    """``far``: how many of the ``n`` are read only because no start was given."""
     beyond = (f" {estimate.beyond_month} of them go beyond what a free key gives in a month." if estimate.beyond_month
               else "")
-    return (f"{n} instruments would be read live. With a free key {estimate.fits_now} fit now and the rest takes about "
+    why = (f", {far} of them only because their history in the store starts after {EARLIEST.year}: giving a start date avoids "
+           f"it where the store goes back {YEARS_BEFORE} years before that date" if far else "")
+    return (f"{n} instruments would be read live{why}. With a free key {estimate.fits_now} fit now and the rest takes about "
             f"{estimate.minutes} minutes in all; a paid key is faster.{beyond} Go on (accept_slow=true), or shorten "
-            "the list?")
+            "the list?" + (f" Or test on the store's prices as they are (store_only=true): those of {_stops(stopped)} stop early, "
+                           "and the test may take them for instruments that left the market." if stopped else ""))
 
 
 def _missing_questions(missing: list[str], asked: int, rows: Mapping[str, Any], origin: Origin) -> list[str]:

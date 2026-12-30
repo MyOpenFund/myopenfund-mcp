@@ -922,10 +922,11 @@ Example call and result (text shortened):
   collection until the orchestrator's `sync-metadata` has run), and an unknown precision is read as a day.
 - **Texts from an open dataset.** A hit whose text was not taken from the authority itself but from an open
   dataset (the payload has `markdown_source`: the older 10-Ks of company-corpus) has three more fields:
-  `text_origin` (`dataset`, the `attribution` its licence asks for, and `exact`: the text is proven equal to
-  the one the dataset publishes), `source_url` (the page of the original) and `warning`, a sentence to pass on
-  when the text is not proven, else `null`. Its `citation` ends with ` [text: <attribution>]`. Other hits do
-  not have these fields.
+  `text_origin` (`dataset`, the `attribution` its licence asks for, and `exact`: the text is identical to
+  the dataset's text, not to the original page), `source_url` (the page of the original) and `warning`, a
+  sentence to pass on: check figures in the original, because a figure can be glued to its footnote number
+  (450,000 with note 1 reads 450,0001); it is stronger when the text is not proven identical. Its `citation`
+  ends with ` [text: <attribution>]`. Other hits do not have these fields.
 - **Pages.** `page` is the page the passage starts on **as a reader counts it: the first page is 1** (the
   collection stores pages from 0; the server adds one). It is `null` for a document without pages, and the
   `citation` then has no page part. `citation` is `<title> (<source_code> <doc_type>, <date>), p. <page>`,
@@ -1374,7 +1375,7 @@ runs without them (`server_info` reports `"backtest": "not installed"`).
 | `backtest_prepare` | act | Completes the idea with defaults, finds and freezes the prices, returns `recap` and a `plan_id`; or `questions` when only the person can settle something; or, when prices take long to read, an id to follow. Runs nothing. |
 | `backtest_run` | act | Starts the test of a `plan_id`, with `confirmed=true` once the person said yes to its recap. It takes no rule and no price: what runs is what was shown. |
 | `backtest_status` | read | Progress, then the short answer: `text` to show, `answer` with its figures. |
-| `backtest_report` | read | The full page: opened in the browser over stdio (`MOF_BACKTEST_OPEN`), the resource `backtest://<run_id>/report.html` over HTTP. |
+| `backtest_report` | read | The full page: opened in the browser over stdio (`MOF_BACKTEST_OPEN`), the resource `backtest://<run_id>/report.html` over HTTP, for the model to read and summarise. |
 
 - **A yes is needed, and cannot always be proved.** When the client can put a question to the person (MCP elicitation), the
   server asks it itself, with the recap of the stored plan. Otherwise it relies on the model waiting for the answer.
@@ -1382,9 +1383,17 @@ runs without them (`server_info` reports `"backtest": "not installed"`).
   since its recap is `[plan_changed]`.
 - **Make money, or beat something.** The answer has both questions. `benchmark` names what to beat (`"SPY"` for the S&P 500): its
   prices are found with the others, and it is compared with, not bought, unless it is also in `instruments`.
-- **Tries are counted** per idea (`idea_id`), and per client over HTTP. The count is never removed.
+- **Tries are counted** per idea (`idea_id`), and per client over HTTP. The count is never removed. The bar a result must
+  clear grows with them, and the answer says how many tests there were in all: a test asked again after others were tried is
+  run again (it adds no try). With none since, the run already made is given, `state` `already_run`, with its date.
 - **Prices**: the store first (`MOF_MARKET_SOURCE`), then live with the server's key, or the person's file. They are frozen
   with the plan: a new version of an idea reads nothing again, unless `refresh_data` is asked.
+- **Prices that stop early in the store** (more than 10 days before the test ends, or five sessions before the others') are
+  looked up live before the test takes the instrument for one that left the market, however long the list. Above
+  `MOF_BACKTEST_LIVE_WARN` instruments to read live, the person is asked first and may keep the store's prices
+  (`store_only`); without a start date, the names whose stored history starts after 1980 are read too. When prices are not
+  looked up (that choice, no key or a refused one, the day's allowance, `MOF_MARKET_SOURCE=store`), `warnings` names the
+  instruments and their last day.
 - **Quitting the application stops a running test**, since its server stops with it. `backtest_status` then says so, and the plan
   can be run again.
 - **For several clients** (HTTP), each has its own plans, runs and count, its folder of price files, one live read at a time and
@@ -1639,7 +1648,7 @@ or empty variable takes its default; a bad value stops the server at start, nami
 | `MOF_MARKET_MAX_INSTRUMENTS` | `10` | Instruments per `market_prices` call (1-100); more is refused. |
 | `MOF_MARKET_MAX_ROWS` | `5000` | Rows per `market_prices` result (1-1000000); more is refused, never cut (`MOF_MCP_MAX_RESULT_CHARS` applies too). |
 | `MOF_MARKET_LIVE_TIMEOUT_S` | `60` | Time budget of one live market-data fetch, in seconds (1-3600); then `[timeout]`. A wait the provider's budget asks for beyond the time left is `[limit_exceeded]` at once, never slept. |
-| `MOF_BACKTEST_DIR` | the user's data folder | Absolute path of the plans, runs, reports and counts of tries of the `[backtest]` extra. Default: `~/.local/share/myopenfund-mcp/backtest` on Linux (or `$XDG_DATA_HOME`), `~/Library/Application Support/myopenfund-mcp/backtest` on macOS, `%LOCALAPPDATA%` on Windows. Over HTTP each client has its own sub-folder and its own count of tries. Use a local disk: the runs are followed through file locks. |
+| `MOF_BACKTEST_DIR` | the user's data folder | Absolute path of the plans, runs, reports and counts of tries of the `[backtest]` extra. Default: `~/.local/share/myopenfund-mcp/backtest` on Linux (or `$XDG_DATA_HOME`), `~/Library/Application Support/myopenfund-mcp/backtest` on macOS, `%LOCALAPPDATA%` on Windows. Over HTTP each client has its own sub-folder and its own count of tries. Use a local disk: the runs are followed through file locks. In a container, use a volume the server's user can write: the count of tries lives there and is lost with the container otherwise. The folder is created at start; when it cannot be written, `server_info` says so and the four tools are not served. |
 | `MOF_BACKTEST_DATA_DIR` | unset | Absolute path of the folder a caller's own price files are read from. Unset, no file is read over HTTP; over stdio the local user may name any file by its absolute path. Over HTTP each client reads the sub-folder named exactly after its id in `MOF_MCP_TOKENS`, and `shared/`, which is for all; create them yourself (a client called `shared` has no folder of its own). Any other file, links followed, is `[file_not_allowed]`. |
 | `MOF_BACKTEST_CONCURRENCY` | `1` | Backtests running at once, all clients together (1-64); one more is `[backtest_busy]`, never queued. |
 | `MOF_BACKTEST_TIMEOUT_S` | `3600` | Seconds after which a backtest still running is stopped, and its status says so (1-604800). |

@@ -10,13 +10,32 @@ to its version and date. The upgrade notes of each release, with the commands to
 ### Added
 
 - `rag_search` says when a text comes from an open dataset and not from the authority itself: `text_origin`
-  (dataset, credit, whether the text is proven exact), `source_url`, and a `warning` to check figures in the original
-  when it is not proven. The `citation` then ends with the credit. Other hits do not change.
+  (dataset, credit, and `exact`: identical to the dataset's text), `source_url`, and a `warning` to check figures in the
+  original, stronger when the text is not proven identical. The `citation` then ends with the credit. Other hits do not
+  change.
 
 ### Fixed
 
 - `backtest_prepare`: asking again right after live prices failed to read (a provider's limit) reads again, instead of
   giving the same error a second time.
+- `backtest_run`: a test asked again after others were tried, versions of its idea or other ideas, is run again. It gave the
+  answer of the day it first ran, with fewer tries counted and so a lower bar to clear. When none was tried since, the
+  earlier run is still given, now said to be one (`state` `already_run`, `started_at`).
+- `backtest_prepare`: an instrument whose prices stop early in the store is looked up live whatever the length of the list.
+  Above `MOF_BACKTEST_LIVE_WARN` names it was tested as delisted, without a question. The setting now counts the instruments
+  that would be read live: above it the question comes first, says when a start date would avoid most of it, and
+  `store_only` answers "the store's prices as they are".
+  When they are not looked up (no key, a refused key, the day's allowance, `MOF_MARKET_SOURCE=store`), a warning names them.
+- `backtest_prepare`: beside a store, a live read that stopped at the provider's limit goes on where it was, also with
+  `refresh_data`, and another idea of the same day asks nothing twice. It started again from the first instrument each time.
+- `backtest_prepare` warns that earlier ideas ran on the same prices when a new idea has a name too, not only without
+  `idea_id`: the versions of an idea are counted together, and a new name starts at one.
+- A backtest folder that cannot be written is said at start (`server_info`: `not available`, with the reason) and the
+  `backtest_*` tools are not served; they failed at the first call. The folder is created at start and named in the log.
+- `backtest_report`: `opened` is true only when a browser took the page; it was true without a desktop or a browser. When the
+  browser has not answered after two seconds, it is said to have been asked.
+- `backtest_report` over HTTP asks the model to read the page and summarise it; it asked to give the person a `backtest://`
+  address, which nobody can open.
 
 ## 0.6.1 — 2026-12-28
 

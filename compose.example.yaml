@@ -23,6 +23,8 @@ services:
     # extensions under $HOME/.duckdb at each start, so HOME must be writable (e.g. HOME=/tmp) and
     # /tmp must allow exec (tmpfs: ["/tmp:exec"]); this needs outbound HTTPS to extensions.duckdb.org.
     # Mount the store's lake/ read-only, as a uid that can read it (open-data-store files may be 0700).
+    # With the backtest toolset: put MOF_BACKTEST_DIR on a volume that uid 10001 can write. The plans, the reports and
+    # the count of tries live there: on the tmpfs /tmp the count would start again with each container.
     environment:
       # The ONNX runtime of the rag toolset would send usage events to its publisher: off. (The server
       # also sets it for itself; an explicit value here wins.) Harmless without the rag toolset.

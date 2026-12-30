@@ -1,6 +1,7 @@
 """The backtest tools with the real quant-lab, on made-up prices: nothing runs without a yes, what runs is what was
 shown, one client never sees another's, and no key goes anywhere."""
 import csv
+import errno
 import io
 import json
 import logging
@@ -23,6 +24,7 @@ from quant_lab.connect import market as quant_market
 
 from myopenfund_mcp import server as server_module
 from myopenfund_mcp.auth import hash_token
+from myopenfund_mcp.backtest import plans as plans_module
 from myopenfund_mcp.backtest import prepare as prepare_module
 from myopenfund_mcp.backtest import tools as tools_module
 from myopenfund_mcp.backtest.jobs import JobPool
@@ -151,6 +153,36 @@ async def test_from_a_file_to_a_report(settings, tmp_path, caplog, monkeypatch):
     assert "cost_bp: 10" in ran and "average(close, 5" in ran
     texts = [p.read_bytes() for p in files(settings.backtest_dir, "**/*") if p.is_file()] + [caplog.text.encode()]
     assert not [t for t in texts if KEY.encode() in t]
+
+
+async def test_an_earlier_version_asked_again_counts_the_tries_made_since(settings, tmp_path):
+    """The bar a result must clear grows with the tries of the idea: an answer of before them is not today's."""
+    file = price_file(tmp_path)
+
+    async def version(c, days):
+        plan = await call(c, "prepare", signal={"model": {"name": "rule", "params": {
+            "long_when": f"close > average(close, {days})"}}}, file=file, instruments=["FUND"], idea_id="trend")
+        run = await call(c, "run", plan_id=plan["plan_id"], confirmed=True)
+        assert run["run_id"].startswith(plan["plan_id"])
+        return plan, run, await finished(c, run["run_id"])
+
+    async with Client(build_server(settings)) as c:
+        first = await version(c, 5)
+        assert (first[1]["state"], first[2]["answer"]["try_number"]) == ("started", 1)
+        same = await version(c, 5)  # nothing changed since: the same run, said to be an earlier one
+        assert same[1]["run_id"] == first[1]["run_id"] and same[1]["state"] == "already_run"
+        when = first[2]["started_at"]
+        assert same[1]["started_at"] == when and when[:16].replace("T", " ") in same[1]["do_next"]
+        assert "is running" not in same[1]["do_next"] and "is running" in first[1]["do_next"]
+        for days in (6, 7, 8):
+            last = await version(c, days)
+        assert last[2]["answer"]["try_number"] == 4
+        plan, run, status = await version(c, 5)
+        assert (plan["try_number"], plan["new_try"]) == (4, False)
+        assert run["state"] == "started" and run["run_id"] != first[1]["run_id"]
+        assert status["answer"]["try_number"] == 4 and "4 tries" in status["text"]
+        assert (await version(c, 5))[1]["run_id"] == run["run_id"]  # and this one is today's
+        assert (await version(c, 8))[1]["run_id"] == last[1]["run_id"]
 
 
 async def test_the_answer_is_there_after_the_server_restarts(settings, tmp_path):
@@ -540,6 +572,228 @@ async def test_many_live_instruments_ask_before_any_request(settings, market):
         assert ready["state"] == "ready" and len(market.calls) == 6
 
 
+async def test_a_test_asked_again_counts_the_ideas_tried_since_under_other_names(settings, tmp_path):
+    """The answer also says how many tests were recorded in all, and whether it was the first."""
+    file = price_file(tmp_path)
+
+    async def test(c, idea, days):
+        plan = await call(c, "prepare", signal={"model": {"name": "rule", "params": {
+            "long_when": f"close > average(close, {days})"}}}, file=file, instruments=["FUND"], idea_id=idea)
+        run = await call(c, "run", plan_id=plan["plan_id"], confirmed=True)
+        return plan, run, await finished(c, run["run_id"])
+
+    async with Client(build_server(settings)) as c:
+        first = await test(c, "trend", 5)
+        assert "first test in this ledger" in first[2]["text"]
+        for days in (6, 7, 8):
+            await test(c, f"trend-{days}", days)
+        plan, run, status = await test(c, "trend", 5)
+        assert "4 tests in all" in plan["recap"] and (plan["try_number"], plan["new_try"]) == (1, False)
+        assert run["state"] == "started" and run["run_id"] != first[1]["run_id"]
+        assert "4 tests in all" in status["text"] and "first test in this ledger" not in status["text"]
+        assert (await test(c, "trend", 5))[1]["run_id"] == run["run_id"]
+
+
+# --- prices that stop early in the store ---------------------------------------------------------------------------
+
+LISTED = [f"T{i}" for i in range(5)]
+
+
+@pytest.fixture
+def stale(market, tmp_path):
+    """Five instruments in the store and at the provider. The store stopped loading T0 thirty days ago. Two live reads at
+    most without a question: fewer than the list is long."""
+    market.held, market.live, market.stopped = set(LISTED), set(LISTED), {"T0": 30}
+    return Settings(backtest_dir=str(tmp_path / "root"), backtest_open=False, backtest_live_warn=2)
+
+
+def live_reads(market):
+    return sorted(name for where, name in market.calls if where == "live")
+
+
+def last_price(market, name="T0"):
+    return CAL.sessions_in_range(TODAY - timedelta(days=60), TODAY - timedelta(days=market.stopped[name] + 1))[-1].isoformat()
+
+
+async def test_an_instrument_that_stops_early_in_the_store_is_looked_up_live_in_a_long_list(stale, market):
+    market.days = 3000  # the store holds the others over all the years needed
+    ask = {"signal": RULE, "instruments": LISTED, "start": (TODAY - timedelta(days=200)).isoformat()}
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        plan = await call(c, "prepare", **ask)
+        assert live_reads(market) == ["T0"]  # one read, whatever the length of the list
+        assert plan["state"] == "ready" and plan["warnings"] == []
+        rows = {r["asked"]: r for r in plan["coverage"]}
+        assert rows["T0"]["from"].startswith("read live") and rows["T1"]["from"].startswith("the store")
+        assert "assumed return" not in plan["recap"]
+        market.gone = {"T0"}  # it did leave the market: the provider has no more, so nothing is left to say
+        plan = await call(c, "prepare", idea_id="gone", refresh_data=True, **ask)
+        assert live_reads(market) == ["T0", "T0"] and "assumed return" in plan["recap"]
+        assert not [w for w in plan["warnings"] if "T0" in w]
+
+
+async def test_more_live_reads_than_agreed_ask_first_and_the_store_may_be_kept(stale, market):
+    ask = {"signal": RULE, "instruments": LISTED, "idea_id": "many"}
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        asked = await call(c, "prepare", **ask)  # the store starts later than the first day asked: all five are read
+        (question,) = asked["questions"]
+        assert asked["state"] == "questions" and live_reads(market) == []
+        assert "5 instruments would be read live" in question and "accept_slow" in question
+        assert "store_only" in question and f"T0 ({last_price(market)})" in question and "T1" not in question
+        kept = await call(c, "prepare", store_only=True, **ask)
+        assert kept["state"] == "ready" and live_reads(market) == []
+        (warning,) = kept["warnings"]
+        assert f"T0 ({last_price(market)})" in warning and "not looked up live" in warning and "T1" not in warning
+        assert kept["do_next"].startswith("First say the `warnings`")
+        version = await call(c, "prepare", signal=RULE, idea_id="many", costs_bp=9)  # the same prices, the same doubt
+        assert version["warnings"] == [warning] and live_reads(market) == []
+        past = await call(c, "prepare", signal=RULE, idea_id="many", end=(TODAY - timedelta(days=45)).isoformat())
+        assert past["warnings"] == []  # that test ends before the prices do
+        read = await call(c, "prepare", accept_slow=True, refresh_data=True, **{**ask, "idea_id": "other"})
+        assert live_reads(market) == LISTED and read["state"] == "ready"
+        assert not [w for w in read["warnings"] if "T0" in w]
+
+
+@pytest.mark.parametrize("why", ["store only", "no key", "refused"])
+async def test_a_store_kept_without_a_live_look_names_what_stops_early(stale, market, monkeypatch, why):
+    from market_data.adapters.tiingo import TiingoKeyError
+
+    if why == "store only":
+        stale = Settings(**{**vars(stale), "market_source": "store"})
+    elif why == "no key":
+        market.key = False
+        monkeypatch.delenv("TIINGO_API_KEY")
+    else:
+        stale = Settings(**{**vars(stale), "backtest_live_warn": 40})
+        market.refusal = TiingoKeyError("tiingo refused the key (HTTP 401)")
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        plan = await call(c, "prepare", signal=RULE, instruments=LISTED)
+    assert plan["state"] == "ready" and plan["questions"] == []
+    assert len(live_reads(market)) == (why == "refused")
+    (warning,) = plan["warnings"]
+    assert f"T0 ({last_price(market)})" in warning and "T1" not in warning
+    assert {"store only": "its store only", "no key": "no key", "refused": "refused"}[why] in warning
+
+
+async def test_a_failed_live_look_is_not_taken_for_an_answer(stale, market):
+    """A provider that is down for a moment: asking again works, so the store's prices are not kept in its place."""
+    stale = Settings(**{**vars(stale), "backtest_live_warn": 40})
+    market.refusal = OSError("down")
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        text = await refused(c, "prepare", signal=RULE, instruments=LISTED, idea_id="i")
+        assert text.startswith("[live_read_failed]")
+        kept = await call(c, "prepare", signal=RULE, instruments=LISTED, idea_id="i", store_only=True)
+        assert kept["state"] == "ready" and "T0" in kept["warnings"][0]
+
+
+async def test_a_version_that_ends_after_the_stores_prices_looks_them_up(stale, market):
+    market.days = 3000
+    ask = {"signal": RULE, "idea_id": "i", "start": (TODAY - timedelta(days=300)).isoformat()}
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        early = await call(c, "prepare", instruments=LISTED, end=(TODAY - timedelta(days=60)).isoformat(), **ask)
+        assert early["warnings"] == [] and live_reads(market) == []  # the store was enough
+        await call(c, "prepare", end=TODAY.isoformat(), **ask)
+        assert live_reads(market) == ["T0"]
+
+
+async def test_the_question_says_why_so_many_are_read_and_how_to_avoid_it(stale, market):
+    market.days = 3000
+    ask = {"signal": RULE, "instruments": LISTED, "idea_id": "many"}
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        (question,) = (await call(c, "prepare", **ask))["questions"]
+        assert "5 instruments would be read live, 4 of them only because" in question and "1980" in question
+        assert "start date" in question and "6 years" in question
+        assert live_reads(market) == []
+        dated = await call(c, "prepare", start=(TODAY - timedelta(days=200)).isoformat(), **ask)
+        assert dated["state"] == "ready" and live_reads(market) == ["T0"]  # as the question says
+        market.live |= {"X0", "X1", "X2", "X3", "X4"}  # not in the store: no start date would avoid it
+        (question,) = (await call(c, "prepare", signal=RULE, instruments=sorted(market.live - market.held)))["questions"]
+        assert "5 instruments would be read live" in question and "start date" not in question
+
+
+def test_the_sessions_before_a_delisting_are_quant_labs(monkeypatch):
+    from quant_lab.backtest import sheet, universe
+
+    assert universe.DelistingPolicy().stale_sessions == sheet.DelistingSpec().stale_sessions  # what a sheet gets
+    rows = [SimpleNamespace(asked=n, found=True, last=date.fromisoformat(d))
+            for n, d in (("T0", "2026-06-08"), ("T1", "2026-06-16"))]
+    request = prepare_module.Request(idea_id="i", signal=RULE)
+    assert [r.asked for r in prepare_module._stopped(rows, request, date(2026, 6, 17))] == ["T0"]
+    monkeypatch.setattr(universe, "DelistingPolicy", lambda: SimpleNamespace(stale_sessions=6))
+    assert prepare_module._stopped(rows, request, date(2026, 6, 17)) == []
+
+
+@pytest.mark.parametrize("accept_slow", [True, False])
+async def test_a_refresh_stopped_at_the_providers_limit_goes_on_where_it_was(stale, market, monkeypatch, accept_slow):
+    """Everything is read again, once: by itself after the pause, or when the person asks again."""
+    stale = Settings(**{**vars(stale), "backtest_live_warn": 40})
+    monkeypatch.setattr(prepare_module, "LIMIT_RETRY_S", 0.2)
+    ask = {"signal": RULE, "instruments": LISTED, "idea_id": "i", "accept_slow": accept_slow}
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        await call(c, "prepare", **ask)
+        assert live_reads(market) == LISTED
+        market.limit = 2
+        if accept_slow:
+            monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 0.1)
+            reading = await call(c, "prepare", refresh_data=True, **ask)
+            with anyio.fail_after(20):
+                while not (await call(c, "status", plan_id=reading["plan_id"]))["note"]:
+                    await anyio.sleep(0.05)
+            market.limit = None
+            with anyio.fail_after(30):
+                while (now := await call(c, "status", plan_id=reading["plan_id"]))["state"] == "reading_prices":
+                    await anyio.sleep(0.05)
+        else:
+            assert (await refused(c, "prepare", refresh_data=True, **ask)).startswith("[provider_limit]")
+            market.limit = None
+            now = await call(c, "prepare", refresh_data=True, **ask)
+        assert now["state"] == "ready" and live_reads(market) == sorted(LISTED * 2)
+
+
+async def test_a_refresh_takes_nothing_of_a_read_that_stopped_before_it(stale, market):
+    stale = Settings(**{**vars(stale), "backtest_live_warn": 40})
+    ask = {"signal": RULE, "instruments": LISTED, "idea_id": "i"}
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        market.limit = 2
+        assert (await refused(c, "prepare", **ask)).startswith("[provider_limit]")
+        market.limit = None
+        assert (await call(c, "prepare", refresh_data=True, **ask))["state"] == "ready"
+        assert live_reads(market) == ["T0", "T0", "T1", "T1", "T2", "T3", "T4"]
+
+
+@pytest.mark.parametrize(("last", "others", "end", "early"), [
+    ("2026-06-08", "2026-06-16", None, True),  # five sessions between the two: quant-lab takes it for delisted
+    ("2026-06-09", "2026-06-16", None, False),
+    ("2026-06-08", "2026-06-08", None, False),  # the whole store is nine days late: the test ends there
+    ("2026-06-05", "2026-06-05", None, True),  # more than ten
+    ("2026-06-08", "2026-06-16", "2026-06-10", False)])
+def test_prices_stop_early_when_a_test_would_take_the_instrument_for_delisted(last, others, end, early):
+    rows = [SimpleNamespace(asked="T0", found=True, last=date.fromisoformat(last)),
+            SimpleNamespace(asked="T1", found=True, last=date.fromisoformat(others)),
+            SimpleNamespace(asked="T2", found=False, last=None)]
+    request = prepare_module.Request(idea_id="i", signal=RULE, end=end)
+    assert ("T0" in [r.asked for r in prepare_module._stopped(rows, request, date(2026, 6, 17))]) is early
+
+
+async def test_what_was_read_live_is_not_asked_again_beside_a_store(stale, market, monkeypatch):
+    monkeypatch.setattr(prepare_module, "LIMIT_RETRY_S", 0.2)
+    monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 0.1)
+    market.limit = 2  # the provider's limit is reached after two instruments
+    async with Client(build_server(stale, companies_store=PriceStore())) as c:
+        reading = await call(c, "prepare", signal=RULE, instruments=LISTED, idea_id="i", accept_slow=True)
+        with anyio.fail_after(20):
+            while not (await call(c, "status", plan_id=reading["plan_id"]))["note"]:
+                await anyio.sleep(0.05)
+        market.limit = None
+        with anyio.fail_after(30):
+            while (now := await call(c, "status", plan_id=reading["plan_id"]))["state"] == "reading_prices":
+                await anyio.sleep(0.05)
+        assert now["state"] == "ready" and live_reads(market) == LISTED
+        monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 20)
+        market.stopped["N"], market.held, market.live = 30, {*LISTED, "N"}, {*LISTED, "N"}
+        more = await call(c, "prepare", signal=RULE, instruments=[*LISTED, "N"], idea_id="j")
+        assert more["state"] == "ready" and live_reads(market) == ["N", *LISTED]  # read today already
+
+
 async def test_a_long_read_goes_on_and_status_gives_the_recap(settings, market, monkeypatch):
     import threading
 
@@ -666,6 +920,33 @@ async def test_without_the_extra_the_server_runs_without_the_tools(settings, mon
     assert info["toolsets"]["backtest"] == "not installed" and not [n for n in names if n.startswith("backtest_")]
 
 
+async def test_the_backtest_folder_is_created_at_start_and_said_once(settings, caplog):
+    caplog.set_level(logging.INFO)
+    async with Client(build_server(settings)) as c:
+        assert (await c.call_tool("server_info", {})).data["toolsets"]["backtest"] == "enabled"
+    assert Path(settings.backtest_dir).is_dir() and list(Path(settings.backtest_dir).iterdir()) == []
+    assert [settings.backtest_dir in r.getMessage() for r in caplog.records].count(True) == 1
+
+
+@pytest.mark.parametrize("why", ["Not a directory", "Read-only file system"])
+async def test_a_folder_that_cannot_be_written_is_said_at_start(tmp_path, monkeypatch, why):
+    folder = tmp_path / "file" / "backtest"
+    if why == "Not a directory":
+        folder.parent.write_text("a plain file")
+    else:  # a container with a read-only root: the folder is there
+        folder.mkdir(parents=True)
+
+        def read_only(*a, **kw):
+            raise OSError(errno.EROFS, why, str(kw.get("dir")))
+
+        monkeypatch.setattr(plans_module.tempfile, "NamedTemporaryFile", read_only)
+    async with Client(build_server(Settings(backtest_dir=str(folder)))) as c:
+        status = (await c.call_tool("server_info", {})).data["toolsets"]["backtest"]
+        assert not [t.name for t in await c.list_tools() if t.name.startswith("backtest_")]
+    assert status.startswith("not available: ") and why in status and "MOF_BACKTEST_DIR" in status
+    assert str(tmp_path) not in status
+
+
 async def test_an_unexpected_failure_says_nothing_of_the_server(settings, tmp_path, monkeypatch):
     def broken(*a, **kw):
         raise RuntimeError(f"{KEY} at {tmp_path}")
@@ -696,7 +977,7 @@ def test_the_browser_gets_no_key_and_prints_nothing(monkeypatch, tmp_path):
 
     def popen(command, **kw):
         seen.update(kw, command=command)
-        return SimpleNamespace(wait=lambda: 0)
+        return SimpleNamespace(wait=lambda timeout=None: 0)
 
     def broken(*a, **kw):
         raise FileNotFoundError
@@ -709,6 +990,46 @@ def test_the_browser_gets_no_key_and_prints_nothing(monkeypatch, tmp_path):
         assert tools_module.open_in_browser(tmp_path / "report.html") is False
     assert seen["stdout"] == subprocess.DEVNULL and seen["env"]["DISPLAY"] == ":0"
     assert KEY not in str(seen)
+
+
+@pytest.mark.parametrize(("browser", "wait", "opened"), [
+    ("exit 0", 30, True), ("exit 1", 30, False), ("/bin/sleep 2", 0.3, None), (None, 30, False)])
+def test_a_report_is_open_only_when_the_browser_says_so(monkeypatch, tmp_path, browser, wait, opened):
+    """With real processes: a browser that takes the page, one that fails, one still starting, and none at all."""
+    script = tmp_path / "browser"
+    if browser is not None:
+        script.write_text(f"#!/bin/sh\n{browser}\n")
+        script.chmod(0o700)
+    with monkeypatch.context() as patched:
+        patched.setattr(tools_module, "BROWSER_WAIT_S", wait)
+        for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+            patched.delenv(name, raising=False)
+        patched.setenv("BROWSER", f"{script} %s")
+        patched.setenv("PATH", str(tmp_path))  # no other browser is found
+        assert tools_module.open_in_browser(tmp_path / "report.html") is opened
+
+
+@pytest.mark.parametrize(("answer", "opened", "says"), [
+    (True, True, "is open in their browser"), (None, False, "asked to open"), (False, False, "the path of the file")])
+async def test_what_is_said_of_a_report(settings, tmp_path, monkeypatch, answer, opened, says):
+    monkeypatch.setattr(tools_module, "open_in_browser", lambda page: answer)
+    monkeypatch.setattr(tools_module, "_write_report", lambda store, run_id, pool: tmp_path / "report.html")
+    async with Client(build_server(Settings(backtest_dir=settings.backtest_dir))) as c:
+        report = await call(c, "report", run_id="0" * 16 + "-1")
+    assert report["opened"] is opened and says in report["do_next"]
+    assert ("is open" in report["do_next"]) is opened
+
+
+async def test_over_http_the_model_reads_the_page_for_the_person(settings, tmp_path, monkeypatch):
+    """A person cannot open a backtest:// address."""
+    monkeypatch.setattr(tools_module, "_write_report", lambda store, run_id, pool: tmp_path / "report.html")
+    monkeypatch.setattr(tools_module, "store_for", lambda settings, token: None)
+    http_settings = Settings(transport="http", backtest_dir=settings.backtest_dir)
+    async with Client(tools_module.build_backtest_toolset(http_settings, None, None, auth_enabled=False)) as c:
+        report = (await c.call_tool("report", {"run_id": "0" * 16 + "-1"})).data
+    said_next = report["do_next"]
+    assert report["uri"].startswith("backtest://") and "Give the person this page" not in said_next
+    assert "Read the resource" in said_next and "summarise" in said_next and "If you cannot read" in said_next
 
 
 # --- after the review: the prices kept, the versions, what is said first --------------------------------------------
@@ -760,6 +1081,19 @@ async def test_an_idea_without_its_id_is_warned_about(settings, tmp_path, market
         assert "own" in lost["warnings"][0]
         same = await call(c, "prepare", signal=other, file=file, instruments=["FUND"])  # the same request
         assert same["idea_id"] == lost["idea_id"]
+
+
+async def test_a_new_name_on_the_same_prices_is_warned_about(settings, market):
+    """The descriptions ask for a name each time: the usual way to lose the count of the earlier tries."""
+    market.live = {"SPY", "QQQ"}
+    other = {"model": {"name": "rule", "params": {"long_when": "close > average(close, 9)"}}}
+    async with Client(build_server(settings)) as c:
+        assert (await call(c, "prepare", signal=RULE, instruments=["SPY"], idea_id="trend"))["warnings"] == []
+        (warning,) = (await call(c, "prepare", signal=other, instruments=["SPY"], idea_id="trend-b"))["warnings"]
+        assert "trend" in warning and "idea_id" in warning and "trend-b" not in warning
+        assert (await call(c, "prepare", signal=RULE, idea_id="trend-b"))["warnings"] == []  # known by now
+        assert (await call(c, "prepare", signal=other, idea_id="trend"))["warnings"] == []
+        assert (await call(c, "prepare", signal=RULE, instruments=["QQQ"], idea_id="else"))["warnings"] == []
 
 
 async def test_reading_again_counts_only_when_the_prices_changed(settings, market):
@@ -986,6 +1320,16 @@ def test_a_retry_right_after_a_failure_reads_again(shared_server, market, monkey
     market.limit = None
     assert ask("alice", "a", ["SPY", "QQQ"])["state"] == "ready"
     assert [n for _, n in market.calls] == ["SPY", "QQQ"]
+
+
+def test_a_days_reads_used_up_keep_the_store_and_say_so(shared_server, market, monkeypatch):
+    monkeypatch.setattr(prepare_module, "PREPARE_WAIT_S", 20)
+    market.held, market.stopped = {"SPY", "QQQ"}, {"QQQ": 30}
+    ask = shared_server(PriceStore(), backtest_live_per_day=1)
+    plan = ask("alice", "a", ["SPY", "QQQ"])
+    assert plan["state"] == "ready" and live_reads(market) == []
+    assert f"QQQ ({last_price(market, 'QQQ')})" in plan["warnings"][0] and "used up" in plan["warnings"][0]
+    assert said(ask, "alice", "b", ["SPY", "QQQ", "IWM"]).startswith("[limit_exceeded]")  # the store has no IWM
 
 
 @pytest.mark.parametrize("name", ["../../etc/passwd", "SPY\n\n**Warning**", "${TIINGO_API_KEY}", "a/b?token=1", "<b>",

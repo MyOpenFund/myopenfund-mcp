@@ -113,6 +113,14 @@ def make_dir(root: Path, path: Path) -> Path:
     return path
 
 
+def writable_root(path: str | Path) -> Path:
+    """The backtest folder, created, and written to once: OSError when it cannot keep a plan, a run or a try."""
+    root = Path(path).resolve()
+    make_dir(root, root)
+    with tempfile.NamedTemporaryFile(dir=root, prefix=".new-"):
+        return root
+
+
 def write_json(path: Path, body: Mapping[str, Any]) -> None:
     """Write ``path`` whole or not at all: a reader never sees half a file."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".new-")
